@@ -1,23 +1,23 @@
 # Casdoor OIDC acceptance report
 
-This report records the Identity Hub Casdoor OIDC round on branch `feat/v3-enterprise-identity-hub`. Results below come from commands run on 2026-11-28 against PostgreSQL database `nocobase_identity_test`. The business database `nocobase3` was not used.
+This report records the Identity Hub Casdoor OIDC round on branch `feat/v3-enterprise-identity-hub`. Results below come from commands re-run on 2026-11-29 against PostgreSQL database `nocobase_identity_test` on the plan host. The business database `nocobase3` was not used.
 
 ## Commits
 
-| Stage | SHA                                                                                       |
-| ----- | ----------------------------------------------------------------------------------------- |
-| A     | `52f32a44e2debacf4b02d514410b3619c732d400`                                                |
-| B     | `582cedd2a70c27c6c0507ceda3f84c366e207fda`                                                |
-| C     | `5d94a1cbd486f1a974e81b503ada530d986baf00`                                                |
-| D     | The commit that adds this file. Its parent is `5d94a1cbd486f1a974e81b503ada530d986baf00`. |
+| Stage | SHA                                        |
+| ----- | ------------------------------------------ |
+| A     | `52f32a44e2debacf4b02d514410b3619c732d400` |
+| B     | `582cedd2a70c27c6c0507ceda3f84c366e207fda` |
+| C     | `5d94a1cbd486f1a974e81b503ada530d986baf00` |
+| D     | `6112424b76d652154bfff23d2b941c40a710aac0` |
 
-Stage D's own hash is not written in this file. Putting the hash in the file would change the hash.
+A later commit may refresh only this report after Stage D; that SHA is not listed above so the Stage D row stays stable.
 
 ## PostgreSQL
 
 The harness printed `PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit`.
 
-The plan named host `192.168.99.164`. That host rejected authentication. This run used host `192.168.99.161` and port `5432`.
+Host `192.168.99.164`, port `5432`, database `nocobase_identity_test`. Credentials came from the root `.env` TEST DATABASE block after the password was corrected. An earlier attempt on this host failed authentication and temporarily used `192.168.99.161`; that fallback is no longer needed.
 
 ## Casdoor discovery
 
