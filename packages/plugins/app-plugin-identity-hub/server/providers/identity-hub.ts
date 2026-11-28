@@ -17,6 +17,8 @@ import {
   identityLinkServiceToken,
   identitySyncServiceToken,
   membershipServiceToken,
+  oidcFlowServiceToken,
+  oidcPersonResolveServiceToken,
   organizationServiceToken,
   outboxPublisherToken,
   personServiceToken,
@@ -68,5 +70,10 @@ export class IdentityHubProvider extends ServiceProvider<AppPluginApplication> {
     );
     container.singleton(adapterRegistryToken, () => resolveServices().adapters);
     container.singleton(identitySyncServiceToken, () => resolveServices().sync);
+    container.singleton(oidcFlowServiceToken, () => resolveServices().oidcFlow);
+    container.singleton(
+      oidcPersonResolveServiceToken,
+      () => resolveServices().oidcPersons,
+    );
   }
 }

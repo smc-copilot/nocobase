@@ -13,6 +13,8 @@ import type { IdentityLinkService } from './services/identities.js';
 import type { OrganizationService } from './services/organizations.js';
 import type { PersonService } from './services/persons.js';
 import type { ProviderRegistry } from './services/providers.js';
+import type { OidcFlowService } from './services/oidc-flow.js';
+import type { OidcPersonResolveService } from './services/oidc-resolve.js';
 import type { IdentitySyncService } from './services/sync.js';
 
 const namespace = '@nocobase/app-plugin-identity-hub';
@@ -52,3 +54,11 @@ export const adapterRegistryToken: ServiceToken<AdapterRegistry> =
 
 export const identitySyncServiceToken: ServiceToken<IdentitySyncService> =
   createServiceToken<IdentitySyncService>(`${namespace}/sync`);
+
+export const oidcFlowServiceToken: ServiceToken<OidcFlowService> =
+  createServiceToken<OidcFlowService>(`${namespace}/oidc-flow`);
+
+export const oidcPersonResolveServiceToken: ServiceToken<OidcPersonResolveService> =
+  createServiceToken<OidcPersonResolveService>(
+    `${namespace}/oidc-person-resolve`,
+  );

@@ -1,4 +1,5 @@
 import { AdmissionPolicyService } from '../admission.js';
+import { createEnvSecretResolver } from '../adapters/secret-resolver.js';
 import type { AdapterDependencies } from '../adapters/types.js';
 import { AdapterRegistry } from '../adapters/registry.js';
 import type { HubRuntime } from '../runtime.js';
@@ -6,6 +7,8 @@ import { AppRegistryService, MembershipService } from './apps.js';
 import { IdentityAuditLog } from './audit.js';
 import { ConflictQueue } from './conflicts.js';
 import { IdentityLinkService } from './identities.js';
+import { OidcFlowService } from './oidc-flow.js';
+import { OidcPersonResolveService } from './oidc-resolve.js';
 import { OrganizationService } from './organizations.js';
 import { PersonService } from './persons.js';
 import { ProviderRegistry } from './providers.js';
@@ -24,6 +27,8 @@ export interface IdentityHubServices {
   readonly admission: AdmissionPolicyService;
   readonly adapters: AdapterRegistry;
   readonly sync: IdentitySyncService;
+  readonly oidcPersons: OidcPersonResolveService;
+  readonly oidcFlow: OidcFlowService;
 }
 
 export function createIdentityHubServices(
@@ -49,6 +54,18 @@ export function createIdentityHubServices(
     conflicts,
     audit,
   );
+  const oidcPersons = new OidcPersonResolveService(
+    runtime,
+    providers,
+    admission,
+    audit,
+  );
+  const oidcFlow = new OidcFlowService(
+    runtime,
+    providers,
+    createEnvSecretResolver(),
+    oidcPersons,
+  );
   return {
     runtime,
     audit,
@@ -62,5 +79,7 @@ export function createIdentityHubServices(
     admission,
     adapters,
     sync,
+    oidcPersons,
+    oidcFlow,
   };
 }

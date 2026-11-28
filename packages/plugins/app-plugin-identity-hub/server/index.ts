@@ -31,6 +31,8 @@ export {
   identityLinkServiceToken,
   identitySyncServiceToken,
   membershipServiceToken,
+  oidcFlowServiceToken,
+  oidcPersonResolveServiceToken,
   organizationServiceToken,
   outboxPublisherToken,
   personServiceToken,
