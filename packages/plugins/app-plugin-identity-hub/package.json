@@ -75,6 +75,7 @@
   },
   "devDependencies": {
     "@nocobase/app-testing": "workspace:*",
+    "@nocobase/db-postgres": "workspace:*",
     "@nocobase/dev-config": "workspace:*",
     "@types/node": "catalog:",
     "eslint": "catalog:",
