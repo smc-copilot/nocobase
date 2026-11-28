@@ -1,15 +1,14 @@
 import { ApiError } from '@nocobase/app-server/router';
 import {
-  createLocalJWKSet,
   decodeProtectedHeader,
   errors,
   jwtVerify,
-  type JSONWebKeySet,
   type JWTVerifyGetKey,
 } from 'jose';
 
 import { hubError } from '../errors.js';
 import { claimMappingFrom, extractIdentity } from './claim-mapping.js';
+import { JwksCache } from './jwks-cache.js';
 import {
   assertMatchingState,
   capabilities,
@@ -39,12 +38,13 @@ export interface VerifyIdTokenOptions extends OidcVerifyChecks {
 /**
  * Verifies an OIDC ID token. `getKey` is injected so tests can pass a known key.
  * `alg=none` and unsigned tokens are rejected before the signature check.
+ * `exp` and `iat` must be present; `iss` is never filled from configuration.
  */
 export async function verifyIdToken(
   token: string,
   options: VerifyIdTokenOptions,
 ): Promise<VerifiedIdToken> {
-  let header: { alg?: string };
+  let header: { alg?: string; kid?: string };
   try {
     header = decodeProtectedHeader(token);
   } catch {
@@ -59,31 +59,55 @@ export async function verifyIdToken(
       'Unsigned ID tokens are rejected.',
     );
   }
+
   try {
     const { payload } = await jwtVerify(token, options.getKey, {
       issuer: options.issuer,
       audience: options.audience,
+      requiredClaims: ['exp', 'iat', 'sub'],
     });
+
+    if (typeof payload.iss !== 'string' || payload.iss !== options.issuer) {
+      throw oidcError(
+        'IDENTITY_HUB_OIDC_ISSUER_MISMATCH',
+        'The ID token issuer does not match the provider.',
+      );
+    }
     if (typeof payload.sub !== 'string' || payload.sub.trim() === '') {
       throw oidcError(
         'IDENTITY_HUB_OIDC_SUBJECT_REQUIRED',
         'The ID token needs a subject.',
       );
     }
+
+    assertAudienceAndAzp(payload.aud, payload.azp, options.audience);
+
     if (options.nonce !== undefined && payload.nonce !== options.nonce) {
       throw oidcError(
         'IDENTITY_HUB_OIDC_NONCE_MISMATCH',
         'The ID token nonce does not match.',
       );
     }
-    const iss = typeof payload.iss === 'string' ? payload.iss : options.issuer;
+
     return {
-      iss,
+      iss: payload.iss,
       sub: payload.sub,
-      claims: payload,
+      claims: { ...payload },
     };
   } catch (error) {
     if (error instanceof ApiError) throw error;
+    if (error instanceof errors.JWTExpired) {
+      throw oidcError(
+        'IDENTITY_HUB_OIDC_TOKEN_EXPIRED',
+        'The ID token is not currently valid.',
+      );
+    }
+    if (error instanceof errors.JWKSNoMatchingKey) {
+      throw oidcError(
+        'IDENTITY_HUB_OIDC_KID_UNKNOWN',
+        'The ID token key id is not present in the provider JWKS.',
+      );
+    }
     if (error instanceof errors.JWTClaimValidationFailed) {
       if (error.claim === 'iss') {
         throw oidcError(
@@ -94,7 +118,25 @@ export async function verifyIdToken(
       if (error.claim === 'aud') {
         throw oidcError(
           'IDENTITY_HUB_OIDC_AUDIENCE_MISMATCH',
-          'The ID token audience does not match the provider.',
+          'The ID token audience does not match the client.',
+        );
+      }
+      if (error.claim === 'exp' && error.reason === 'missing') {
+        throw oidcError(
+          'IDENTITY_HUB_OIDC_EXP_REQUIRED',
+          'The ID token needs an expiration.',
+        );
+      }
+      if (error.claim === 'iat' && error.reason === 'missing') {
+        throw oidcError(
+          'IDENTITY_HUB_OIDC_IAT_REQUIRED',
+          'The ID token needs an issued-at time.',
+        );
+      }
+      if (error.claim === 'sub') {
+        throw oidcError(
+          'IDENTITY_HUB_OIDC_SUBJECT_REQUIRED',
+          'The ID token needs a subject.',
         );
       }
       if (error.claim === 'exp' || error.claim === 'nbf') {
@@ -111,8 +153,33 @@ export async function verifyIdToken(
   }
 }
 
+function assertAudienceAndAzp(
+  aud: unknown,
+  azp: unknown,
+  expectedClientId: string,
+): void {
+  const audiences = Array.isArray(aud)
+    ? aud
+    : typeof aud === 'string'
+      ? [aud]
+      : [];
+  if (!audiences.includes(expectedClientId)) {
+    throw oidcError(
+      'IDENTITY_HUB_OIDC_AUDIENCE_MISMATCH',
+      'The ID token audience does not match the client.',
+    );
+  }
+  if (Array.isArray(aud) && aud.length > 1 && azp !== expectedClientId) {
+    throw oidcError(
+      'IDENTITY_HUB_OIDC_AZP_MISMATCH',
+      'The ID token authorized party does not match the client.',
+    );
+  }
+}
+
 export class OidcAdapter implements IdentityProviderAdapter {
   public readonly providerType = 'oidc' as const;
+  private cachedJwks?: JwksCache;
 
   public constructor(
     private readonly provider: ProviderBinding,
@@ -147,6 +214,20 @@ export class OidcAdapter implements IdentityProviderAdapter {
         'INVALID_ARGUMENT',
         'IDENTITY_HUB_OIDC_CODE_REQUIRED',
         'OIDC authentication needs an authorization code.',
+      );
+    }
+    if (!input.codeVerifier) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_OIDC_CODE_VERIFIER_REQUIRED',
+        'OIDC authentication needs a PKCE code verifier.',
+      );
+    }
+    if (!input.nonce) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_OIDC_NONCE_REQUIRED',
+        'OIDC authentication needs a nonce.',
       );
     }
     const exchanged = await this.client().exchangeCode({
@@ -191,18 +272,19 @@ export class OidcAdapter implements IdentityProviderAdapter {
     return issuer;
   }
 
+  /** ID Token audience must be the OIDC client id, never a resource audience. */
   private expectedAudience(): string {
-    const audience =
-      readConfigString(this.provider.endpoints, 'audience') ??
-      readConfigString(this.provider.endpoints, 'clientId');
-    if (!audience) {
+    const clientId =
+      readConfigString(this.provider.endpoints, 'clientId') ??
+      readConfigString(this.provider.endpoints, 'audience');
+    if (!clientId) {
       throw hubError(
         'FAILED_PRECONDITION',
         'IDENTITY_HUB_OIDC_AUDIENCE_REQUIRED',
-        'The OIDC provider needs an audience.',
+        'The OIDC provider needs a client id.',
       );
     }
-    return audience;
+    return clientId;
   }
 
   private async identityFromToken(
@@ -218,14 +300,23 @@ export class OidcAdapter implements IdentityProviderAdapter {
       ? await this.deps.oidcVerifier.verifyIdToken(token, checks)
       : await verifyIdToken(token, {
           ...checks,
-          getKey: await this.jwksKey(),
+          getKey: this.jwks().createVerifyKey(),
         });
     return this.toIdentity(verified);
   }
 
-  private async jwksKey(): Promise<JWTVerifyGetKey> {
-    const jwks = await this.client().fetchJwks();
-    return createLocalJWKSet({ keys: [...jwks.keys] } as JSONWebKeySet);
+  private jwks(): JwksCache {
+    if (!this.cachedJwks) {
+      this.cachedJwks = new JwksCache({
+        fetchDiscovery: async () => {
+          const client = this.client();
+          if (!client.fetchDiscovery) throw notConfigured('OIDC discovery');
+          return client.fetchDiscovery();
+        },
+        fetchJwks: () => this.client().fetchJwks(),
+      });
+    }
+    return this.cachedJwks;
   }
 
   private toIdentity(verified: VerifiedIdToken): VerifiedIdentity {

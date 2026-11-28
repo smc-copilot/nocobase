@@ -151,11 +151,21 @@ export interface OidcCodeExchange {
   readonly redirectUri?: string;
 }
 
+/** Discovery document after it has been checked. Field names are the domain form of the JSON names. */
+export interface OidcDiscoveryDocument {
+  readonly issuer: string;
+  readonly authorizationEndpoint: string;
+  readonly tokenEndpoint: string;
+  readonly jwksUri: string;
+  readonly userInfoEndpoint?: string;
+  readonly responseTypesSupported: readonly string[];
+  readonly subjectTypesSupported: readonly string[];
+  readonly idTokenSigningAlgValuesSupported: readonly string[];
+  readonly tokenEndpointAuthMethodsSupported?: readonly string[];
+}
+
 export interface OidcClient {
-  fetchDiscovery?(): Promise<{
-    readonly issuer?: string;
-    readonly jwksUri?: string;
-  }>;
+  fetchDiscovery?(discoveryUrl?: string): Promise<OidcDiscoveryDocument>;
   fetchJwks(): Promise<{ readonly keys: readonly unknown[] }>;
   exchangeCode(
     input: OidcCodeExchange,

@@ -10,4 +10,5 @@ export const tables = {
   audit: 'identityHubAuditEvents',
   syncRuns: 'identityHubSyncRuns',
   conflicts: 'identityHubConflicts',
+  oidcTransactions: 'identityHubOidcTransactions',
 } as const;

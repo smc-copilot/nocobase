@@ -66,6 +66,7 @@ function signToken(input: {
     .setIssuer(input.issuer ?? 'https://idp.example')
     .setAudience(input.audience ?? 'hub')
     .setSubject(input.subject ?? 'user-1')
+    .setIssuedAt()
     .setExpirationTime('2h')
     .sign(secret);
 }
@@ -152,6 +153,7 @@ it('rejects a mismatched OIDC state before exchanging the code and accepts a fak
 
   const identity = await adapter.authenticate({
     code: 'code',
+    codeVerifier: 'verifier',
     state: 'stored',
     expectedState: 'stored',
     nonce: 'n1',
@@ -201,6 +203,8 @@ test('links a manual identity and an OIDC identity to the same person', async ({
     person.personId,
     await oidc.authenticate!({
       code: 'code',
+      codeVerifier: 'verifier',
+      nonce: 'n1',
       state: 's',
       expectedState: 's',
     }),
