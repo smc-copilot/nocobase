@@ -17,7 +17,7 @@ A later commit may refresh only this report after Stage D; that SHA is not liste
 
 The harness printed `PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit`.
 
-Host `192.168.99.164`, port `5432`, database `nocobase_identity_test`. Credentials came from the root `.env` TEST DATABASE block after the password was corrected. An earlier attempt on this host failed authentication and temporarily used `192.168.99.161`; that fallback is no longer needed.
+Host `192.168.99.164`, port `5432`, database `nocobase_identity_test`. Credentials came from the root `.env` TEST DATABASE block.
 
 ## Casdoor discovery
 
