@@ -11,9 +11,10 @@ import type { SecretResolver } from '../adapters/secret-resolver.js';
 import { readConfigString } from '../adapters/support.js';
 import { hubError } from '../errors.js';
 import type { ActorContext } from '../model.js';
-import { str, strOrNull, toDate, toDateOrNull } from '../rows.js';
+import { readJson, str, strOrNull, toDate, toDateOrNull } from '../rows.js';
 import type { HubRuntime } from '../runtime.js';
 import { tables } from '../tables.js';
+import type { IdentityAuditLog } from './audit.js';
 import type { OidcPersonResolveService } from './oidc-resolve.js';
 import type { ProviderRegistry, ProviderView } from './providers.js';
 
@@ -36,6 +37,23 @@ export interface OidcCallbackResult {
   readonly issuerFingerprint: string;
   readonly subjectFingerprint: string;
 }
+
+export type OidcSessionView =
+  | {
+      readonly status: 'pending' | 'expired';
+      readonly transactionId: string;
+      readonly providerId: string;
+    }
+  | {
+      readonly status: 'consumed';
+      readonly transactionId: string;
+      readonly providerId: string;
+      readonly personId: string | null;
+      readonly firstLogin: boolean | null;
+      readonly repeatLogin: boolean | null;
+      readonly issuerFingerprint: string | null;
+      readonly subjectFingerprint: string | null;
+    };
 
 interface StoredTransaction {
   readonly transactionId: string;
@@ -64,7 +82,8 @@ export class OidcFlowService {
     private readonly providers: ProviderRegistry,
     private readonly secrets: SecretResolver,
     private readonly persons: OidcPersonResolveService,
-    private readonly fetchImpl: typeof fetch = globalThis.fetch,
+    private readonly fetchImpl: typeof fetch | undefined = globalThis.fetch,
+    private readonly audit: IdentityAuditLog | undefined = undefined,
   ) {}
 
   public async start(
@@ -174,12 +193,44 @@ export class OidcFlowService {
       nonce: stored.nonce,
     });
     const resolved = await this.persons.resolve(verified, actor);
-    return {
+    const result: OidcCallbackResult = {
       providerId: provider.providerId,
       personId: resolved.personId,
       firstLogin: resolved.firstLogin,
       issuerFingerprint: sha256Hex(verified.issuer ?? ''),
       subjectFingerprint: sha256Hex(verified.subject),
+    };
+    await this.recordOutcome(stored.transactionId, result, actor);
+    return result;
+  }
+
+  public async session(transactionId: string): Promise<OidcSessionView> {
+    const stored = await this.findById(transactionId);
+    if (!stored) {
+      throw hubError(
+        'NOT_FOUND',
+        'IDENTITY_HUB_OIDC_TRANSACTION_NOT_FOUND',
+        'The OIDC sign-in was not found.',
+      );
+    }
+    const status = transactionPhase(stored, this.runtime.now());
+    if (status !== 'consumed') {
+      return {
+        status,
+        transactionId: stored.transactionId,
+        providerId: stored.providerId,
+      };
+    }
+    const outcome = await this.readOutcome(stored.transactionId);
+    return {
+      status,
+      transactionId: stored.transactionId,
+      providerId: stored.providerId,
+      personId: outcome?.personId ?? null,
+      firstLogin: outcome?.firstLogin ?? null,
+      repeatLogin: outcome === undefined ? null : outcome.firstLogin === false,
+      issuerFingerprint: outcome?.issuerFingerprint ?? null,
+      subjectFingerprint: outcome?.subjectFingerprint ?? null,
     };
   }
 
@@ -239,7 +290,7 @@ export class OidcFlowService {
         clientSecret: secret,
         redirectUri,
         ...(tokenEndpointAuthMethod ? { tokenEndpointAuthMethod } : {}),
-        fetch: this.fetchImpl,
+        fetch: this.fetchImpl ?? globalThis.fetch,
       }),
     };
   }
@@ -295,6 +346,72 @@ export class OidcFlowService {
     return row ? toTransaction(row) : undefined;
   }
 
+  private async recordOutcome(
+    transactionId: string,
+    result: OidcCallbackResult,
+    actor?: ActorContext,
+  ): Promise<void> {
+    if (!this.audit) return;
+    await this.runtime.transaction(async (connection) => {
+      await this.audit?.append(
+        {
+          action: 'oidc.flow.completed',
+          actorId: actor?.actorId,
+          personId: result.personId,
+          providerId: result.providerId,
+          requestId: actor?.requestId,
+          entityType: 'oidcTransaction',
+          entityId: transactionId,
+          details: {
+            transactionId,
+            personId: result.personId,
+            firstLogin: result.firstLogin,
+            issuerFingerprint: result.issuerFingerprint,
+            subjectFingerprint: result.subjectFingerprint,
+          },
+        },
+        connection,
+      );
+    });
+  }
+
+  private async readOutcome(transactionId: string): Promise<
+    | {
+        readonly personId: string;
+        readonly firstLogin: boolean;
+        readonly issuerFingerprint: string;
+        readonly subjectFingerprint: string;
+      }
+    | undefined
+  > {
+    const rows = await this.runtime.database
+      .connection()
+      .query.selectFrom(tables.audit)
+      .select(['details'])
+      .where('action', '=', 'oidc.flow.completed')
+      .orderBy('createdAt', 'desc')
+      .execute();
+    for (const row of rows) {
+      const details = readJson<Record<string, unknown>>(row.details, {});
+      if (details.transactionId !== transactionId) continue;
+      if (
+        typeof details.personId !== 'string' ||
+        typeof details.firstLogin !== 'boolean' ||
+        typeof details.issuerFingerprint !== 'string' ||
+        typeof details.subjectFingerprint !== 'string'
+      ) {
+        return undefined;
+      }
+      return {
+        personId: details.personId,
+        firstLogin: details.firstLogin,
+        issuerFingerprint: details.issuerFingerprint,
+        subjectFingerprint: details.subjectFingerprint,
+      };
+    }
+    return undefined;
+  }
+
   private async consumeIfPending(
     transactionId: string,
     now: Date,
@@ -310,6 +427,15 @@ export class OidcFlowService {
       return (result.updatedCount ?? 0) === 1;
     });
   }
+}
+
+function transactionPhase(
+  row: StoredTransaction,
+  now: Date,
+): 'pending' | 'consumed' | 'expired' {
+  if (row.consumedAt) return 'consumed';
+  if (row.expiresAt.getTime() <= now.getTime()) return 'expired';
+  return 'pending';
 }
 
 function toTransaction(row: Record<string, unknown>): StoredTransaction {

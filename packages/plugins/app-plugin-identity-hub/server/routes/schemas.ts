@@ -406,3 +406,60 @@ export const PageMetaSchema: z.ZodType = z
     pageSize: z.number().int(),
   })
   .meta({ ref: 'IdentityHubPageMeta' });
+
+export const StartOidcTestSchema: z.ZodType = z
+  .strictObject({
+    providerId: z.string().min(1).optional(),
+  })
+  .meta({ ref: 'IdentityHubStartOidcTest' });
+
+export const OidcCallbackQuerySchema: z.ZodType = z
+  .object({
+    code: z.string().min(1),
+    state: z.string().min(1),
+    providerId: z.string().min(1).optional(),
+  })
+  .meta({ ref: 'IdentityHubOidcCallbackQuery' });
+
+export const OidcTestSessionParamsSchema: z.ZodType = z
+  .object({ transactionId: z.string().min(1) })
+  .meta({ ref: 'IdentityHubOidcTestSessionParams' });
+
+export const OidcStartResultSchema: z.ZodType = z
+  .object({
+    authorizationUrl: z.string().url(),
+    transactionId: z.string(),
+  })
+  .meta({ ref: 'IdentityHubOidcStartResult' });
+
+export const OidcCallbackResultSchema: z.ZodType = z
+  .object({
+    providerId: z.string(),
+    personId: z.string(),
+    firstLogin: z.boolean(),
+    repeatLogin: z.boolean(),
+    issuerFingerprint: z.string(),
+    subjectFingerprint: z.string(),
+  })
+  .meta({ ref: 'IdentityHubOidcCallbackResult' });
+
+const oidcSessionOpen = z.object({
+  status: z.enum(['pending', 'expired']),
+  transactionId: z.string(),
+  providerId: z.string(),
+});
+
+const oidcSessionConsumed = z.object({
+  status: z.literal('consumed'),
+  transactionId: z.string(),
+  providerId: z.string(),
+  personId: z.string().nullable(),
+  firstLogin: z.boolean().nullable(),
+  repeatLogin: z.boolean().nullable(),
+  issuerFingerprint: z.string().nullable(),
+  subjectFingerprint: z.string().nullable(),
+});
+
+export const OidcTestSessionSchema: z.ZodType = z
+  .union([oidcSessionOpen, oidcSessionConsumed])
+  .meta({ ref: 'IdentityHubOidcTestSession' });

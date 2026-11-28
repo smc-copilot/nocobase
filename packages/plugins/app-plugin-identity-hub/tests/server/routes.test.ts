@@ -30,6 +30,7 @@ import type { IdentityAuditLog } from '../../server/services/audit.js';
 import type { ConflictQueue } from '../../server/services/conflicts.js';
 import type { IdentityLinkService } from '../../server/services/identities.js';
 import type { PersonService } from '../../server/services/persons.js';
+import type { OidcFlowService } from '../../server/services/oidc-flow.js';
 import type { ProviderRegistry } from '../../server/services/providers.js';
 import {
   appRegistryServiceToken,
@@ -37,6 +38,7 @@ import {
   identityAuditLogToken,
   identityLinkServiceToken,
   membershipServiceToken,
+  oidcFlowServiceToken,
   personServiceToken,
   providerRegistryToken,
 } from '../../server/tokens.js';
@@ -98,6 +100,51 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
     expect(createPerson).not.toHaveBeenCalled();
   });
 
+  it('refuses an OIDC test start without provider manage', async () => {
+    const { router, startOidc } = await createRouter({
+      authenticated: true,
+      allowed: false,
+    });
+    const response = await router.request('/identityHub/oidcTestSessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ providerId: 'casdoor-primary' }),
+    });
+    expect(response.status).toBe(403);
+    expect(startOidc).not.toHaveBeenCalled();
+  });
+
+  it('starts an OIDC test session for a provider manager and hides tokens', async () => {
+    const { router, startOidc } = await createRouter({
+      authenticated: true,
+      allowed: { [SETTINGS_PROVIDERS]: ['manage'] },
+    });
+    const started = await router.request('/identityHub/oidcTestSessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(started.status).toBe(200);
+    const body = (await started.json()) as {
+      data: { authorizationUrl: string; transactionId: string };
+    };
+    expect(body.data.transactionId).toBe('tx-1');
+    expect(body.data.authorizationUrl).not.toContain('client_secret');
+    expect(JSON.stringify(body)).not.toContain('access_token');
+    expect(startOidc).toHaveBeenCalledWith('casdoor-primary', {
+      actorId: 'user-1',
+    });
+    const session = await router.request('/identityHub/oidcTestSessions/tx-1');
+    expect(session.status).toBe(200);
+    expect(await session.json()).toEqual({
+      data: {
+        status: 'pending',
+        transactionId: 'tx-1',
+        providerId: 'casdoor-primary',
+      },
+    });
+  });
+
   it('declares every route and a document without schema problems', async () => {
     const { router } = await createRouter({
       authenticated: true,
@@ -141,6 +188,8 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
         'identityHubListAuditEvents',
         'identityHubListConflicts',
         'identityHubResolveConflict',
+        'identityHubStartOidcTest',
+        'identityHubGetOidcTestSession',
       ]),
     );
     for (const id of settingsIds) {
@@ -232,6 +281,25 @@ async function createRouter(options: {
     list: page,
     resolve: async () => ({ conflictId: 'conflict-1' }),
   } as unknown as ConflictQueue);
+  const startOidc = vi.fn(async () => ({
+    authorizationUrl: 'https://idp.example/auth?state=s&nonce=n',
+    transactionId: 'tx-1',
+  }));
+  container.instance(oidcFlowServiceToken, {
+    start: startOidc,
+    callback: async () => ({
+      providerId: 'casdoor-primary',
+      personId: 'person-1',
+      firstLogin: true,
+      issuerFingerprint: 'a'.repeat(64),
+      subjectFingerprint: 'b'.repeat(64),
+    }),
+    session: async () => ({
+      status: 'pending',
+      transactionId: 'tx-1',
+      providerId: 'casdoor-primary',
+    }),
+  } as unknown as OidcFlowService);
   const router = await apiRoutes.createRouter({
     appName: 'test',
     publicBasePath: '',
@@ -240,5 +308,5 @@ async function createRouter(options: {
     router: new Hono(),
     container,
   } as AppPluginApplication);
-  return { router, can, createPerson };
+  return { router, can, createPerson, startOidc };
 }

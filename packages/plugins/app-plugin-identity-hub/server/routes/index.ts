@@ -36,6 +36,7 @@ import {
   identityLinkServiceToken,
   identitySyncServiceToken,
   membershipServiceToken,
+  oidcFlowServiceToken,
   personServiceToken,
   providerRegistryToken,
 } from '../tokens.js';
@@ -67,10 +68,16 @@ import {
   ProviderPatchSchema,
   ProviderSchema,
   ResolveConflictSchema,
+  StartOidcTestSchema,
   SyncPreviewSchema,
   SyncRunSchema,
   UnlinkSchema,
   UpdatePersonSchema,
+  OidcCallbackQuerySchema,
+  OidcCallbackResultSchema,
+  OidcStartResultSchema,
+  OidcTestSessionParamsSchema,
+  OidcTestSessionSchema,
 } from './schemas.js';
 
 const tags = ['IdentityHub'];
@@ -155,6 +162,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
     const memberships = () => container.resolve(membershipServiceToken);
     const audit = () => container.resolve(identityAuditLogToken);
     const conflicts = () => container.resolve(conflictQueueToken);
+    const oidcFlow = () => container.resolve(oidcFlowServiceToken);
 
     router.get(
       '/identityHub/persons',
@@ -750,6 +758,93 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
             readParam<{ conflictId: string }>(context).conflictId,
             readJson<{ status: 'resolved' | 'rejected' }>(context).status,
             actorOf(context),
+          ),
+        }),
+    );
+
+    router.post(
+      '/identityHub/oidcTestSessions',
+      providersManage,
+      describeRoute({
+        tags,
+        summary: 'Start an OIDC test sign-in',
+        operationId: 'identityHubStartOidcTest',
+        description:
+          'Requires manage on identityHub.providers. Returns an authorization URL for a provider, default casdoor-primary. The URL does not include a client secret or a code verifier.',
+        responses: {
+          200: dataResponse(OidcStartResultSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('json', StartOidcTestSchema),
+      async (context) => {
+        const body = readJson<{ providerId?: string }>(context);
+        return context.json({
+          data: await oidcFlow().start(
+            body.providerId ?? 'casdoor-primary',
+            actorOf(context),
+          ),
+        });
+      },
+    );
+
+    // Hidden: browser OIDC redirect. The provider calls this URL with GET, which consumes the sign-in.
+    router.get(
+      '/identityHub/oidcCallback',
+      providersManage,
+      describeRoute({
+        hide: true,
+        tags,
+        summary: 'Complete an OIDC test callback',
+        operationId: 'identityHubCompleteOidcTest',
+        description:
+          'Requires manage on identityHub.providers. Browser redirect target. The response has fingerprints and a person id, never a token or a client secret.',
+        responses: {
+          200: dataResponse(OidcCallbackResultSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+        },
+      }),
+      apiValidator('query', OidcCallbackQuerySchema),
+      async (context) => {
+        const query = readQuery<{
+          code: string;
+          state: string;
+          providerId?: string;
+        }>(context);
+        const result = await oidcFlow().callback(
+          query.providerId ?? 'casdoor-primary',
+          { code: query.code, state: query.state },
+          actorOf(context),
+        );
+        return context.json({
+          data: { ...result, repeatLogin: !result.firstLogin },
+        });
+      },
+    );
+
+    router.get(
+      '/identityHub/oidcTestSessions/:transactionId',
+      providersManage,
+      describeRoute({
+        tags,
+        summary: 'Read an OIDC test sign-in result',
+        operationId: 'identityHubGetOidcTestSession',
+        description:
+          'Requires manage on identityHub.providers. Returns the person id and fingerprints after the callback. It never returns a token or a client secret.',
+        responses: {
+          200: dataResponse(OidcTestSessionSchema),
+          ...apiErrorResponses,
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', OidcTestSessionParamsSchema),
+      async (context) =>
+        context.json({
+          data: await oidcFlow().session(
+            readParam<{ transactionId: string }>(context).transactionId,
           ),
         }),
     );

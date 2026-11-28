@@ -65,6 +65,8 @@ export function createIdentityHubServices(
     providers,
     createEnvSecretResolver(),
     oidcPersons,
+    globalThis.fetch,
+    audit,
   );
   return {
     runtime,
