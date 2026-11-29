@@ -55,6 +55,10 @@ export function publisherAuthorizationGrants(): readonly PermissionGrant[] {
       resource: { type: 'settings', id: 'rel.environments' },
       actions: [{ action: 'read' }],
     },
+    {
+      resource: { type: 'settings', id: 'enterpriseDeployment' },
+      actions: [{ action: 'read' }, { action: 'operate' }],
+    },
   ];
 }
 

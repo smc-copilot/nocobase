@@ -27,6 +27,7 @@ import snowflake from './snowflake.js';
 import users from './users.js';
 import knowledge from './knowledge.js';
 import releases from './releases.js';
+import enterpriseDeployment from './enterprise-deployment.js';
 import casdoorIdentity from './casdoor-identity.js';
 import agentAuthorization from './agent-authorization.js';
 
@@ -56,6 +57,7 @@ const defaultConfigs: AppConfigFactory<{
   users: ReturnType<typeof users>;
   knowledge: ReturnType<typeof knowledge>;
   releases: ReturnType<typeof releases>;
+  enterpriseDeployment: ReturnType<typeof enterpriseDeployment>;
   casdoorIdentity: ReturnType<typeof casdoorIdentity>;
   agentAuthorization: ReturnType<typeof agentAuthorization>;
 }> = defaultAppConfigs({
@@ -84,6 +86,7 @@ const defaultConfigs: AppConfigFactory<{
   users,
   knowledge,
   releases,
+  enterpriseDeployment,
   casdoorIdentity,
   agentAuthorization,
 });

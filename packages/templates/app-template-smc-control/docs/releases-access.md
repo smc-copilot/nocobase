@@ -4,12 +4,12 @@ The Releases plugin declares what can be granted. This application binds `releas
 
 ## Permission Sets
 
-| Permission Set   | Releases reach                                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `root`           | Everything on every App (`allPermissions`)                                                                                      |
-| `platform-admin` | Same as `root` for release management                                                                                           |
-| `publisher`      | Related Apps (creator-owned by default): view, logs, configure, upload, deploy, operate; may create Apps; may read environments |
-| Any other set    | Nothing (`noPermissions`)                                                                                                       |
+| Permission Set   | Releases reach                                                                                                                                                                   |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root`           | Everything on every App (`allPermissions`)                                                                                                                                       |
+| `platform-admin` | Same as `root` for release management                                                                                                                                            |
+| `publisher`      | Related Apps (creator-owned by default): view, logs, configure, upload, deploy, operate; may create Apps; may read environments; may read/operate enterprise deployment bindings |
+| Any other set    | Nothing (`noPermissions`)                                                                                                                                                        |
 
 Create `platform-admin` and `publisher` in the Authorization UI (Users / Permission Sets under System settings) and assign users. The built-in `root` set already maps to unrestricted release access.
 

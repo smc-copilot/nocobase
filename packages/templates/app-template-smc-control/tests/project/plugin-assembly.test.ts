@@ -9,6 +9,8 @@ describe('SMC Control plugin assembly', () => {
     expect(names).toContain('@nocobase/app-plugin-casdoor-identity');
     expect(names).toContain('@nocobase/app-plugin-agent-authorization');
     expect(names).toContain('@nocobase/app-plugin-releases');
+    expect(names).toContain('@nocobase/app-plugin-enterprise-deployment');
+    expect(names).toContain('@nocobase/app-plugin-enterprise-deployment');
     expect(names).not.toContain('@nocobase/app-plugin-business-ui-adapter');
   });
 
@@ -25,5 +27,8 @@ describe('SMC Control plugin assembly', () => {
       manifest.dependencies['@nocobase/app-plugin-agent-authorization'],
     ).toBe('workspace:^');
     expect(manifest.dependencies['@nocobase/db-postgres']).toBe('workspace:^');
+    expect(
+      manifest.dependencies['@nocobase/app-plugin-enterprise-deployment'],
+    ).toBe('workspace:^');
   });
 });

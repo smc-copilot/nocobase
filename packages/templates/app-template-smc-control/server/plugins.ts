@@ -21,6 +21,7 @@ import scheduler from '@nocobase/app-plugin-scheduler/server';
 import file from '@nocobase/app-plugin-file/server';
 import mail from '@nocobase/app-plugin-mail/server';
 import releases from '@nocobase/app-plugin-releases/server';
+import enterpriseDeployment from '@nocobase/app-plugin-enterprise-deployment/server';
 import casdoorIdentity from '@nocobase/app-plugin-casdoor-identity/server';
 
 const serverPlugins: AppServerPlugins = defineServerPlugins([
@@ -49,6 +50,9 @@ const serverPlugins: AppServerPlugins = defineServerPlugins([
   // `server/providers/releases-access.ts` binds from the authorization plugin, so it is
   // contributed after authentication and authorization.
   releases,
+  // Enterprise deployment bindings orchestrate Releases and Hub ControlBridge.
+  // Application providers bind releasesPortToken before this plugin resolves it.
+  enterpriseDeployment,
   foundation,
 ]);
 
