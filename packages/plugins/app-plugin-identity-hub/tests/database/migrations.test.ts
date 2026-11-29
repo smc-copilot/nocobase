@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
 import { describeMigration } from '@nocobase/app-testing/server';
+import { isUniqueConstraintViolation, type QueryAdapter } from '@nocobase/db';
 import { expect } from 'vitest';
 
 import { clearDatabaseEnv } from '../helpers/clear-db-env.js';
@@ -539,3 +540,643 @@ describeMigration('identity_hub_202611290004_app_source_identity', {
     await apps.not.toHaveIndex(['packageName']);
   },
 });
+
+/**
+ * Fresh install applies every earlier migration on an empty database, then
+ * this one. `before` writes the rows an installation already had after
+ * `identity_hub_202611290004_app_source_identity`, which is the upgrade path.
+ * `describeMigration` rolls the schema back and applies this migration again.
+ */
+describeMigration('identity_hub_202611300001_registry_core', {
+  sources: migrations,
+  before: async ({ connection }) => {
+    const now = new Date('2026-11-30T00:00:00.000Z');
+    await connection.query
+      .insertInto('identityHubPersons')
+      .values({
+        personId: 'p-scoped',
+        employeeNo: 'E-100',
+        username: null,
+        displayName: 'Scoped',
+        email: null,
+        mobile: null,
+        organizationId: 'org-1',
+        departmentId: null,
+        status: 'active',
+        version: 1,
+        sourceAuthority: null,
+        disabledAt: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await connection.query
+      .insertInto('identityHubPersons')
+      .values({
+        personId: 'p-no-org',
+        employeeNo: 'E-200',
+        username: null,
+        displayName: 'No org',
+        email: null,
+        mobile: null,
+        organizationId: null,
+        departmentId: null,
+        status: 'active',
+        version: 1,
+        sourceAuthority: null,
+        disabledAt: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await connection.query
+      .insertInto('identityHubPersonIdentities')
+      .values({
+        identityId: 'id-active',
+        personId: 'p-scoped',
+        providerId: 'provider-1',
+        providerType: 'oidc',
+        issuer: 'https://idp.example',
+        subject: 'subject-active',
+        externalId: null,
+        externalUsername: null,
+        identityKey: 'key-active',
+        status: 'active',
+        verifiedAt: null,
+        lastAuthenticatedAt: null,
+        lastSyncedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await connection.query
+      .insertInto('identityHubPersonIdentities')
+      .values({
+        identityId: 'id-pending',
+        personId: 'p-scoped',
+        providerId: 'provider-1',
+        providerType: 'oidc',
+        issuer: null,
+        subject: 'subject-pending',
+        externalId: null,
+        externalUsername: null,
+        identityKey: 'key-pending',
+        status: 'pending',
+        verifiedAt: null,
+        lastAuthenticatedAt: null,
+        lastSyncedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await connection.query
+      .insertInto('identityHubPersonIdentities')
+      .values({
+        identityId: 'id-unlinked',
+        personId: 'p-scoped',
+        providerId: 'provider-1',
+        providerType: 'oidc',
+        issuer: null,
+        subject: 'subject-unlinked',
+        externalId: null,
+        externalUsername: null,
+        identityKey: 'key-unlinked',
+        status: 'unlinked',
+        verifiedAt: null,
+        lastAuthenticatedAt: null,
+        lastSyncedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await connection.query
+      .insertInto('identityHubApps')
+      .values({
+        appId: 'catalog-app',
+        displayName: 'Catalog',
+        packageName: '@example/catalog-app',
+        status: 'active',
+        owner: null,
+        metadata: {
+          appKind: 'system',
+          releaseEligible: false,
+          repository: 'git@example.com:org/catalog.git',
+          deploymentProfile: 'default',
+        },
+        sourcePath: 'packages/apps/app-catalog',
+        sourceVersion: '0.0.1',
+        sourceCommit: 'abc123',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await connection.query
+      .insertInto('identityHubApps')
+      .values({
+        appId: 'manual-app',
+        displayName: 'Manual',
+        packageName: null,
+        status: 'active',
+        owner: null,
+        metadata: null,
+        sourcePath: null,
+        sourceVersion: null,
+        sourceCommit: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await connection.query
+      .insertInto('identityHubAppDeployments')
+      .values({
+        deploymentId: 'catalog-app-production',
+        appId: 'catalog-app',
+        environment: 'production',
+        publicOrigin: null,
+        oidcClientId: null,
+        issuer: null,
+        redirectUris: null,
+        postLogoutRedirectUris: null,
+        releaseId: 'rel-2026-1',
+        status: 'disabled',
+        metadata: null,
+        apiKeyHash: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await connection.query
+      .insertInto('identityHubAppDeployments')
+      .values({
+        deploymentId: 'manual-app-staging',
+        appId: 'manual-app',
+        environment: 'staging',
+        publicOrigin: null,
+        oidcClientId: null,
+        issuer: null,
+        redirectUris: null,
+        postLogoutRedirectUris: null,
+        releaseId: null,
+        status: 'active',
+        metadata: null,
+        apiKeyHash: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+  },
+  up: async ({ expectCollection, connection, capabilities, dialect }) => {
+    const persons = expectCollection('identityHubPersons');
+    await persons.toHaveField('legalName', {
+      type: 'string',
+      nullable: true,
+      length: 255,
+    });
+    await persons.toHaveField('employeeNoScopeKey', {
+      type: 'string',
+      nullable: true,
+      length: 160,
+    });
+    await persons.not.toHaveIndex(['employeeNo']);
+    await persons.toHaveIndex(['employeeNoScopeKey'], { unique: true });
+
+    const identities = expectCollection('identityHubPersonIdentities');
+    await identities.toHaveField('linkedAt', {
+      type: 'datetime',
+      nullable: true,
+    });
+    await identities.toHaveField('unlinkedAt', {
+      type: 'datetime',
+      nullable: true,
+    });
+    await identities.toHaveField('liveIdentityKey', {
+      type: 'string',
+      nullable: true,
+      length: 255,
+    });
+    await identities.not.toHaveIndex(['providerId', 'identityKey']);
+    await identities.toHaveIndex(['providerId', 'liveIdentityKey'], {
+      unique: true,
+    });
+
+    await expectCollection('identityHubOrganizations').toHaveField('code', {
+      type: 'string',
+      nullable: true,
+      length: 64,
+    });
+    const departments = expectCollection('identityHubDepartments');
+    await departments.toHaveField('code', {
+      type: 'string',
+      nullable: true,
+      length: 64,
+    });
+    await departments.toHaveField('ownerPersonId', {
+      type: 'string',
+      nullable: true,
+      length: 64,
+    });
+
+    const memberships = await expectCollection(
+      'identityHubPersonDepartments',
+    ).toExist();
+    expect(memberships.primaryKey).toEqual(['id']);
+    await expectCollection('identityHubPersonDepartments').toHaveField('kind', {
+      type: 'string',
+      nullable: false,
+      length: 32,
+    });
+    await expectCollection('identityHubPersonDepartments').toHaveIndex(
+      ['personId', 'departmentId'],
+      { unique: true },
+    );
+    await expectCollection('identityHubPersonDepartments').toHaveIndex(
+      ['personId'],
+      { unique: false },
+    );
+    await expectCollection('identityHubPersonDepartments').toHaveIndex(
+      ['departmentId'],
+      { unique: false },
+    );
+
+    const apps = expectCollection('identityHubApps');
+    await apps.toHaveField('appKind', {
+      type: 'string',
+      nullable: true,
+      length: 32,
+    });
+    await apps.toHaveField('repository', {
+      type: 'string',
+      nullable: true,
+      length: 512,
+    });
+    await apps.toHaveField('releaseEligible', {
+      type: 'boolean',
+      nullable: false,
+    });
+
+    const deployments = expectCollection('identityHubAppDeployments');
+    await deployments.toHaveField('releaseEligible', {
+      type: 'boolean',
+      nullable: false,
+    });
+    await deployments.toHaveField('currentReleaseId', {
+      type: 'string',
+      nullable: true,
+      length: 128,
+    });
+    await deployments.toHaveField('allowedHosts', {
+      type: 'json',
+      nullable: true,
+    });
+    await deployments.toHaveField('allowedArtifactSources', {
+      type: 'json',
+      nullable: true,
+    });
+    await deployments.toHaveField('identityMode', {
+      type: 'string',
+      nullable: true,
+      length: 64,
+    });
+    await deployments.toHaveField('configProfile', {
+      type: 'string',
+      nullable: true,
+      length: 128,
+    });
+
+    const aliases = await expectCollection(
+      'identityHubPersonAliases',
+    ).toExist();
+    expect(aliases.primaryKey).toEqual(['aliasPersonId']);
+    await expectCollection('identityHubPersonAliases').toHaveField(
+      'survivorPersonId',
+      { type: 'string', nullable: false, length: 64 },
+    );
+    await expectCollection('identityHubPersonAliases').toHaveField('mergedAt', {
+      type: 'datetime',
+      nullable: true,
+    });
+    await expectCollection('identityHubPersonAliases').toHaveIndex(
+      ['survivorPersonId'],
+      { unique: false },
+    );
+    await expectCollection('identityHubAdmissionDecisions').not.toExist();
+
+    const scoped = await connection.query
+      .selectFrom('identityHubPersons')
+      .select(['employeeNoScopeKey', 'legalName'])
+      .where('personId', '=', 'p-scoped')
+      .executeTakeFirst();
+    expect(scoped).toMatchObject({
+      employeeNoScopeKey: 'org-1|E-100',
+      legalName: null,
+    });
+    const noOrg = await connection.query
+      .selectFrom('identityHubPersons')
+      .select(['employeeNoScopeKey'])
+      .where('personId', '=', 'p-no-org')
+      .executeTakeFirst();
+    expect(noOrg).toMatchObject({ employeeNoScopeKey: null });
+
+    const active = await connection.query
+      .selectFrom('identityHubPersonIdentities')
+      .select(['liveIdentityKey', 'linkedAt', 'unlinkedAt', 'createdAt'])
+      .where('identityId', '=', 'id-active')
+      .executeTakeFirst();
+    expect(active?.liveIdentityKey).toBe('key-active');
+    expect(active?.unlinkedAt ?? null).toBeNull();
+    expect(instant(active?.linkedAt)).toBe(instant(active?.createdAt));
+    const pending = await connection.query
+      .selectFrom('identityHubPersonIdentities')
+      .select(['liveIdentityKey', 'linkedAt'])
+      .where('identityId', '=', 'id-pending')
+      .executeTakeFirst();
+    expect(pending).toMatchObject({
+      liveIdentityKey: 'key-pending',
+      linkedAt: null,
+    });
+    const unlinked = await connection.query
+      .selectFrom('identityHubPersonIdentities')
+      .select(['liveIdentityKey', 'linkedAt', 'unlinkedAt'])
+      .where('identityId', '=', 'id-unlinked')
+      .executeTakeFirst();
+    expect(unlinked).toMatchObject({
+      liveIdentityKey: null,
+      linkedAt: null,
+      unlinkedAt: null,
+    });
+
+    const catalog = await connection.query
+      .selectFrom('identityHubApps')
+      .select(['appKind', 'repository', 'releaseEligible'])
+      .where('appId', '=', 'catalog-app')
+      .executeTakeFirst();
+    expect(catalog).toMatchObject({
+      appKind: 'system',
+      repository: 'git@example.com:org/catalog.git',
+      releaseEligible: false,
+    });
+    const manual = await connection.query
+      .selectFrom('identityHubApps')
+      .select(['appKind', 'repository', 'releaseEligible'])
+      .where('appId', '=', 'manual-app')
+      .executeTakeFirst();
+    expect(manual).toMatchObject({
+      appKind: null,
+      repository: null,
+      releaseEligible: true,
+    });
+
+    const production = await connection.query
+      .selectFrom('identityHubAppDeployments')
+      .select([
+        'deploymentId',
+        'environment',
+        'status',
+        'releaseId',
+        'currentReleaseId',
+        'releaseEligible',
+      ])
+      .where('deploymentId', '=', 'catalog-app-production')
+      .executeTakeFirst();
+    expect(production).toMatchObject({
+      deploymentId: 'catalog-app-production',
+      environment: 'prod',
+      status: 'suspended',
+      releaseId: 'rel-2026-1',
+      currentReleaseId: 'rel-2026-1',
+      releaseEligible: true,
+    });
+    const staging = await connection.query
+      .selectFrom('identityHubAppDeployments')
+      .select(['environment', 'status', 'currentReleaseId'])
+      .where('deploymentId', '=', 'manual-app-staging')
+      .executeTakeFirst();
+    expect(staging).toMatchObject({
+      environment: 'staging',
+      status: 'active',
+      currentReleaseId: null,
+    });
+
+    const now = new Date('2026-11-30T00:00:00.000Z');
+    const nullsAreDistinct = capabilities.partialIndexes || dialect !== 'mssql';
+    if (nullsAreDistinct) {
+      await expectSameEmployeeNumberAllowed(connection.query);
+      await expectNullLiveKeysAllowed(connection.query);
+    }
+    await expectUniqueViolation(() =>
+      connection.query
+        .insertInto('identityHubPersons')
+        .values({
+          personId: 'p-scope-dup',
+          employeeNo: 'E-100-other',
+          username: null,
+          displayName: 'Scope duplicate',
+          email: null,
+          mobile: null,
+          organizationId: 'org-1',
+          departmentId: null,
+          status: 'active',
+          version: 1,
+          sourceAuthority: null,
+          disabledAt: null,
+          employeeNoScopeKey: 'org-1|E-100',
+          legalName: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .execute(),
+    );
+    await expectUniqueViolation(() =>
+      connection.query
+        .insertInto('identityHubPersonIdentities')
+        .values({
+          identityId: 'id-live-dup',
+          personId: 'p-scoped',
+          providerId: 'provider-1',
+          providerType: 'oidc',
+          issuer: null,
+          subject: 'subject-dup',
+          externalId: null,
+          externalUsername: null,
+          identityKey: 'key-active-other',
+          liveIdentityKey: 'key-active',
+          status: 'active',
+          verifiedAt: null,
+          lastAuthenticatedAt: null,
+          lastSyncedAt: null,
+          linkedAt: now,
+          unlinkedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .execute(),
+    );
+    await connection.query
+      .insertInto('identityHubPersonDepartments')
+      .values({
+        id: 'assign-1',
+        personId: 'p-scoped',
+        departmentId: 'dept-1',
+        kind: 'primary',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    try {
+      await expectUniqueViolation(() =>
+        connection.query
+          .insertInto('identityHubPersonDepartments')
+          .values({
+            id: 'assign-2',
+            personId: 'p-scoped',
+            departmentId: 'dept-1',
+            kind: 'concurrent',
+            createdAt: now,
+            updatedAt: now,
+          })
+          .execute(),
+      );
+    } finally {
+      await connection.query
+        .deleteFrom('identityHubPersonDepartments')
+        .where('id', '=', 'assign-1')
+        .execute();
+    }
+  },
+  down: async ({ expectCollection }) => {
+    await expectCollection('identityHubPersonAliases').not.toExist();
+    await expectCollection('identityHubPersonDepartments').not.toExist();
+    await expectCollection('identityHubAdmissionDecisions').not.toExist();
+
+    const persons = expectCollection('identityHubPersons');
+    await persons.not.toHaveField('legalName');
+    await persons.not.toHaveField('employeeNoScopeKey');
+    await persons.toHaveIndex(['employeeNo'], { unique: true });
+    await persons.not.toHaveIndex(['employeeNoScopeKey']);
+
+    const identities = expectCollection('identityHubPersonIdentities');
+    await identities.not.toHaveField('linkedAt');
+    await identities.not.toHaveField('unlinkedAt');
+    await identities.not.toHaveField('liveIdentityKey');
+    await identities.toHaveIndex(['providerId', 'identityKey'], {
+      unique: true,
+    });
+    await identities.not.toHaveIndex(['providerId', 'liveIdentityKey']);
+
+    await expectCollection('identityHubOrganizations').not.toHaveField('code');
+    const departments = expectCollection('identityHubDepartments');
+    await departments.not.toHaveField('code');
+    await departments.not.toHaveField('ownerPersonId');
+
+    const apps = expectCollection('identityHubApps');
+    await apps.not.toHaveField('appKind');
+    await apps.not.toHaveField('repository');
+    await apps.not.toHaveField('releaseEligible');
+
+    const deployments = expectCollection('identityHubAppDeployments');
+    await deployments.not.toHaveField('releaseEligible');
+    await deployments.not.toHaveField('currentReleaseId');
+    await deployments.not.toHaveField('allowedHosts');
+    await deployments.not.toHaveField('allowedArtifactSources');
+    await deployments.not.toHaveField('identityMode');
+    await deployments.not.toHaveField('configProfile');
+  },
+});
+
+function instant(value: unknown): number {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'string' || typeof value === 'number') {
+    return new Date(value).getTime();
+  }
+  return Number.NaN;
+}
+
+async function expectUniqueViolation(
+  action: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await action();
+  } catch (error) {
+    expect(isUniqueConstraintViolation(error)).toBe(true);
+    return;
+  }
+  throw new Error('Expected a unique constraint violation.');
+}
+
+async function expectSameEmployeeNumberAllowed(
+  query: QueryAdapter,
+): Promise<void> {
+  const now = new Date('2026-11-30T00:00:00.000Z');
+  const ids = ['probe-emp-a', 'probe-emp-b'];
+  try {
+    for (const personId of ids) {
+      await query
+        .insertInto('identityHubPersons')
+        .values({
+          personId,
+          employeeNo: 'E-SAME',
+          username: null,
+          displayName: personId,
+          email: null,
+          mobile: null,
+          organizationId: null,
+          departmentId: null,
+          status: 'active',
+          version: 1,
+          sourceAuthority: null,
+          disabledAt: null,
+          employeeNoScopeKey: null,
+          legalName: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .execute();
+    }
+  } finally {
+    for (const personId of ids) {
+      await query
+        .deleteFrom('identityHubPersons')
+        .where('personId', '=', personId)
+        .execute();
+    }
+  }
+}
+
+async function expectNullLiveKeysAllowed(query: QueryAdapter): Promise<void> {
+  const now = new Date('2026-11-30T00:00:00.000Z');
+  const ids = ['probe-live-a', 'probe-live-b'];
+  try {
+    for (const identityId of ids) {
+      await query
+        .insertInto('identityHubPersonIdentities')
+        .values({
+          identityId,
+          personId: 'p-scoped',
+          providerId: 'provider-1',
+          providerType: 'oidc',
+          issuer: null,
+          subject: identityId,
+          externalId: null,
+          externalUsername: null,
+          identityKey: identityId,
+          liveIdentityKey: null,
+          status: 'unlinked',
+          verifiedAt: null,
+          lastAuthenticatedAt: null,
+          lastSyncedAt: null,
+          linkedAt: null,
+          unlinkedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .execute();
+    }
+  } finally {
+    for (const identityId of ids) {
+      await query
+        .deleteFrom('identityHubPersonIdentities')
+        .where('identityId', '=', identityId)
+        .execute();
+    }
+  }
+}

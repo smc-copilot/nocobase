@@ -5,6 +5,8 @@ export const tables = {
   providers: 'identityHubProviders',
   organizations: 'identityHubOrganizations',
   departments: 'identityHubDepartments',
+  personDepartments: 'identityHubPersonDepartments',
+  personAliases: 'identityHubPersonAliases',
   apps: 'identityHubApps',
   deployments: 'identityHubAppDeployments',
   memberships: 'identityHubAppMemberships',
