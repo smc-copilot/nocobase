@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "b5fe025c28167aea3d9ee19f0821bb79ae269753",
+  "exportedAt": "2026-11-29T13:40:22.634Z",
+  "apps": [
+    {
+      "appId": "enterprise-demo",
+      "sourcePath": "packages/apps/app-enterprise-demo",
+      "packageName": "@superice/app-enterprise-demo",
+      "sourceVersion": "0.1.0-beta.0",
+      "sourceCommit": "b5fe025c28167aea3d9ee19f0821bb79ae269753"
+    },
+    {
+      "appId": "enterprise-portal",
+      "sourcePath": "packages/apps/app-enterprise-portal",
+      "packageName": "@superice/app-enterprise-portal",
+      "sourceVersion": "0.1.0-beta.0",
+      "sourceCommit": "b5fe025c28167aea3d9ee19f0821bb79ae269753"
+    },
+    {
+      "appId": "identity-center",
+      "sourcePath": "packages/apps/app-identity-center",
+      "packageName": "@superice/app-identity-center",
+      "sourceVersion": "0.1.0-beta.0",
+      "sourceCommit": "b5fe025c28167aea3d9ee19f0821bb79ae269753"
+    },
+    {
+      "appId": "meeting",
+      "sourcePath": "packages/apps/app-meeting",
+      "packageName": "@nocobase/app-meeting",
+      "sourceVersion": "0.1.0-beta.0",
+      "sourceCommit": "b5fe025c28167aea3d9ee19f0821bb79ae269753"
+    }
+  ]
+}

@@ -64,3 +64,29 @@ describeMigration('enterprise_identity_client_202611290001_app_user_bindings', {
     await expectCollection('appUserBindings').not.toExist();
   },
 });
+
+describeMigration('enterprise_identity_client_202611290002_link_mode', {
+  sources: [
+    {
+      packageName: '@nocobase/app-plugin-enterprise-identity-client',
+      directory: fileURLToPath(
+        new URL('../../database/migrations', import.meta.url),
+      ),
+    },
+  ],
+  up: async ({ expectCollection }) => {
+    await expectCollection('enterpriseIdentityOidcTransactions').toHaveField(
+      'linkLocalUserId',
+      {
+        type: 'string',
+        nullable: true,
+        length: 64,
+      },
+    );
+  },
+  down: async ({ expectCollection }) => {
+    await expectCollection(
+      'enterpriseIdentityOidcTransactions',
+    ).not.toHaveField('linkLocalUserId');
+  },
+});

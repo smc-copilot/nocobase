@@ -446,3 +446,96 @@ describeMigration('identity_hub_202611290003_broker_subjects', {
     await expectCollection('identityHubBrokerSubjects').not.toExist();
   },
 });
+
+describeMigration('identity_hub_202611290004_app_source_identity', {
+  sources: migrations,
+  before: async ({ connection }) => {
+    const now = new Date('2026-11-29T00:00:00.000Z');
+    await connection.query
+      .insertInto('identityHubApps')
+      .values({
+        appId: 'meeting',
+        displayName: 'Meeting',
+        packageName: '@nocobase/app-meeting',
+        status: 'active',
+        owner: null,
+        metadata: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await connection.query
+      .insertInto('identityHubApps')
+      .values({
+        appId: 'manual-a',
+        displayName: 'Manual A',
+        packageName: null,
+        status: 'active',
+        owner: null,
+        metadata: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+    await connection.query
+      .insertInto('identityHubApps')
+      .values({
+        appId: 'manual-b',
+        displayName: 'Manual B',
+        packageName: null,
+        status: 'disabled',
+        owner: null,
+        metadata: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+  },
+  up: async ({ expectCollection, connection }) => {
+    const apps = expectCollection('identityHubApps');
+    await apps.toHaveField('sourcePath', {
+      type: 'string',
+      nullable: true,
+      length: 255,
+    });
+    await apps.toHaveField('sourceVersion', {
+      type: 'string',
+      nullable: true,
+      length: 128,
+    });
+    await apps.toHaveField('sourceCommit', {
+      type: 'string',
+      nullable: true,
+      length: 64,
+    });
+    await apps.toHaveIndex(['packageName'], { unique: true });
+    const meeting = await connection.query
+      .selectFrom('identityHubApps')
+      .select(['packageName', 'sourcePath', 'sourceCommit'])
+      .where('appId', '=', 'meeting')
+      .executeTakeFirst();
+    expect(meeting).toMatchObject({
+      packageName: '@nocobase/app-meeting',
+      sourcePath: null,
+      sourceCommit: null,
+    });
+    const manuals = await connection.query
+      .selectFrom('identityHubApps')
+      .select(['appId'])
+      .where('packageName', 'is', null)
+      .execute();
+    expect(manuals).toHaveLength(2);
+  },
+  down: async ({ expectCollection }) => {
+    const apps = expectCollection('identityHubApps');
+    await apps.toHaveField('packageName', {
+      type: 'string',
+      nullable: true,
+      length: 255,
+    });
+    await apps.not.toHaveField('sourcePath');
+    await apps.not.toHaveField('sourceVersion');
+    await apps.not.toHaveField('sourceCommit');
+    await apps.not.toHaveIndex(['packageName']);
+  },
+});

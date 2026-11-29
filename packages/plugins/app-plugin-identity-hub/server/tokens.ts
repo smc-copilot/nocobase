@@ -6,6 +6,7 @@ import {
 import type { AdapterRegistry } from './adapters/registry.js';
 import type { AdmissionPolicyService } from './admission.js';
 import type { OutboxPublisher } from './outbox.js';
+import type { AppCatalogSyncService } from './services/app-catalog-sync.js';
 import type {
   AppRegistryService,
   DeploymentService,
@@ -22,6 +23,7 @@ import type { OidcFlowService } from './services/oidc-flow.js';
 import type { OidcPersonResolveService } from './services/oidc-resolve.js';
 import type { DeploymentResolveService } from './services/resolve.js';
 import type { IdentitySyncService } from './services/sync.js';
+import type { ControlBridgeAuthenticator } from './control-bridge.js';
 
 const namespace = '@nocobase/app-plugin-identity-hub';
 
@@ -39,6 +41,9 @@ export const organizationServiceToken: ServiceToken<OrganizationService> =
 
 export const appRegistryServiceToken: ServiceToken<AppRegistryService> =
   createServiceToken<AppRegistryService>(`${namespace}/apps`);
+
+export const appCatalogSyncServiceToken: ServiceToken<AppCatalogSyncService> =
+  createServiceToken<AppCatalogSyncService>(`${namespace}/app-catalog-sync`);
 
 export const deploymentServiceToken: ServiceToken<DeploymentService> =
   createServiceToken<DeploymentService>(`${namespace}/deployments`);
@@ -79,3 +84,6 @@ export const deploymentResolveServiceToken: ServiceToken<DeploymentResolveServic
 
 export const brokerProvisioningServiceToken: ServiceToken<BrokerProvisioningService> =
   createServiceToken<BrokerProvisioningService>(`${namespace}/broker`);
+
+export const controlBridgeAuthenticatorToken: ServiceToken<ControlBridgeAuthenticator> =
+  createServiceToken<ControlBridgeAuthenticator>(`${namespace}/control-bridge`);

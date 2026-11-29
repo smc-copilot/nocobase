@@ -5,6 +5,7 @@ import sharingRules from '@nocobase/app-plugin-authz-sharing-rules/server';
 import restrictionRules from '@nocobase/app-plugin-authz-restriction-rules/server';
 import apiKeys from '@nocobase/app-plugin-api-keys/server';
 import authentication from '@nocobase/app-plugin-authentication/server';
+import enterpriseIdentityClient from '@nocobase/app-plugin-enterprise-identity-client/server';
 import authorization from '@nocobase/app-plugin-authorization/server';
 import databaseExplorer from '@nocobase/app-plugin-database-explorer/server';
 import users from '@nocobase/app-plugin-users/server';
@@ -25,6 +26,7 @@ import enterpriseAppPortal from '@superice/app-plugin-enterprise-app-portal/serv
 const serverPlugins: AppServerPlugins = defineServerPlugins([
   concurrency,
   authentication,
+  enterpriseIdentityClient,
   authorization,
   defaultAccess,
   sharingRules,

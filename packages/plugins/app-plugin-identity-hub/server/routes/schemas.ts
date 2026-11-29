@@ -261,6 +261,9 @@ export const AppSchema: z.ZodType = z
     appId: z.string(),
     displayName: z.string(),
     packageName: z.string().nullable(),
+    sourcePath: z.string().nullable(),
+    sourceVersion: z.string().nullable(),
+    sourceCommit: z.string().nullable(),
     status: z.enum(RECORD_STATUSES),
     owner: z.string().nullable(),
     metadata: jsonObject,
@@ -268,6 +271,47 @@ export const AppSchema: z.ZodType = z
     updatedAt: z.iso.datetime(),
   })
   .meta({ ref: 'IdentityHubApp' });
+
+const catalogCommit = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+
+export const AppCatalogSyncBodySchema: z.ZodType = z
+  .object({
+    schemaVersion: z.literal(1).optional(),
+    sourceCommit: catalogCommit.nullable().optional(),
+    exportedAt: z.iso.datetime().optional(),
+    apps: z
+      .array(
+        z.object({
+          appId: z.string().min(1).max(63),
+          displayName: z.string().min(1).max(255).optional(),
+          sourcePath: z.string().min(1).max(255),
+          packageName: z.string().min(1).max(255),
+          sourceVersion: z.string().min(1).max(128),
+          sourceCommit: catalogCommit,
+        }),
+      )
+      .max(1000),
+  })
+  .meta({ ref: 'IdentityHubAppCatalogSyncBody' });
+
+export const AppCatalogSyncResultSchema: z.ZodType = z
+  .object({
+    sourceCommit: catalogCommit.nullable(),
+    created: z.array(z.string()),
+    updated: z.array(z.string()),
+    unchanged: z.array(z.string()),
+    conflicts: z.array(
+      z.object({
+        appId: z.string(),
+        packageName: z.string(),
+        reason: z.enum(['PACKAGE_NAME_MISMATCH', 'PACKAGE_NAME_OWNED']),
+        message: z.string(),
+        existingAppId: z.string().nullable(),
+        existingPackageName: z.string().nullable(),
+      }),
+    ),
+  })
+  .meta({ ref: 'IdentityHubAppCatalogSyncResult' });
 
 const uriList = z.array(z.string()).nullable().optional();
 

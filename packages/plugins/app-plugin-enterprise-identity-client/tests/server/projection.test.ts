@@ -37,6 +37,7 @@ const config: ResolvedEnterpriseIdentityConfig = {
   appId: 'app-1',
   callbackPath: '/api/identityClient/callback',
   scopes: 'openid profile email',
+  linkMode: false,
 };
 
 interface Harness {
@@ -58,11 +59,16 @@ function json(body: unknown, status = 200): Response {
 function createHarness(
   database: DatabaseManager,
   accounts?: LocalAccounts,
+  configOverride: Partial<ResolvedEnterpriseIdentityConfig> = {},
 ): Harness {
   const created: string[] = [];
   const signedIn: string[] = [];
   const revoked: string[] = [];
   const mode = { hub: 'ok' as 'ok' | 'revoked', subject: 'subject-1' };
+  const resolved: ResolvedEnterpriseIdentityConfig = {
+    ...config,
+    ...configOverride,
+  };
   const localAccounts: LocalAccounts = accounts ?? {
     async createUser() {
       const id = `user-${created.length + 1}`;
@@ -81,7 +87,7 @@ function createHarness(
     },
   };
   const identity = (): VerifiedIdToken => ({
-    issuer: config.issuer,
+    issuer: resolved.issuer,
     subject: mode.subject,
     email: 'ada@example.com',
     emailVerified: true,
@@ -91,16 +97,16 @@ function createHarness(
   const deps: EnterpriseIdentityClientDeps = {
     database: () => database,
     accounts: () => localAccounts,
-    config: () => config,
+    config: () => resolved,
     publicBasePath: () => '',
     fetch: async (url, init) => {
       const href = String(url);
       if (href.endsWith('/.well-known/openid-configuration')) {
         return json({
-          issuer: config.issuer,
-          authorization_endpoint: `${config.issuer}/authorize`,
-          token_endpoint: `${config.issuer}/token`,
-          jwks_uri: `${config.issuer}/jwks`,
+          issuer: resolved.issuer,
+          authorization_endpoint: `${resolved.issuer}/authorize`,
+          token_endpoint: `${resolved.issuer}/token`,
+          jwks_uri: `${resolved.issuer}/jwks`,
         });
       }
       if (href.endsWith('/token')) return json({ id_token: 'token' });
@@ -108,12 +114,12 @@ function createHarness(
         const body = JSON.parse(String(init?.body ?? '{}')) as {
           personIds?: string[];
         };
-        const revoked = mode.hub === 'revoked';
+        const revokedStatus = mode.hub === 'revoked';
         return json({
           data: (body.personIds ?? []).map((personId) => ({
             personId,
-            personStatus: revoked ? 'disabled' : 'active',
-            membershipStatus: revoked ? 'revoked' : 'active',
+            personStatus: revokedStatus ? 'disabled' : 'active',
+            membershipStatus: revokedStatus ? 'revoked' : 'active',
             personVersion: 3,
             membershipRevision: 4,
           })),
@@ -123,7 +129,7 @@ function createHarness(
         const header = new Headers(init?.headers).get(
           'x-identity-hub-deployment-key',
         );
-        if (header !== config.deploymentKey) {
+        if (header !== resolved.deploymentKey) {
           return json(
             { error: { reason: 'IDENTITY_HUB_DEPLOYMENT_KEY_INVALID' } },
             401,
@@ -142,8 +148,8 @@ function createHarness(
             personId,
             personRevision: 3,
             membershipRevision: 4,
-            deploymentId: config.deploymentId,
-            appId: config.appId,
+            deploymentId: resolved.deploymentId,
+            appId: resolved.appId,
             displayName: 'Ada Lovelace',
             email: 'ada@example.com',
           },
@@ -389,4 +395,206 @@ test('revokes only the requested local user and reconcile marks a refused bindin
   expect(harness.revoked).toEqual(['user-1', 'user-1', 'user-2']);
   const rows = await bindingRows(database);
   expect(rows.every((row) => row.status === 'revoked')).toBe(true);
+});
+
+test('linkMode binds a Hub person to the authenticated local user without creating one', async ({
+  database,
+}) => {
+  const harness = createHarness(database, undefined, { linkMode: true });
+  const started = await harness.service.startLogin({
+    request: new Request('http://app.example/api/identityClient/login?link=1'),
+    link: true,
+    localUserId: 'portal-user-1',
+  });
+  const state = new URL(started.authorizationUrl).searchParams.get('state');
+  const response = await harness.service.completeLogin({
+    request: new Request('http://app.example/api/identityClient/callback'),
+    code: 'code-1',
+    state: state ?? '',
+  });
+  expect(response.status).toBe(302);
+  expect(harness.created).toEqual([]);
+  expect(harness.signedIn).toEqual(['portal-user-1']);
+  const rows = await bindingRows(database);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    personId: 'person-1',
+    localUserId: 'portal-user-1',
+    status: 'active',
+  });
+  expect(await harness.service.reconcile()).toEqual({
+    checked: 1,
+    active: 1,
+    revoked: 0,
+  });
+  expect(harness.created).toEqual([]);
+  expect(harness.revoked).toEqual([]);
+});
+
+test('linkMode rejects an unauthenticated link attempt and never creates a user', async ({
+  database,
+}) => {
+  const harness = createHarness(database, undefined, { linkMode: true });
+  await expect(
+    harness.service.startLogin({
+      request: new Request(
+        'http://app.example/api/identityClient/login?link=1',
+      ),
+      link: true,
+    }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_LINK_REQUIRED' });
+  const started = await harness.service.startLogin({
+    request: new Request('http://app.example/api/identityClient/login'),
+  });
+  const state = new URL(started.authorizationUrl).searchParams.get('state');
+  await expect(
+    harness.service.completeLogin({
+      request: new Request('http://app.example/api/identityClient/callback'),
+      code: 'code-1',
+      state: state ?? '',
+    }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_LINK_REQUIRED' });
+  expect(harness.created).toEqual([]);
+  expect(harness.signedIn).toEqual([]);
+  expect(await bindingRows(database)).toHaveLength(0);
+});
+
+test('linkMode refuses when the person is already bound to another local user', async ({
+  database,
+}) => {
+  const first = createHarness(database, undefined, { linkMode: true });
+  const firstStarted = await first.service.startLogin({
+    request: new Request('http://app.example/api/identityClient/login?link=1'),
+    link: true,
+    localUserId: 'portal-user-1',
+  });
+  const firstToken =
+    new URL(firstStarted.authorizationUrl).searchParams.get('state') ?? '';
+  await first.service.completeLogin({
+    request: new Request('http://app.example/cb'),
+    code: 'code-1',
+    state: firstToken,
+  });
+
+  const second = createHarness(database, undefined, { linkMode: true });
+  const started = await second.service.startLogin({
+    request: new Request('http://app.example/api/identityClient/login?link=1'),
+    link: true,
+    localUserId: 'portal-user-2',
+  });
+  const state = new URL(started.authorizationUrl).searchParams.get('state');
+  await expect(
+    second.service.completeLogin({
+      request: new Request('http://app.example/cb'),
+      code: 'code-2',
+      state: state ?? '',
+    }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_CLIENT_PERSON_BOUND' });
+  expect(second.created).toEqual([]);
+});
+
+test('linkMode refuses when the local user is already bound to another person', async ({
+  database,
+}) => {
+  const harness = createHarness(database, undefined, { linkMode: true });
+  const firstStarted = await harness.service.startLogin({
+    request: new Request('http://app.example/api/identityClient/login?link=1'),
+    link: true,
+    localUserId: 'portal-user-1',
+  });
+  const firstState = new URL(firstStarted.authorizationUrl).searchParams.get(
+    'state',
+  );
+  await harness.service.completeLogin({
+    request: new Request('http://app.example/cb'),
+    code: 'code-1',
+    state: firstState ?? '',
+  });
+
+  harness.mode.subject = 'other';
+  const secondStarted = await harness.service.startLogin({
+    request: new Request('http://app.example/api/identityClient/login?link=1'),
+    link: true,
+    localUserId: 'portal-user-1',
+  });
+  const secondState = new URL(secondStarted.authorizationUrl).searchParams.get(
+    'state',
+  );
+  await expect(
+    harness.service.completeLogin({
+      request: new Request('http://app.example/cb'),
+      code: 'code-2',
+      state: secondState ?? '',
+    }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_CLIENT_USER_BOUND' });
+  expect(harness.created).toEqual([]);
+});
+
+test('linkMode reuses an existing binding for the same person and local user', async ({
+  database,
+}) => {
+  const harness = createHarness(database, undefined, { linkMode: true });
+  for (let i = 0; i < 2; i += 1) {
+    const started = await harness.service.startLogin({
+      request: new Request(
+        'http://app.example/api/identityClient/login?link=1',
+      ),
+      link: true,
+      localUserId: 'portal-user-1',
+    });
+    const state = new URL(started.authorizationUrl).searchParams.get('state');
+    await harness.service.completeLogin({
+      request: new Request('http://app.example/cb'),
+      code: `code-${i}`,
+      state: state ?? '',
+    });
+  }
+  expect(harness.created).toEqual([]);
+  expect(harness.signedIn).toEqual(['portal-user-1', 'portal-user-1']);
+  expect(await bindingRows(database)).toHaveLength(1);
+
+  const anonymous = await harness.service.startLogin({
+    request: new Request('http://app.example/api/identityClient/login'),
+  });
+  const anonymousState =
+    new URL(anonymous.authorizationUrl).searchParams.get('state') ?? '';
+  const reused = await harness.service.completeLogin({
+    request: new Request('http://app.example/cb'),
+    code: 'code-reuse',
+    state: anonymousState,
+  });
+  expect(reused.status).toBe(302);
+  expect(harness.created).toEqual([]);
+  expect(harness.signedIn).toEqual([
+    'portal-user-1',
+    'portal-user-1',
+    'portal-user-1',
+  ]);
+  expect(await bindingRows(database)).toHaveLength(1);
+});
+
+test('link mode off still creates a local user when no binding exists', async ({
+  database,
+}) => {
+  const harness = createHarness(database);
+  const started = await harness.service.startLogin({
+    request: new Request('http://app.example/api/identityClient/login?link=1'),
+    link: true,
+    localUserId: 'should-not-bind',
+  });
+  const state = new URL(started.authorizationUrl).searchParams.get('state');
+  const response = await harness.service.completeLogin({
+    request: new Request('http://app.example/cb'),
+    code: 'code-1',
+    state: state ?? '',
+  });
+  expect(response.status).toBe(302);
+  expect(harness.created).toEqual(['user-1']);
+  expect(harness.signedIn).toEqual(['user-1']);
+  const rows = await bindingRows(database);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    personId: 'person-1',
+    localUserId: 'user-1',
+  });
 });

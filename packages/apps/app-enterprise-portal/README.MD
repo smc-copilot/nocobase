@@ -11,13 +11,13 @@ cd packages/apps/app-enterprise-portal
 APP_SAMPLE_DATA=true APP_DEFAULT_LOCALE=zh-CN pnpm dev
 ```
 
-| URL | What it is |
-| --- | --- |
-| `/` | Employee portal home: authorized cards and default-app actions |
-| `/settings/users` | Local user management and permissions |
-| `/settings/identity-bindings` | Casdoor employeeNo preview/commit |
-| `/settings/portal-catalog` | Administrator catalog |
-| `/settings/portal-audit` | Access audit |
+| URL                           | What it is                                                     |
+| ----------------------------- | -------------------------------------------------------------- |
+| `/`                           | Employee portal home: authorized cards and default-app actions |
+| `/settings/users`             | Local user management and permissions                          |
+| `/settings/identity-bindings` | Casdoor employeeNo preview/commit                              |
+| `/settings/portal-catalog`    | Administrator catalog                                          |
+| `/settings/portal-audit`      | Access audit                                                   |
 
 The catalog is not user configuration. User configuration is `/settings/users` plus `/settings/identity-bindings`.
 

@@ -1,4 +1,7 @@
-import { isUniqueConstraintViolation } from '@nocobase/db';
+import {
+  isUniqueConstraintViolation,
+  type DatabaseConnection,
+} from '@nocobase/db';
 import { ApiError } from '@nocobase/app-server/router';
 
 import { generateDeploymentKey, hashDeploymentKey } from '../deployment-key.js';
@@ -41,6 +44,9 @@ export interface AppView {
   readonly appId: string;
   readonly displayName: string;
   readonly packageName: string | null;
+  readonly sourcePath: string | null;
+  readonly sourceVersion: string | null;
+  readonly sourceCommit: string | null;
   readonly status: RecordStatus;
   readonly owner: string | null;
   readonly metadata: Record<string, unknown> | null;
@@ -147,6 +153,9 @@ export class AppRegistryService {
             appId,
             displayName: input.displayName.trim(),
             packageName: blankToNull(input.packageName),
+            sourcePath: null,
+            sourceVersion: null,
+            sourceCommit: null,
             status: input.status ?? 'active',
             owner: blankToNull(input.owner),
             metadata: writeJson(input.metadata ?? null),
@@ -170,10 +179,18 @@ export class AppRegistryService {
       });
     } catch (error) {
       if (isUniqueConstraintViolation(error)) {
+        const existing = await this.find(appId);
+        if (existing) {
+          throw hubError(
+            'ALREADY_EXISTS',
+            'IDENTITY_HUB_APP_EXISTS',
+            'An application with this id already exists.',
+          );
+        }
         throw hubError(
           'ALREADY_EXISTS',
-          'IDENTITY_HUB_APP_EXISTS',
-          'An application with this id already exists.',
+          'IDENTITY_HUB_APP_PACKAGE_EXISTS',
+          'Another application already uses this package name.',
         );
       }
       throw error;
@@ -186,15 +203,20 @@ export class AppRegistryService {
     actor?: ActorContext,
   ): Promise<AppView> {
     const current = await this.require(appId);
+    const packageName =
+      input.packageName === undefined
+        ? current.packageName
+        : blankToNull(input.packageName);
+    assertPackageUnlocked(current, packageName);
     return this.runtime.transaction(async (connection) => {
+      if (packageName && packageName !== current.packageName) {
+        await assertPackageAvailable(connection, packageName, appId);
+      }
       await connection.query
         .updateTable(tables.apps)
         .set({
           displayName: input.displayName?.trim() || current.displayName,
-          packageName:
-            input.packageName === undefined
-              ? current.packageName
-              : blankToNull(input.packageName),
+          packageName,
           status: input.status ?? current.status,
           owner:
             input.owner === undefined
@@ -250,6 +272,18 @@ export class AppRegistryService {
 
   public get(appId: string): Promise<AppView> {
     return this.require(appId);
+  }
+
+  private async find(
+    appId: string,
+    connection = this.runtime.database.connection(),
+  ): Promise<AppView | undefined> {
+    const row = await connection.query
+      .selectFrom(tables.apps)
+      .selectAll()
+      .where('appId', '=', appId)
+      .executeTakeFirst();
+    return row ? toApp(row) : undefined;
   }
 
   private async require(
@@ -906,18 +940,55 @@ function deploymentIdOf(
   return deploymentId;
 }
 
-function toApp(row: Record<string, unknown>): AppView {
+export function toApp(row: Record<string, unknown>): AppView {
   const status = str(row.status);
   return {
     appId: str(row.appId),
     displayName: str(row.displayName),
     packageName: strOrNull(row.packageName),
+    sourcePath: strOrNull(row.sourcePath),
+    sourceVersion: strOrNull(row.sourceVersion),
+    sourceCommit: strOrNull(row.sourceCommit),
     status: isRecordStatus(status) ? status : 'active',
     owner: strOrNull(row.owner),
     metadata: readJson<Record<string, unknown> | null>(row.metadata, null),
     createdAt: iso(toDate(row.createdAt)),
     updatedAt: iso(toDate(row.updatedAt)),
   };
+}
+
+function assertPackageUnlocked(
+  current: AppView,
+  packageName: string | null,
+): void {
+  const catalogManaged = Boolean(
+    current.sourcePath || current.sourceVersion || current.sourceCommit,
+  );
+  if (!catalogManaged || packageName === current.packageName) return;
+  throw hubError(
+    'FAILED_PRECONDITION',
+    'IDENTITY_HUB_APP_PACKAGE_LOCKED',
+    'The package name of a catalog application cannot be changed.',
+  );
+}
+
+async function assertPackageAvailable(
+  connection: DatabaseConnection,
+  packageName: string,
+  appId: string,
+): Promise<void> {
+  const row = await connection.query
+    .selectFrom(tables.apps)
+    .select(['appId'])
+    .where('packageName', '=', packageName)
+    .where('appId', '!=', appId)
+    .executeTakeFirst();
+  if (!row || str((row as { appId?: unknown }).appId) === appId) return;
+  throw hubError(
+    'ALREADY_EXISTS',
+    'IDENTITY_HUB_APP_PACKAGE_EXISTS',
+    'Another application already uses this package name.',
+  );
 }
 
 function toDeployment(row: Record<string, unknown>): DeploymentView {

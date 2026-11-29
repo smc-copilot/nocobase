@@ -34,12 +34,15 @@ import type {
   DeploymentView,
   GrantMembershipInput,
 } from '../services/apps.js';
+import type { CatalogSnapshot } from '../services/app-catalog-sync.js';
 import { loadPersonDetail } from '../services/person-detail.js';
 import {
   DEPLOYMENT_KEY_HEADER,
   requireDeploymentKey,
 } from '../services/resolve.js';
+import { registerControlBridgeRoutes } from './control-bridge.js';
 import {
+  appCatalogSyncServiceToken,
   appRegistryServiceToken,
   brokerProvisioningServiceToken,
   conflictQueueToken,
@@ -56,6 +59,8 @@ import {
 } from '../tokens.js';
 import {
   AppBodySchema,
+  AppCatalogSyncBodySchema,
+  AppCatalogSyncResultSchema,
   AppPatchSchema,
   AppParamsSchema,
   AppSchema,
@@ -209,6 +214,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
     const sync = () => container.resolve(identitySyncServiceToken);
     const identities = () => container.resolve(identityLinkServiceToken);
     const apps = () => container.resolve(appRegistryServiceToken);
+    const catalogSync = () => container.resolve(appCatalogSyncServiceToken);
     const deployments = () => container.resolve(deploymentServiceToken);
     const memberships = () => container.resolve(membershipServiceToken);
     const audit = () => container.resolve(identityAuditLogToken);
@@ -311,6 +317,8 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         });
       },
     );
+
+    registerControlBridgeRoutes(router as never, container);
 
     router.use('*', authentication.required(), authorization.middleware());
 
@@ -776,6 +784,43 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         }),
     );
 
+    router.post(
+      '/identityHub/appCatalog/sync',
+      appsManage,
+      describeRoute({
+        tags,
+        summary: 'Sync applications from a catalog snapshot',
+        operationId: 'identityHubSyncAppCatalog',
+        description:
+          'Requires manage on identityHub.apps. Creates missing applications as disabled and updates source fields when the package name matches. A package-name conflict answers 409 and writes nothing. Sync does not grant memberships and does not change a deployment release.',
+        responses: {
+          200: dataResponse(AppCatalogSyncResultSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          409: apiErrorResponse(
+            409,
+            'The snapshot conflicts with an existing application or package name (`IDENTITY_HUB_APP_CATALOG_CONFLICT`). No applications were created or updated.',
+          ),
+        },
+      }),
+      apiValidator('json', AppCatalogSyncBodySchema),
+      async (context) => {
+        const summary = await catalogSync().sync(
+          readJson<CatalogSnapshot>(context),
+          actorOf(context),
+        );
+        if (summary.conflicts.length > 0) {
+          throw hubError(
+            'ALREADY_EXISTS',
+            'IDENTITY_HUB_APP_CATALOG_CONFLICT',
+            'The catalog snapshot conflicts with the application registry. No applications were created or updated.',
+            { summary },
+          );
+        }
+        return context.json({ data: summary });
+      },
+    );
+
     router.get(
       '/identityHub/apps',
       appsRead,
@@ -817,6 +862,28 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
       async (context) =>
         context.json({
           data: await apps().register(readJson(context), actorOf(context)),
+        }),
+    );
+
+    router.get(
+      '/identityHub/apps/:appId',
+      appsRead,
+      describeRoute({
+        tags,
+        summary: 'Get an application',
+        operationId: 'identityHubGetApp',
+        description:
+          'Requires read on identityHub.apps. Returns the same application view as list, including source identity when a catalog sync stored it.',
+        responses: {
+          200: dataResponse(AppSchema),
+          ...apiErrorResponses,
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', AppParamsSchema),
+      async (context) =>
+        context.json({
+          data: await apps().get(readParam<{ appId: string }>(context).appId),
         }),
     );
 

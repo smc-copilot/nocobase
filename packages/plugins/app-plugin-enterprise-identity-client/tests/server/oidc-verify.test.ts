@@ -110,6 +110,7 @@ describe('enterprise identity configuration', () => {
     expect(factory({} as never)).toMatchObject({
       callbackPath: '/api/identityClient/callback',
       scopes: 'openid profile email',
+      linkMode: false,
     });
     expect(factory.rules?.env?.ENTERPRISE_IDENTITY_ISSUER).toMatchObject({
       path: 'issuer',

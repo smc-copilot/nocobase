@@ -21,7 +21,7 @@ export default function LoginPage(): ReactElement {
   const login = usePasswordLogin();
   const signUpAvailable = useSignUpAvailable();
   const resetCapability = usePasswordResetCapability();
-  const { client } = useAuthentication();
+  const { client, session } = useAuthentication();
   const browserSignIn =
     useClientApplication().config.public.get(
       'casdoorIdentity.browserSignIn',
@@ -92,6 +92,11 @@ export default function LoginPage(): ReactElement {
             : []
         }
       />
+      <p className='text-center text-sm'>
+        <Link to={session?.user ? '/identity/login?link=1' : '/identity/login'}>
+          {t('auth.enterpriseIdentityLink')}
+        </Link>
+      </p>
     </AuthPage>
   );
 }

@@ -86,6 +86,7 @@ interface StoredTransaction {
   readonly codeVerifierCiphertext: string;
   readonly redirectUri: string;
   readonly returnTo: string | null;
+  readonly linkLocalUserId: string | null;
   readonly expiresAt: Date;
   readonly consumedAt: Date | null;
 }
@@ -136,8 +137,28 @@ export class EnterpriseIdentityClientService {
   public async startLogin(input: {
     readonly request: Request;
     readonly returnTo?: string;
+    /** When true with linkMode, bind to this authenticated local user. */
+    readonly link?: boolean;
+    readonly localUserId?: string;
   }): Promise<{ readonly authorizationUrl: string }> {
     const config = this.requireConfig();
+    // link=1 is an explicit bind of the signed-in local user. Link mode off
+    // ignores it and keeps find-or-create. A link-mode sign-in without link=1
+    // still starts so an existing binding can be reused; project() refuses to
+    // create a user when that binding is missing.
+    const linkRequested = config.linkMode && input.link === true;
+    let linkLocalUserId: string | null = null;
+    if (linkRequested) {
+      const localUserId = input.localUserId?.trim() ?? '';
+      if (!localUserId) {
+        throw clientError(
+          'UNAUTHENTICATED',
+          'IDENTITY_LINK_REQUIRED',
+          'Sign in locally before linking an enterprise identity.',
+        );
+      }
+      linkLocalUserId = localUserId;
+    }
     const discovery = await fetchDiscovery(config.issuer, this.fetchImpl);
     const state = randomToken();
     const nonce = randomToken();
@@ -165,6 +186,7 @@ export class EnterpriseIdentityClientService {
             input.returnTo,
             homePath(this.deps.publicBasePath()),
           ),
+          linkLocalUserId,
           createdAt: now,
           expiresAt: new Date(now.getTime() + OIDC_TRANSACTION_TTL_MS),
           consumedAt: null,
@@ -255,7 +277,7 @@ export class EnterpriseIdentityClientService {
     );
     this.assertDeployment(config, person);
     const binding = await this.locked(person.personId, () =>
-      this.project(config, verified, person),
+      this.project(config, verified, person, stored.linkLocalUserId),
     );
     const session = await this.deps
       .accounts()
@@ -450,15 +472,24 @@ export class EnterpriseIdentityClientService {
     config: ResolvedEnterpriseIdentityConfig,
     verified: VerifiedIdToken,
     person: HubResolvedPerson,
+    linkLocalUserId: string | null,
   ): Promise<{ readonly localUserId: string; readonly created: boolean }> {
     const existing = await this.findBindingByPerson(person.personId);
-    if (existing) {
+    if (
+      existing &&
+      (!linkLocalUserId || existing.localUserId === linkLocalUserId)
+    ) {
       await this.touchBinding(existing.bindingId, person, 'active', {
         issuer: verified.issuer,
         subject: verified.subject,
       });
       return { localUserId: existing.localUserId, created: false };
     }
+    if (config.linkMode || linkLocalUserId) {
+      // Never createUser here, and never match a person by email or name.
+      return this.linkExistingUser(config, verified, person, linkLocalUserId);
+    }
+
     const profile = profileFor({
       issuer: verified.issuer,
       subject: verified.subject,
@@ -514,6 +545,110 @@ export class EnterpriseIdentityClientService {
       );
     }
     return { localUserId, created: true };
+  }
+
+  /**
+   * Binds `person` to an existing local user in one transaction.
+   * A missing session user is refused. Conflicts do not merge accounts.
+   */
+  private async linkExistingUser(
+    config: ResolvedEnterpriseIdentityConfig,
+    verified: VerifiedIdToken,
+    person: HubResolvedPerson,
+    linkLocalUserId: string | null,
+  ): Promise<{ readonly localUserId: string; readonly created: boolean }> {
+    const targetUserId = linkLocalUserId?.trim() ?? '';
+    if (!targetUserId) {
+      throw clientError(
+        'FAILED_PRECONDITION',
+        'IDENTITY_LINK_REQUIRED',
+        'Enterprise identity link mode requires an authenticated local user and never creates accounts.',
+      );
+    }
+    const now = this.now();
+    const bindingId = this.id();
+    let conflict: 'person' | 'user' | undefined;
+    try {
+      await this.deps.database().transaction(async (connection) => {
+        const byPerson = await connection.query
+          .selectFrom(BINDINGS)
+          .selectAll()
+          .where('personId', '=', person.personId)
+          .executeTakeFirst();
+        const byUser = await connection.query
+          .selectFrom(BINDINGS)
+          .selectAll()
+          .where('localUserId', '=', targetUserId)
+          .executeTakeFirst();
+        if (byPerson && str(byPerson.localUserId) !== targetUserId) {
+          conflict = 'person';
+          return;
+        }
+        if (byUser && str(byUser.personId) !== person.personId) {
+          conflict = 'user';
+          return;
+        }
+        if (byPerson) {
+          await connection.query
+            .updateTable(BINDINGS)
+            .set({
+              status: 'active',
+              updatedAt: now,
+              lastSyncedAt: now,
+              personRevision: person.personRevision,
+              membershipRevision: person.membershipRevision,
+              appId: config.appId,
+              deploymentId: config.deploymentId,
+              issuer: verified.issuer,
+              subject: verified.subject,
+            })
+            .where('bindingId', '=', str(byPerson.bindingId))
+            .execute();
+          return;
+        }
+        await connection.query
+          .insertInto(BINDINGS)
+          .values({
+            bindingId,
+            personId: person.personId,
+            localUserId: targetUserId,
+            appId: config.appId,
+            deploymentId: config.deploymentId,
+            issuer: verified.issuer,
+            subject: verified.subject,
+            status: 'active',
+            personRevision: person.personRevision,
+            membershipRevision: person.membershipRevision,
+            sourceRevision: null,
+            lastSyncedAt: now,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .execute();
+      });
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      const byPerson = await this.findBindingByPerson(person.personId);
+      if (byPerson?.localUserId === targetUserId) {
+        return { localUserId: targetUserId, created: false };
+      }
+      conflict = byPerson ? 'person' : 'user';
+    }
+    if (conflict === 'person') {
+      throw clientError(
+        'ALREADY_EXISTS',
+        'IDENTITY_CLIENT_PERSON_BOUND',
+        'This enterprise person is already bound to a different local user.',
+      );
+    }
+    if (conflict === 'user') {
+      throw clientError(
+        'ALREADY_EXISTS',
+        'IDENTITY_CLIENT_USER_BOUND',
+        'This local user is already bound to a different enterprise person.',
+      );
+    }
+    return { localUserId: targetUserId, created: false };
   }
 
   private async touchBinding(
@@ -744,6 +879,7 @@ function toTransaction(row: Record<string, unknown>): StoredTransaction {
     codeVerifierCiphertext: str(row.codeVerifierCiphertext),
     redirectUri: str(row.redirectUri),
     returnTo: strOrNull(row.returnTo),
+    linkLocalUserId: strOrNull(row.linkLocalUserId),
     expiresAt: toDate(row.expiresAt),
     consumedAt: toDateOrNull(row.consumedAt),
   };

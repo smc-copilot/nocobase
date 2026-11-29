@@ -1,5 +1,6 @@
 import {
   defineAppConfig,
+  envBoolean,
   envString,
   type AppConfigFactory,
 } from '@nocobase/app-server/config';
@@ -11,6 +12,10 @@ import {
  * `clientSecret` may be set directly or through `clientSecretRef`, the name of
  * an environment variable that holds the secret. The deployment key is the
  * plaintext value sent as `x-identity-hub-deployment-key`.
+ *
+ * `linkMode` (default false) binds a Hub person to an already authenticated
+ * local user and never creates accounts. Meeting leaves it off; Portal turns
+ * it on so Casdoor users keep their existing local identity.
  */
 export interface EnterpriseIdentityClientConfig {
   readonly issuer?: string;
@@ -27,6 +32,11 @@ export interface EnterpriseIdentityClientConfig {
   readonly callbackPath?: string;
   /** Defaults to `openid profile email`. */
   readonly scopes?: string;
+  /**
+   * When true, sign-in only links a Hub person to an existing local session
+   * user and never calls createUser. Defaults to false.
+   */
+  readonly linkMode?: boolean;
 }
 
 export interface ResolvedEnterpriseIdentityConfig {
@@ -39,6 +49,7 @@ export interface ResolvedEnterpriseIdentityConfig {
   readonly appId: string;
   readonly callbackPath: string;
   readonly scopes: string;
+  readonly linkMode: boolean;
 }
 
 export const DEFAULT_CALLBACK_PATH = '/api/identityClient/callback';
@@ -54,6 +65,7 @@ export function defineEnterpriseIdentityClientConfig(
     defaults: {
       callbackPath: DEFAULT_CALLBACK_PATH,
       scopes: DEFAULT_SCOPES,
+      linkMode: false,
       ...defaults,
     },
     validate: (value, context) => {
@@ -83,6 +95,9 @@ export function defineEnterpriseIdentityClientConfig(
         !value.callbackPath.startsWith('/')
       ) {
         context.error('callbackPath', 'Must be an absolute path.');
+      }
+      if (value.linkMode !== undefined && typeof value.linkMode !== 'boolean') {
+        context.error('linkMode', 'Must be a boolean.');
       }
     },
     env: {
@@ -128,6 +143,10 @@ export function defineEnterpriseIdentityClientConfig(
         description:
           'Space-separated OIDC scopes. Defaults to openid profile email.',
       }),
+      ENTERPRISE_IDENTITY_LINK_MODE: envBoolean('linkMode', {
+        description:
+          'When true, bind Hub persons to an existing local session user and never create accounts.',
+      }),
     },
   });
 }
@@ -148,6 +167,7 @@ export function resolveEnterpriseIdentityConfig(
   const appId = config?.appId?.trim() ?? '';
   const callbackPath = config?.callbackPath?.trim() || DEFAULT_CALLBACK_PATH;
   const scopes = config?.scopes?.trim() || DEFAULT_SCOPES;
+  const linkMode = config?.linkMode === true;
   const clientSecret = resolveSecret(config, env);
   if (
     !issuer ||
@@ -170,6 +190,7 @@ export function resolveEnterpriseIdentityConfig(
     appId,
     callbackPath,
     scopes,
+    linkMode,
   };
 }
 

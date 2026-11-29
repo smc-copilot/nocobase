@@ -6,6 +6,7 @@ const zhCN: AppResource = {
   // The template's own copy; see `./en-US.ts`.
   ...systemZhCN,
   ...fileUi,
+  'auth.enterpriseIdentityLink': '统一身份登录 / 绑定',
   navigation: {
     ...systemZhCN.navigation,
     home: '员工门户',

@@ -6,13 +6,23 @@ import type {
   ReconcileView,
 } from '../services/enterprise-identity-client.js';
 
-export const LoginQuerySchema: z.ZodType<{ returnTo?: string }> = z
+export const LoginQuerySchema: z.ZodType<{
+  returnTo?: string;
+  link?: boolean | string;
+}> = z
   .object({
     returnTo: z
       .string()
       .max(2048)
       .optional()
       .meta({ description: 'Relative path to open after sign-in.' }),
+    link: z
+      .union([z.boolean(), z.enum(['1', 'true', '0', 'false'])])
+      .optional()
+      .meta({
+        description:
+          'When true (or 1) with linkMode, bind the Hub person to the current local session user.',
+      }),
   })
   .meta({ ref: 'EnterpriseIdentityClientLoginQuery' });
 

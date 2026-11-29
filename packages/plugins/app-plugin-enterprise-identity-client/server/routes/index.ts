@@ -86,7 +86,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         summary: 'Start enterprise identity sign-in',
         operationId: 'identityClientLogin',
         description:
-          'Starts an authorization-code sign-in with PKCE and redirects the browser to the identity provider. No session is created here.',
+          'Starts an authorization-code sign-in with PKCE and redirects the browser to the identity provider. With linkMode and link=1, an authenticated local session is required and no local user is created.',
         security: [],
         responses: {
           302: { description: 'Redirect to the identity provider.' },
@@ -94,15 +94,22 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
             400,
             'Enterprise identity sign-in is not configured.',
           ),
+          401: apiErrorResponse(401),
           503: apiErrorResponse(503),
         },
       }),
+      // Optional session: linkMode needs the current user when link=1.
+      authentication.optional(),
       apiValidator('query', LoginQuerySchema),
       async (context) => {
         const query = context.req.valid('query');
+        const link = isTruthyFlag(query.link);
+        const localUserId = context.get('auth')?.user?.id;
         const started = await service().startLogin({
           request: context.req.raw,
           returnTo: query.returnTo,
+          link,
+          localUserId,
         });
         context.header('cache-control', 'no-store');
         return context.redirect(started.authorizationUrl, 302);
@@ -221,5 +228,12 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
 const routes: readonly AppApiRouteContribution<AppPluginApplication>[] = [
   apiRoutes,
 ];
+
+function isTruthyFlag(value: boolean | string | undefined): boolean {
+  if (value === true) return true;
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true';
+}
 
 export default routes;

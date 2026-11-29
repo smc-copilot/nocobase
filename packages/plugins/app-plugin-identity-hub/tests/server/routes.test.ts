@@ -29,6 +29,7 @@ import type {
   DeploymentService,
   MembershipService,
 } from '../../server/services/apps.js';
+import type { AppCatalogSyncService } from '../../server/services/app-catalog-sync.js';
 import type { IdentityAuditLog } from '../../server/services/audit.js';
 import type { BrokerProvisioningService } from '../../server/services/broker.js';
 import type { ConflictQueue } from '../../server/services/conflicts.js';
@@ -39,6 +40,8 @@ import type { DeploymentResolveService } from '../../server/services/resolve.js'
 import type { OidcFlowService } from '../../server/services/oidc-flow.js';
 import type { ProviderRegistry } from '../../server/services/providers.js';
 import {
+  appCatalogSyncServiceToken,
+  controlBridgeAuthenticatorToken,
   appRegistryServiceToken,
   brokerProvisioningServiceToken,
   conflictQueueToken,
@@ -300,6 +303,226 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
     expect(inviteBroker).not.toHaveBeenCalled();
   });
 
+  it('returns one application to a reader', async () => {
+    const { router, getApp } = await createRouter({
+      authenticated: true,
+      allowed: { [SETTINGS_APPS]: ['read'] },
+    });
+    const response = await router.request('/identityHub/apps/portal');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      data: {
+        appId: 'portal',
+        displayName: 'Portal',
+        packageName: '@superice/app-enterprise-portal',
+        sourcePath: 'packages/apps/app-enterprise-portal',
+        sourceVersion: '0.1.0',
+        sourceCommit: 'a'.repeat(40),
+        status: 'disabled',
+      },
+    });
+    expect(getApp).toHaveBeenCalledWith('portal');
+  });
+
+  it('serves ControlBridge registry.read with a valid service key', async () => {
+    const previous = process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY;
+    process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY = 'bridge-secret';
+    try {
+      const { router, getApp } = await createRouter({
+        authenticated: false,
+        allowed: false,
+      });
+      const response = await router.request(
+        '/identityHub/controlBridge/apps/portal',
+        {
+          headers: {
+            'x-identity-hub-control-bridge-key': 'bridge-secret',
+          },
+        },
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        data: { appId: 'portal', status: 'disabled' },
+      });
+      expect(getApp).toHaveBeenCalledWith('portal');
+    } finally {
+      if (previous === undefined) {
+        delete process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY;
+      } else {
+        process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY = previous;
+      }
+    }
+  });
+
+  it('denies a ControlBridge key that lacks registry.read', async () => {
+    const { router, getApp } = await createRouter({
+      authenticated: true,
+      allowed: true,
+      bridge: {
+        authenticate() {
+          return { serviceId: 'control', scopes: ['deployment.manage'] };
+        },
+      },
+    });
+    const response = await router.request(
+      '/identityHub/controlBridge/apps/portal',
+      {
+        headers: {
+          'x-identity-hub-control-bridge-key': 'present',
+          'x-identity-hub-deployment-key': 'deployment-secret',
+        },
+      },
+    );
+    expect(response.status).toBe(403);
+    expect((await errorOf(response)).reason).toBe(
+      'CONTROL_BRIDGE_SCOPE_DENIED',
+    );
+    expect(getApp).not.toHaveBeenCalled();
+  });
+
+  it('rejects ControlBridge calls with a missing or wrong key', async () => {
+    const previous = process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY;
+    process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY = 'bridge-secret';
+    try {
+      const { router, getApp } = await createRouter({
+        authenticated: false,
+        allowed: false,
+      });
+      const missing = await router.request(
+        '/identityHub/controlBridge/apps/portal',
+      );
+      expect(missing.status).toBe(401);
+      const deploymentKeyOnly = await router.request(
+        '/identityHub/controlBridge/apps/portal',
+        { headers: { 'x-identity-hub-deployment-key': 'deployment-secret' } },
+      );
+      expect(deploymentKeyOnly.status).toBe(401);
+      const wrong = await router.request(
+        '/identityHub/controlBridge/apps/portal',
+        {
+          headers: {
+            'x-identity-hub-control-bridge-key': 'wrong',
+          },
+        },
+      );
+      expect(wrong.status).toBe(401);
+      expect(getApp).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) {
+        delete process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY;
+      } else {
+        process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY = previous;
+      }
+    }
+  });
+
+  it('refuses catalog sync without application manage', async () => {
+    const { router, syncCatalog } = await createRouter({
+      authenticated: true,
+      allowed: { [SETTINGS_APPS]: ['read'] },
+    });
+    const response = await router.request('/identityHub/appCatalog/sync', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        apps: [
+          {
+            appId: 'meeting',
+            sourcePath: 'packages/apps/app-meeting',
+            packageName: '@nocobase/app-meeting',
+            sourceVersion: '0.1.0',
+            sourceCommit: 'a'.repeat(40),
+          },
+        ],
+      }),
+    });
+    expect(response.status).toBe(403);
+    expect(syncCatalog).not.toHaveBeenCalled();
+  });
+
+  it('syncs a catalog snapshot and reports conflicts without writing', async () => {
+    const { router, syncCatalog } = await createRouter({
+      authenticated: true,
+      allowed: { [SETTINGS_APPS]: ['manage'] },
+    });
+    const created = await router.request('/identityHub/appCatalog/sync', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        schemaVersion: 1,
+        sourceCommit: 'a'.repeat(40),
+        apps: [
+          {
+            appId: 'meeting',
+            sourcePath: 'packages/apps/app-meeting',
+            packageName: '@nocobase/app-meeting',
+            sourceVersion: '0.1.0',
+            sourceCommit: 'a'.repeat(40),
+          },
+        ],
+      }),
+    });
+    expect(created.status).toBe(200);
+    expect(await created.json()).toEqual({
+      data: {
+        sourceCommit: 'a'.repeat(40),
+        created: ['meeting'],
+        updated: [],
+        unchanged: [],
+        conflicts: [],
+      },
+    });
+    expect(syncCatalog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceCommit: 'a'.repeat(40),
+        apps: [
+          expect.objectContaining({
+            appId: 'meeting',
+            packageName: '@nocobase/app-meeting',
+          }),
+        ],
+      }),
+      { actorId: 'user-1' },
+    );
+
+    syncCatalog.mockResolvedValueOnce({
+      sourceCommit: 'a'.repeat(40),
+      created: [],
+      updated: [],
+      unchanged: [],
+      conflicts: [
+        {
+          appId: 'meeting',
+          packageName: '@nocobase/app-other',
+          reason: 'PACKAGE_NAME_MISMATCH',
+          message: 'package mismatch',
+          existingAppId: 'meeting',
+          existingPackageName: '@nocobase/app-meeting',
+        },
+      ],
+    });
+    const conflict = await router.request('/identityHub/appCatalog/sync', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        apps: [
+          {
+            appId: 'meeting',
+            sourcePath: 'packages/apps/app-meeting',
+            packageName: '@nocobase/app-other',
+            sourceVersion: '0.1.0',
+            sourceCommit: 'b'.repeat(40),
+          },
+        ],
+      }),
+    });
+    expect(conflict.status).toBe(409);
+    expect(await errorOf(conflict)).toMatchObject({
+      status: 'ALREADY_EXISTS',
+      reason: 'IDENTITY_HUB_APP_CATALOG_CONFLICT',
+    });
+  });
+
   it('declares every route and a document without schema problems', async () => {
     const { router } = await createRouter({
       authenticated: true,
@@ -338,7 +561,10 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
         'identityHubUnlinkIdentity',
         'identityHubListApps',
         'identityHubCreateApp',
+        'identityHubGetApp',
+        'identityHubControlBridgeGetApp',
         'identityHubUpdateApp',
+        'identityHubSyncAppCatalog',
         'identityHubListDeployments',
         'identityHubCreateDeployment',
         'identityHubGetDeployment',
@@ -385,8 +611,16 @@ async function createRouter(options: {
   authenticated: boolean;
   allowed: boolean | Readonly<Record<string, readonly ('read' | 'manage')[]>>;
   deploymentKey?: string;
+  bridge?: {
+    authenticate(
+      presentedKey: string | undefined,
+    ): { serviceId: string; scopes: readonly string[] } | undefined;
+  };
 }) {
   const container = new ServiceContainer();
+  if (options.bridge) {
+    container.instance(controlBridgeAuthenticatorToken, options.bridge);
+  }
   const can = vi.fn(
     async (requirement: {
       resource: { type: string; id: string };
@@ -444,12 +678,31 @@ async function createRouter(options: {
     unlink: async () => ({ identityId: 'identity-1' }),
     listForPerson: async () => [],
   } as unknown as IdentityLinkService);
+  const getApp = vi.fn(async () => ({
+    appId: 'portal',
+    displayName: 'Portal',
+    packageName: '@superice/app-enterprise-portal',
+    sourcePath: 'packages/apps/app-enterprise-portal',
+    sourceVersion: '0.1.0',
+    sourceCommit: 'a'.repeat(40),
+    status: 'disabled',
+  }));
   container.instance(appRegistryServiceToken, {
     list: page,
     register: async () => ({ appId: 'portal' }),
     update: async () => ({ appId: 'portal' }),
-    get: async () => ({ appId: 'portal' }),
+    get: getApp,
   } as unknown as AppRegistryService);
+  const syncCatalog = vi.fn(async () => ({
+    sourceCommit: 'a'.repeat(40),
+    created: ['meeting'],
+    updated: [],
+    unchanged: [],
+    conflicts: [],
+  }));
+  container.instance(appCatalogSyncServiceToken, {
+    sync: syncCatalog,
+  } as unknown as AppCatalogSyncService);
   const acceptedKeyHash = options.deploymentKey
     ? hashDeploymentKey(options.deploymentKey)
     : undefined;
@@ -587,5 +840,7 @@ async function createRouter(options: {
     resolveIdentity,
     membershipStatus,
     inviteBroker,
+    getApp,
+    syncCatalog,
   };
 }

@@ -137,6 +137,19 @@ async function createRouter(options: {
         context.set('auth', { user: { id: 'user-1' }, session: {} });
         await next();
       },
+    optional:
+      () =>
+      async (
+        context: {
+          set: (key: 'auth', value: unknown) => void;
+        },
+        next: () => Promise<void>,
+      ) => {
+        if (options.authenticated) {
+          context.set('auth', { user: { id: 'user-1' }, session: {} });
+        }
+        await next();
+      },
   } as unknown as Auth);
   container.instance(authorizationToken, {
     middleware:

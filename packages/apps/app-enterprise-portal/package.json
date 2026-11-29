@@ -176,6 +176,7 @@
     "@nocobase/app-plugin-casdoor-identity": "workspace:*",
     "@nocobase/app-plugin-concurrency": "workspace:*",
     "@nocobase/app-plugin-database-explorer": "workspace:*",
+    "@nocobase/app-plugin-enterprise-identity-client": "workspace:*",
     "@nocobase/app-plugin-file": "workspace:*",
     "@nocobase/app-plugin-foundation": "workspace:*",
     "@nocobase/app-plugin-i18n": "workspace:*",
@@ -207,6 +208,9 @@
     "better-auth": "catalog:",
     "hono": "catalog:",
     "zod": "catalog:"
+  },
+  "peerDependencies": {
+    "@nocobase/app-plugin-enterprise-identity-client": "workspace:*"
   },
   "description": "Employee application portal with Casdoor OIDC login, catalog, launch and identity binding.",
   "imports": {

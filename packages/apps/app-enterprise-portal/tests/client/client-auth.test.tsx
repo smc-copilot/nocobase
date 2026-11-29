@@ -44,9 +44,25 @@ vi.mock('@nocobase/app-plugin-authentication/client/actions', () => ({
   usePasswordResetRequest: () => passwordResetRequest,
 }));
 
+vi.mock('@nocobase/app-client', async () => {
+  const actual = await vi.importActual<typeof import('@nocobase/app-client')>(
+    '@nocobase/app-client',
+  );
+  return {
+    ...actual,
+    useClientApplication: () => ({
+      config: { public: { get: () => false } },
+    }),
+  };
+});
+
 vi.mock('@nocobase/app-plugin-authentication/client', () => ({
   useSignUpAvailable: () => signUpAvailable.value,
   usePasswordResetCapability: () => resetCapability,
+  useAuthentication: () => ({
+    client: { signIn: { social: vi.fn() } },
+    session: null,
+  }),
 }));
 
 const runtime = await createTestI18nRuntime({
@@ -95,6 +111,12 @@ describe('application authentication pages', () => {
     expect(
       screen.getByRole('link', { name: 'Forgot password?' }),
     ).toHaveAttribute('href', '/forgot-password');
+    expect(
+      screen.getByRole('link', { name: 'Unified identity login / link' }),
+    ).toHaveAttribute('href', '/identity/login');
+    expect(
+      screen.queryByRole('button', { name: 'Casdoor' }),
+    ).not.toBeInTheDocument();
   });
 
   it('puts the brand panel beside the form on wide screens', () => {

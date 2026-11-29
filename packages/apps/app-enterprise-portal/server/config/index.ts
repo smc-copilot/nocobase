@@ -28,6 +28,7 @@ import users from './users.js';
 import knowledge from './knowledge.js';
 import casdoorIdentity from './casdoor-identity.js';
 import enterpriseAppPortal from './enterprise-app-portal.js';
+import enterpriseIdentityClient from './enterprise-identity-client.js';
 
 const defaultConfigs: AppConfigFactory<{
   mailers: ReturnType<typeof mailers>;
@@ -56,6 +57,7 @@ const defaultConfigs: AppConfigFactory<{
   knowledge: ReturnType<typeof knowledge>;
   casdoorIdentity: ReturnType<typeof casdoorIdentity>;
   enterpriseAppPortal: ReturnType<typeof enterpriseAppPortal>;
+  enterpriseIdentityClient: ReturnType<typeof enterpriseIdentityClient>;
 }> = defaultAppConfigs({
   mailers,
   auth,
@@ -83,6 +85,7 @@ const defaultConfigs: AppConfigFactory<{
   knowledge,
   casdoorIdentity,
   enterpriseAppPortal,
+  enterpriseIdentityClient,
 });
 
 export default defaultConfigs;

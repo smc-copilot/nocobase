@@ -169,6 +169,9 @@ export interface HubApp {
   readonly appId: string;
   readonly displayName: string;
   readonly packageName: string | null;
+  readonly sourcePath: string | null;
+  readonly sourceVersion: string | null;
+  readonly sourceCommit: string | null;
   readonly status: RecordStatus;
   readonly owner: string | null;
   readonly createdAt: string;

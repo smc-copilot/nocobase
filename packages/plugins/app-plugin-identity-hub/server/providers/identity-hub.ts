@@ -2,6 +2,7 @@ import type { AppPluginApplication } from '@nocobase/app-server/plugins';
 import { databaseManagerToken } from '@nocobase/db';
 import { ServiceProvider } from '@nocobase/service-provider';
 
+import { controlBridgeAuthenticatorFromEnv } from '../control-bridge.js';
 import { NoopOutboxPublisher } from '../outbox.js';
 import { HubRuntime } from '../runtime.js';
 import {
@@ -11,9 +12,11 @@ import {
 import {
   adapterRegistryToken,
   admissionPolicyToken,
+  appCatalogSyncServiceToken,
   appRegistryServiceToken,
   brokerProvisioningServiceToken,
   conflictQueueToken,
+  controlBridgeAuthenticatorToken,
   deploymentResolveServiceToken,
   deploymentServiceToken,
   identityAuditLogToken,
@@ -43,6 +46,9 @@ export class IdentityHubProvider extends ServiceProvider<AppPluginApplication> {
       );
       return services;
     };
+    container.singleton(controlBridgeAuthenticatorToken, () =>
+      controlBridgeAuthenticatorFromEnv(),
+    );
     container.singleton(personServiceToken, () => resolveServices().persons);
     container.singleton(
       identityLinkServiceToken,
@@ -57,6 +63,10 @@ export class IdentityHubProvider extends ServiceProvider<AppPluginApplication> {
       () => resolveServices().organizations,
     );
     container.singleton(appRegistryServiceToken, () => resolveServices().apps);
+    container.singleton(
+      appCatalogSyncServiceToken,
+      () => resolveServices().catalogSync,
+    );
     container.singleton(
       deploymentServiceToken,
       () => resolveServices().deployments,

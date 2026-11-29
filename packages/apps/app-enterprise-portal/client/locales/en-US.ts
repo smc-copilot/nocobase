@@ -8,6 +8,7 @@ const enUS = {
   // `./system/` so a template upgrade can replace it without touching the application's copy below.
   ...systemEnUS,
   ...fileUi,
+  'auth.enterpriseIdentityLink': 'Unified identity login / link',
   navigation: {
     ...systemEnUS.navigation,
     home: 'Employee portal',

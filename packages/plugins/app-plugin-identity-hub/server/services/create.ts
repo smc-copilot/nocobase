@@ -3,6 +3,7 @@ import { createEnvSecretResolver } from '../adapters/secret-resolver.js';
 import type { AdapterDependencies } from '../adapters/types.js';
 import { AdapterRegistry } from '../adapters/registry.js';
 import type { HubRuntime } from '../runtime.js';
+import { AppCatalogSyncService } from './app-catalog-sync.js';
 import {
   AppRegistryService,
   DeploymentService,
@@ -29,6 +30,7 @@ export interface IdentityHubServices {
   readonly providers: ProviderRegistry;
   readonly organizations: OrganizationService;
   readonly apps: AppRegistryService;
+  readonly catalogSync: AppCatalogSyncService;
   readonly deployments: DeploymentService;
   readonly memberships: MembershipService;
   readonly admission: AdmissionPolicyService;
@@ -50,6 +52,7 @@ export function createIdentityHubServices(
   const organizations = new OrganizationService(runtime, audit);
   const persons = new PersonService(runtime, audit, conflicts, organizations);
   const apps = new AppRegistryService(runtime, audit);
+  const catalogSync = new AppCatalogSyncService(runtime, audit);
   const deployments = new DeploymentService(runtime, audit, apps);
   const memberships = new MembershipService(
     runtime,
@@ -108,6 +111,7 @@ export function createIdentityHubServices(
     providers,
     organizations,
     apps,
+    catalogSync,
     deployments,
     memberships,
     admission,

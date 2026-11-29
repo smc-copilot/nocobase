@@ -26,8 +26,10 @@ export {
 export {
   adapterRegistryToken,
   admissionPolicyToken,
+  appCatalogSyncServiceToken,
   appRegistryServiceToken,
   brokerProvisioningServiceToken,
+  controlBridgeAuthenticatorToken,
   conflictQueueToken,
   deploymentResolveServiceToken,
   deploymentServiceToken,
