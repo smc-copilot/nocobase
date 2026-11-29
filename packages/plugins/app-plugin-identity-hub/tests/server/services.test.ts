@@ -4,12 +4,16 @@ import { createDatabaseTest } from '@nocobase/app-testing/server';
 import type { DatabaseManager } from '@nocobase/db';
 import { expect } from 'vitest';
 
+import { hashDeploymentKey } from '../../server/deployment-key.js';
 import { InMemoryOutboxPublisher } from '../../server/outbox.js';
 import { HubRuntime } from '../../server/runtime.js';
 import {
   createIdentityHubServices,
   type IdentityHubServices,
 } from '../../server/services/create.js';
+import { INACTIVE_ORGANIZATION_ASSIGNMENT_POLICY } from '../../server/services/organizations.js';
+import { loadPersonDetail } from '../../server/services/person-detail.js';
+import { requireDeploymentKey } from '../../server/services/resolve.js';
 import { clearDatabaseEnv } from '../helpers/clear-db-env.js';
 
 clearDatabaseEnv();
@@ -102,33 +106,69 @@ test('registers more than one provider of the same and different types', async (
   expect(JSON.stringify(page.items)).not.toContain('vault://oidc-a');
 });
 
-test('registers an application and revokes membership for that application only', async ({
+test('keeps memberships on two deployments of one application independent', async ({
   database,
 }) => {
   const services = hub(database);
   const person = await services.persons.create({ displayName: 'Grace' });
-  await services.apps.register({ appId: 'portal', displayName: 'Portal' });
-  await services.apps.register({ appId: 'meeting', displayName: 'Meeting' });
+  const app = await services.apps.register({
+    appId: 'meeting',
+    displayName: 'Meeting',
+    packageName: '@superice/app-meeting',
+  });
+  expect(app).toMatchObject({
+    appId: 'meeting',
+    displayName: 'Meeting',
+    packageName: '@superice/app-meeting',
+    status: 'active',
+  });
+  expect(app).not.toHaveProperty('environment');
+  const testDeployment = await services.deployments.create({
+    appId: 'meeting',
+    environment: 'test',
+  });
+  const prodDeployment = await services.deployments.create({
+    appId: 'meeting',
+    environment: 'production',
+    oidcClientId: 'meeting-prod',
+  });
+  expect(testDeployment.deploymentId).toBe('meeting-test');
+  expect(prodDeployment).toMatchObject({
+    deploymentId: 'meeting-production',
+    appId: 'meeting',
+    environment: 'production',
+    oidcClientId: 'meeting-prod',
+  });
+  expect((await services.deployments.list('meeting')).total).toBe(2);
+  await expect(
+    services.deployments.create({ appId: 'meeting', environment: 'test' }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_DEPLOYMENT_EXISTS' });
   await services.memberships.grant({
     personId: person.personId,
-    appId: 'portal',
+    deploymentId: testDeployment.deploymentId,
   });
   await services.memberships.grant({
     personId: person.personId,
-    appId: 'meeting',
+    deploymentId: prodDeployment.deploymentId,
   });
   const revoked = await services.memberships.revoke({
     personId: person.personId,
-    appId: 'portal',
-    reason: 'left the team',
+    deploymentId: testDeployment.deploymentId,
+    reason: 'left the test environment',
   });
   expect(revoked).toMatchObject({
-    appId: 'portal',
+    deploymentId: 'meeting-test',
     status: 'revoked',
     revision: 2,
   });
-  const meeting = await services.memberships.find(person.personId, 'meeting');
-  expect(meeting).toMatchObject({ status: 'active', revision: 1 });
+  const production = await services.memberships.find(
+    person.personId,
+    prodDeployment.deploymentId,
+  );
+  expect(production).toMatchObject({ status: 'active', revision: 1 });
+  const listed = await services.memberships.list(prodDeployment.deploymentId);
+  expect(listed.items).toHaveLength(1);
+  expect(listed.items[0]).toMatchObject({ status: 'active' });
 });
 
 test('refuses a membership grant for a disabled person', async ({
@@ -137,13 +177,39 @@ test('refuses a membership grant for a disabled person', async ({
   const services = hub(database);
   const person = await services.persons.create({ displayName: 'Grace' });
   await services.apps.register({ appId: 'portal', displayName: 'Portal' });
+  await services.deployments.create({
+    appId: 'portal',
+    environment: 'production',
+  });
   await services.persons.disable(person.personId);
   await expect(
-    services.memberships.grant({ personId: person.personId, appId: 'portal' }),
+    services.memberships.grant({
+      personId: person.personId,
+      deploymentId: 'portal-production',
+    }),
   ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_PERSON_NOT_ACTIVE' });
   expect(
-    await services.memberships.find(person.personId, 'portal'),
+    await services.memberships.find(person.personId, 'portal-production'),
   ).toBeUndefined();
+});
+
+test('refuses a membership grant for an inactive deployment', async ({
+  database,
+}) => {
+  const services = hub(database);
+  const person = await services.persons.create({ displayName: 'Grace' });
+  await services.apps.register({ appId: 'portal', displayName: 'Portal' });
+  await services.deployments.create({
+    appId: 'portal',
+    environment: 'production',
+    status: 'disabled',
+  });
+  await expect(
+    services.memberships.grant({
+      personId: person.personId,
+      deploymentId: 'portal-production',
+    }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_DEPLOYMENT_NOT_ACTIVE' });
 });
 
 test('queues a duplicate employee number instead of merging the person', async ({
@@ -338,15 +404,21 @@ test('writes an audit event and an outbox message for every mutation', async ({
     services.apps.register({ appId: 'portal', displayName: 'Portal' }),
   );
   await expectWrite(() =>
+    services.deployments.create({
+      appId: 'portal',
+      environment: 'production',
+    }),
+  );
+  await expectWrite(() =>
     services.memberships.grant({
       personId: person.personId,
-      appId: 'portal',
+      deploymentId: 'portal-production',
     }),
   );
   await expectWrite(() =>
     services.memberships.revoke({
       personId: person.personId,
-      appId: 'portal',
+      deploymentId: 'portal-production',
     }),
   );
   const auditsBeforeConflict = await written(services);
@@ -393,4 +465,252 @@ test('redacts secret-like keys in an audit payload', async ({ database }) => {
     nested: { accessToken: '[redacted]' },
   });
   expect(services.outbox.messages[0]?.payload).toEqual(event?.details);
+});
+
+test('rejects an organization parent cycle and keeps person refs when disabled', async ({
+  database,
+}) => {
+  const services = hub(database);
+  const root = await services.organizations.createOrganization({
+    displayName: 'Root',
+  });
+  const child = await services.organizations.createOrganization({
+    displayName: 'Child',
+    parentId: root.organizationId,
+  });
+  await expect(
+    services.organizations.updateOrganization(root.organizationId, {
+      parentId: child.organizationId,
+    }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_ORGANIZATION_CYCLE' });
+  await expect(
+    services.organizations.updateOrganization(child.organizationId, {
+      parentId: child.organizationId,
+    }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_ORGANIZATION_CYCLE' });
+  const other = await services.organizations.createOrganization({
+    displayName: 'Other',
+  });
+  const engineering = await services.organizations.createDepartment({
+    organizationId: root.organizationId,
+    displayName: 'Engineering',
+  });
+  await expect(
+    services.organizations.createDepartment({
+      organizationId: other.organizationId,
+      displayName: 'Borrowed',
+      parentId: engineering.departmentId,
+    }),
+  ).rejects.toMatchObject({
+    reason: 'IDENTITY_HUB_DEPARTMENT_PARENT_ORGANIZATION',
+  });
+  const person = await services.persons.create({
+    displayName: 'Ada',
+    organizationId: root.organizationId,
+    departmentId: engineering.departmentId,
+  });
+  const disabled = await services.organizations.updateOrganization(
+    root.organizationId,
+    { status: 'disabled' },
+  );
+  expect(disabled.status).toBe('disabled');
+  expect((await services.persons.get(person.personId)).organizationId).toBe(
+    root.organizationId,
+  );
+  const kept = await services.persons.update(person.personId, {
+    displayName: 'Ada Lovelace',
+  });
+  expect(kept.organizationId).toBe(root.organizationId);
+  await expect(
+    services.persons.create({
+      displayName: 'Grace',
+      organizationId: root.organizationId,
+    }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_ORGANIZATION_INACTIVE' });
+  const events = await services.audit.list({ action: 'organization.updated' });
+  expect(events.items[0]?.details).toMatchObject({
+    personAssignmentPolicy: INACTIVE_ORGANIZATION_ASSIGNMENT_POLICY,
+    status: 'disabled',
+  });
+});
+
+test('pauses a membership and grants a batch with partial success', async ({
+  database,
+}) => {
+  const services = hub(database);
+  const active = await services.persons.create({ displayName: 'Ada' });
+  const disabled = await services.persons.create({ displayName: 'Grace' });
+  await services.persons.disable(disabled.personId);
+  await services.apps.register({ appId: 'portal', displayName: 'Portal' });
+  await services.deployments.create({
+    appId: 'portal',
+    environment: 'production',
+  });
+  const granted = await services.memberships.grant({
+    personId: active.personId,
+    deploymentId: 'portal-production',
+    validFrom: '2026-01-01T00:00:00.000Z',
+    validTo: '2026-12-31T00:00:00.000Z',
+  });
+  expect(granted).toMatchObject({
+    status: 'active',
+    validFrom: '2026-01-01T00:00:00.000Z',
+    validTo: '2026-12-31T00:00:00.000Z',
+  });
+  const paused = await services.memberships.pause({
+    deploymentId: 'portal-production',
+    personId: active.personId,
+    reason: 'leave',
+  });
+  expect(paused).toMatchObject({
+    status: 'suspended',
+    revision: granted.revision + 1,
+    reason: 'leave',
+  });
+  const results = await services.memberships.grantMany({
+    deploymentId: 'portal-production',
+    personIds: [active.personId, disabled.personId],
+  });
+  expect(results).toHaveLength(2);
+  expect(results[0]).toMatchObject({ personId: active.personId, ok: true });
+  expect(results[1]).toMatchObject({
+    personId: disabled.personId,
+    ok: false,
+    error: { reason: 'IDENTITY_HUB_PERSON_NOT_ACTIVE' },
+  });
+});
+
+test('resolves an active membership and rejects disabled, revoked, expired, and bad keys', async ({
+  database,
+}) => {
+  const now = new Date('2026-06-01T00:00:00.000Z');
+  const outbox = new InMemoryOutboxPublisher();
+  const services = createIdentityHubServices(
+    new HubRuntime(database, outbox, () => now),
+  );
+  const person = await services.persons.create({
+    displayName: 'Ada',
+    email: 'ada@example.com',
+    username: 'ada',
+  });
+  await services.providers.create({
+    providerId: 'oidc',
+    providerType: 'oidc',
+    displayName: 'OIDC',
+    issuer: 'https://idp.example',
+  });
+  await services.identities.link({
+    personId: person.personId,
+    providerId: 'oidc',
+    subject: 'ada-sub',
+    issuer: 'https://idp.example',
+  });
+  await services.apps.register({ appId: 'meeting', displayName: 'Meeting' });
+  const deployment = await services.deployments.create({
+    appId: 'meeting',
+    environment: 'production',
+  });
+  const minted = await services.deployments.rotateApiKey(
+    deployment.deploymentId,
+  );
+  expect(minted.apiKey.length).toBeGreaterThan(20);
+  const stored = await services.deployments.get(deployment.deploymentId);
+  expect(stored).not.toHaveProperty('apiKeyHash');
+  expect(JSON.stringify(stored)).not.toContain(minted.apiKey);
+  const rotated = await services.audit.list({
+    action: 'deployment.api_key_rotated',
+  });
+  expect(JSON.stringify(rotated)).not.toContain(minted.apiKey);
+  const found = await services.deployments.findByApiKeyHash(
+    hashDeploymentKey(minted.apiKey),
+  );
+  expect(found?.deploymentId).toBe(deployment.deploymentId);
+  await services.memberships.grant({
+    personId: person.personId,
+    deploymentId: deployment.deploymentId,
+    validFrom: '2026-01-01T00:00:00.000Z',
+    validTo: '2026-12-31T00:00:00.000Z',
+  });
+  const authenticated = await requireDeploymentKey(
+    services.deployments,
+    minted.apiKey,
+  );
+  const resolved = await services.resolve.resolve({
+    deploymentId: authenticated.deploymentId,
+    issuer: 'https://idp.example',
+    subject: 'ada-sub',
+  });
+  expect(resolved).toMatchObject({
+    personId: person.personId,
+    personRevision: person.version,
+    version: person.version,
+    deploymentId: deployment.deploymentId,
+    appId: 'meeting',
+    displayName: 'Ada',
+    email: 'ada@example.com',
+    status: 'active',
+  });
+  expect(resolved.membershipRevision).toBeGreaterThan(0);
+  const detail = await loadPersonDetail(services, person.personId);
+  expect(detail.memberships[0]?.deploymentId).toBe(deployment.deploymentId);
+  expect(detail.identities).toHaveLength(1);
+  expect(detail.auditEvents.length).toBeGreaterThan(0);
+  expect(detail.auditEvents.length).toBeLessThanOrEqual(50);
+
+  await expect(
+    requireDeploymentKey(services.deployments, 'not-the-key'),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_DEPLOYMENT_KEY_INVALID' });
+
+  await services.persons.disable(person.personId);
+  await expect(
+    services.resolve.resolve({
+      deploymentId: deployment.deploymentId,
+      issuer: 'https://idp.example',
+      subject: 'ada-sub',
+    }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_PERSON_NOT_ACTIVE' });
+  await services.persons.enable(person.personId);
+
+  await services.memberships.revoke({
+    personId: person.personId,
+    deploymentId: deployment.deploymentId,
+  });
+  await expect(
+    services.resolve.resolve({
+      deploymentId: deployment.deploymentId,
+      issuer: 'https://idp.example',
+      subject: 'ada-sub',
+    }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_MEMBERSHIP_REVOKED' });
+
+  await services.memberships.grant({
+    personId: person.personId,
+    deploymentId: deployment.deploymentId,
+    validTo: '2026-05-01T00:00:00.000Z',
+  });
+  await expect(
+    services.resolve.resolve({
+      deploymentId: deployment.deploymentId,
+      issuer: 'https://idp.example',
+      subject: 'ada-sub',
+    }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_MEMBERSHIP_EXPIRED' });
+
+  const replacement = await services.deployments.rotateApiKey(
+    deployment.deploymentId,
+  );
+  expect(
+    await services.deployments.findByApiKeyHash(
+      hashDeploymentKey(minted.apiKey),
+    ),
+  ).toBeUndefined();
+  expect(
+    (
+      await services.deployments.findByApiKeyHash(
+        hashDeploymentKey(replacement.apiKey),
+      )
+    )?.deploymentId,
+  ).toBe(deployment.deploymentId);
+  expect(JSON.stringify(outbox.messages)).not.toContain(minted.apiKey);
+  expect(JSON.stringify(outbox.messages)).not.toContain(replacement.apiKey);
 });

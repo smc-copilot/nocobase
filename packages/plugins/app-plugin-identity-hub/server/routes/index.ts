@@ -23,20 +23,34 @@ import {
   SETTINGS_CONFLICTS,
   SETTINGS_IDENTITIES,
   SETTINGS_MEMBERSHIPS,
+  SETTINGS_ORGANIZATIONS,
   SETTINGS_PERSONS,
   SETTINGS_PROVIDERS,
 } from '../authorization.js';
 import { hubError } from '../errors.js';
 import type { ActorContext } from '../model.js';
-import type { GrantMembershipInput } from '../services/apps.js';
+import type {
+  DeploymentInput,
+  DeploymentView,
+  GrantMembershipInput,
+} from '../services/apps.js';
+import { loadPersonDetail } from '../services/person-detail.js';
+import {
+  DEPLOYMENT_KEY_HEADER,
+  requireDeploymentKey,
+} from '../services/resolve.js';
 import {
   appRegistryServiceToken,
+  brokerProvisioningServiceToken,
   conflictQueueToken,
+  deploymentResolveServiceToken,
+  deploymentServiceToken,
   identityAuditLogToken,
   identityLinkServiceToken,
   identitySyncServiceToken,
   membershipServiceToken,
   oidcFlowServiceToken,
+  organizationServiceToken,
   personServiceToken,
   providerRegistryToken,
 } from '../tokens.js';
@@ -45,6 +59,21 @@ import {
   AppPatchSchema,
   AppParamsSchema,
   AppSchema,
+  BatchMembershipSchema,
+  BrokerAccountBodySchema,
+  BrokerAccountSchema,
+  BrokerMappingParamsSchema,
+  BrokerSubjectSchema,
+  DepartmentBodySchema,
+  DepartmentListQuerySchema,
+  DepartmentParamsSchema,
+  DepartmentPatchSchema,
+  DepartmentSchema,
+  DeploymentApiKeySchema,
+  DeploymentBodySchema,
+  DeploymentParamsSchema,
+  DeploymentPatchSchema,
+  DeploymentSchema,
   AuditEventSchema,
   ConflictListQuerySchema,
   ConflictParamsSchema,
@@ -55,10 +84,17 @@ import {
   LinkPreviewResultSchema,
   LinkPreviewSchema,
   LinkSchema,
+  MembershipBatchResultSchema,
   MembershipParamsSchema,
   MembershipSchema,
+  OrganizationBodySchema,
+  OrganizationParamsSchema,
+  OrganizationPatchSchema,
+  OrganizationSchema,
   PageMetaSchema,
   PageQuerySchema,
+  PauseMembershipSchema,
+  PersonDetailSchema,
   PersonListQuerySchema,
   PersonParamsSchema,
   PersonSchema,
@@ -67,7 +103,13 @@ import {
   ProviderParamsSchema,
   ProviderPatchSchema,
   ProviderSchema,
+  RegisterClientBodySchema,
+  RegisteredClientSchema,
   ResolveConflictSchema,
+  MembershipStatusBodySchema,
+  MembershipStatusListSchema,
+  ResolveIdentitySchema,
+  ResolveResultSchema,
   StartOidcTestSchema,
   SyncPreviewSchema,
   SyncRunSchema,
@@ -88,7 +130,10 @@ const denied = {
 } as const;
 
 type HubEnv = {
-  Variables: AuthEnv['Variables'] & AuthorizationEnv['Variables'];
+  Variables: AuthEnv['Variables'] &
+    AuthorizationEnv['Variables'] & {
+      hubDeployment?: DeploymentView;
+    };
 };
 
 function requireSettings(id: string, action: 'read' | 'manage') {
@@ -140,7 +185,6 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
     const authentication = container.resolve(authenticationToken);
     const authorization = container.resolve(authorizationToken);
     router.onError((error, context) => apiErrorHandler(error, context));
-    router.use('*', authentication.required(), authorization.middleware());
 
     const personsRead = requireSettings(SETTINGS_PERSONS, 'read');
     const personsManage = requireSettings(SETTINGS_PERSONS, 'manage');
@@ -154,16 +198,121 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
     const auditRead = requireSettings(SETTINGS_AUDIT, 'read');
     const conflictsRead = requireSettings(SETTINGS_CONFLICTS, 'read');
     const conflictsManage = requireSettings(SETTINGS_CONFLICTS, 'manage');
+    const organizationsRead = requireSettings(SETTINGS_ORGANIZATIONS, 'read');
+    const organizationsManage = requireSettings(
+      SETTINGS_ORGANIZATIONS,
+      'manage',
+    );
 
     const persons = () => container.resolve(personServiceToken);
     const providers = () => container.resolve(providerRegistryToken);
     const sync = () => container.resolve(identitySyncServiceToken);
     const identities = () => container.resolve(identityLinkServiceToken);
     const apps = () => container.resolve(appRegistryServiceToken);
+    const deployments = () => container.resolve(deploymentServiceToken);
     const memberships = () => container.resolve(membershipServiceToken);
     const audit = () => container.resolve(identityAuditLogToken);
     const conflicts = () => container.resolve(conflictQueueToken);
     const oidcFlow = () => container.resolve(oidcFlowServiceToken);
+    const organizations = () => container.resolve(organizationServiceToken);
+    const resolveAccess = () =>
+      container.resolve(deploymentResolveServiceToken);
+    const broker = () => container.resolve(brokerProvisioningServiceToken);
+
+    router.post(
+      '/identityHub/resolve',
+      createMiddleware<HubEnv>(async (context, next) => {
+        const deployment = await requireDeploymentKey(
+          deployments(),
+          context.req.header(DEPLOYMENT_KEY_HEADER),
+        );
+        context.set('hubDeployment', deployment);
+        await next();
+      }),
+      describeRoute({
+        tags,
+        summary: 'Resolve a verified identity for a deployment',
+        operationId: 'identityHubResolve',
+        description:
+          'No session is created. Authenticate with the x-identity-hub-deployment-key header. The hub checks that the person, deployment, and membership are active and that the membership validity window contains the current time.',
+        security: [],
+        responses: {
+          200: dataResponse(ResolveResultSchema),
+          400: apiErrorResponse(
+            400,
+            'The person is not active (`IDENTITY_HUB_PERSON_NOT_ACTIVE`), the deployment is not active (`IDENTITY_HUB_DEPLOYMENT_NOT_ACTIVE`), the identity is inactive (`IDENTITY_HUB_IDENTITY_NOT_ACTIVE`), or the membership is revoked, inactive, not yet valid, or expired.',
+          ),
+          401: apiErrorResponse(401),
+          404: apiErrorResponse(404),
+          500: apiErrorResponse(500),
+        },
+      }),
+      apiValidator('json', ResolveIdentitySchema),
+      async (context) => {
+        const deployment = context.get('hubDeployment');
+        if (!deployment) {
+          throw hubError(
+            'UNAUTHENTICATED',
+            'IDENTITY_HUB_DEPLOYMENT_KEY_REQUIRED',
+            'The x-identity-hub-deployment-key header is required.',
+          );
+        }
+        const body = readJson<{ issuer: string; subject: string }>(context);
+        return context.json({
+          data: await resolveAccess().resolve({
+            deploymentId: deployment.deploymentId,
+            issuer: body.issuer,
+            subject: body.subject,
+          }),
+        });
+      },
+    );
+
+    router.post(
+      '/identityHub/membership-status',
+      createMiddleware<HubEnv>(async (context, next) => {
+        const deployment = await requireDeploymentKey(
+          deployments(),
+          context.req.header(DEPLOYMENT_KEY_HEADER),
+        );
+        context.set('hubDeployment', deployment);
+        await next();
+      }),
+      describeRoute({
+        tags,
+        summary: 'Read person and membership status for reconciliation',
+        operationId: 'identityHubMembershipStatus',
+        description:
+          'No session is created. Authenticate with the x-identity-hub-deployment-key header. Returns each person even when the person is disabled or the membership is revoked, expired, or missing, so a business app can revoke local sessions. This is the poll API; the hub does not push revocation.',
+        security: [],
+        responses: {
+          200: dataResponse(MembershipStatusListSchema),
+          401: apiErrorResponse(401),
+          404: apiErrorResponse(404),
+          500: apiErrorResponse(500),
+        },
+      }),
+      apiValidator('json', MembershipStatusBodySchema),
+      async (context) => {
+        const deployment = context.get('hubDeployment');
+        if (!deployment) {
+          throw hubError(
+            'UNAUTHENTICATED',
+            'IDENTITY_HUB_DEPLOYMENT_KEY_REQUIRED',
+            'The x-identity-hub-deployment-key header is required.',
+          );
+        }
+        const body = readJson<{ personIds: string[] }>(context);
+        return context.json({
+          data: await resolveAccess().membershipStatus(
+            deployment.deploymentId,
+            body.personIds,
+          ),
+        });
+      },
+    );
+
+    router.use('*', authentication.required(), authorization.middleware());
 
     router.get(
       '/identityHub/persons',
@@ -233,6 +382,36 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         }),
     );
 
+    router.get(
+      '/identityHub/persons/:personId/detail',
+      personsRead,
+      describeRoute({
+        tags,
+        summary: 'Get a person detail aggregate',
+        operationId: 'identityHubGetPersonDetail',
+        description:
+          'Requires read on identityHub.persons. Returns the person, linked identities, deployment memberships, and the 50 most recent audit events for the person.',
+        responses: {
+          200: dataResponse(PersonDetailSchema),
+          ...apiErrorResponses,
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', PersonParamsSchema),
+      async (context) =>
+        context.json({
+          data: await loadPersonDetail(
+            {
+              persons: persons(),
+              identities: identities(),
+              memberships: memberships(),
+              audit: audit(),
+            },
+            readParam<{ personId: string }>(context).personId,
+          ),
+        }),
+    );
+
     router.patch(
       '/identityHub/persons/:personId',
       personsManage,
@@ -291,6 +470,45 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
       );
     }
 
+    router.post(
+      '/identityHub/persons/:personId/broker-accounts',
+      personsManage,
+      describeRoute({
+        tags,
+        summary: 'Create or invite a broker account for a person',
+        operationId: 'identityHubCreateBrokerAccount',
+        description:
+          'Requires manage on identityHub.persons. The broker is not the person authority. A failed broker call does not save a mapping. The audit record has no secret.',
+        responses: {
+          200: dataResponse(BrokerAccountSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+          409: apiErrorResponse(409),
+        },
+      }),
+      apiValidator('param', PersonParamsSchema),
+      apiValidator('json', BrokerAccountBodySchema),
+      async (context) => {
+        const body = readJson<{
+          brokerId: string;
+          email?: string | null;
+          username?: string | null;
+        }>(context);
+        return context.json({
+          data: await broker().createOrInviteAccount(
+            {
+              personId: readParam<{ personId: string }>(context).personId,
+              brokerId: body.brokerId,
+              email: body.email,
+              username: body.username,
+            },
+            actorOf(context),
+          ),
+        });
+      },
+    );
+
     router.get(
       '/identityHub/providers',
       providersRead,
@@ -312,6 +530,30 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
           meta: { total: page.total, page: page.page, pageSize: page.pageSize },
         });
       },
+    );
+
+    router.get(
+      '/identityHub/providers/:providerId',
+      providersRead,
+      describeRoute({
+        tags,
+        summary: 'Get an identity provider',
+        operationId: 'identityHubGetProvider',
+        description:
+          'Requires read on identityHub.providers. The response reports whether a secret is configured and never returns the secret.',
+        responses: {
+          200: dataResponse(ProviderSchema),
+          ...apiErrorResponses,
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', ProviderParamsSchema),
+      async (context) =>
+        context.json({
+          data: await providers().get(
+            readParam<{ providerId: string }>(context).providerId,
+          ),
+        }),
     );
 
     router.post(
@@ -605,22 +847,22 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
     );
 
     router.get(
-      '/identityHub/apps/:appId/memberships',
-      membershipsRead,
+      '/identityHub/apps/:appId/deployments',
+      appsRead,
       describeRoute({
         tags,
-        summary: 'List application memberships',
-        operationId: 'identityHubListMemberships',
-        description: 'Requires read on identityHub.memberships.',
+        summary: 'List application deployments',
+        operationId: 'identityHubListDeployments',
+        description: 'Requires read on identityHub.apps.',
         responses: {
-          200: listResponse(MembershipSchema, PageMetaSchema),
+          200: listResponse(DeploymentSchema, PageMetaSchema),
           ...apiErrorResponses,
         },
       }),
       apiValidator('param', AppParamsSchema),
       apiValidator('query', PageQuerySchema),
       async (context) => {
-        const page = await memberships().list(
+        const page = await deployments().list(
           readParam<{ appId: string }>(context).appId,
           readQuery(context),
         );
@@ -632,30 +874,27 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
     );
 
     router.post(
-      '/identityHub/apps/:appId/memberships',
-      membershipsManage,
+      '/identityHub/apps/:appId/deployments',
+      appsManage,
       describeRoute({
         tags,
-        summary: 'Grant an application membership',
-        operationId: 'identityHubGrantMembership',
+        summary: 'Create an application deployment',
+        operationId: 'identityHubCreateDeployment',
         description:
-          'Requires manage on identityHub.memberships. A disabled person is rejected before a membership is written. Revoke of another application is unaffected.',
+          'Requires manage on identityHub.apps. One deployment is allowed for each environment of an application. The deployment id defaults to `{appId}-{environment}`.',
         responses: {
-          200: dataResponse(MembershipSchema),
+          200: dataResponse(DeploymentSchema),
           ...apiErrorResponses,
-          400: apiErrorResponse(
-            400,
-            'The person is disabled or archived (`IDENTITY_HUB_PERSON_NOT_ACTIVE`).',
-          ),
           404: apiErrorResponse(404),
+          409: apiErrorResponse(409),
         },
       }),
       apiValidator('param', AppParamsSchema),
-      apiValidator('json', GrantMembershipSchema),
+      apiValidator('json', DeploymentBodySchema),
       async (context) => {
-        const body = readJson<GrantMembershipInput>(context);
+        const body = readJson<Omit<DeploymentInput, 'appId'>>(context);
         return context.json({
-          data: await memberships().grant(
+          data: await deployments().create(
             { ...body, appId: readParam<{ appId: string }>(context).appId },
             actorOf(context),
           ),
@@ -663,15 +902,320 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
       },
     );
 
-    router.delete(
-      '/identityHub/apps/:appId/memberships/:personId',
+    router.get(
+      '/identityHub/deployments/:deploymentId',
+      appsRead,
+      describeRoute({
+        tags,
+        summary: 'Get an application deployment',
+        operationId: 'identityHubGetDeployment',
+        description: 'Requires read on identityHub.apps.',
+        responses: {
+          200: dataResponse(DeploymentSchema),
+          ...apiErrorResponses,
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', DeploymentParamsSchema),
+      async (context) =>
+        context.json({
+          data: await deployments().get(
+            readParam<{ deploymentId: string }>(context).deploymentId,
+          ),
+        }),
+    );
+
+    router.patch(
+      '/identityHub/deployments/:deploymentId',
+      appsManage,
+      describeRoute({
+        tags,
+        summary: 'Update an application deployment',
+        operationId: 'identityHubUpdateDeployment',
+        description: 'Requires manage on identityHub.apps.',
+        responses: {
+          200: dataResponse(DeploymentSchema),
+          ...apiErrorResponses,
+          404: apiErrorResponse(404),
+          409: apiErrorResponse(409),
+        },
+      }),
+      apiValidator('param', DeploymentParamsSchema),
+      apiValidator('json', DeploymentPatchSchema),
+      async (context) =>
+        context.json({
+          data: await deployments().update(
+            readParam<{ deploymentId: string }>(context).deploymentId,
+            readJson(context),
+            actorOf(context),
+          ),
+        }),
+    );
+
+    router.post(
+      '/identityHub/broker-accounts/:mappingId/disable',
+      personsManage,
+      describeRoute({
+        tags,
+        summary: 'Disable a broker account',
+        operationId: 'identityHubDisableBrokerAccount',
+        description:
+          'Requires manage on identityHub.persons. Updates the mapping only after the broker disables the account. Does not change the person.',
+        responses: {
+          200: dataResponse(BrokerSubjectSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', BrokerMappingParamsSchema),
+      async (context) =>
+        context.json({
+          data: await broker().disableAccount(
+            readParam<{ mappingId: string }>(context).mappingId,
+            actorOf(context),
+          ),
+        }),
+    );
+
+    router.post(
+      '/identityHub/broker-accounts/:mappingId/enable',
+      personsManage,
+      describeRoute({
+        tags,
+        summary: 'Enable a broker account',
+        operationId: 'identityHubEnableBrokerAccount',
+        description:
+          'Requires manage on identityHub.persons. Updates the mapping only after the broker enables the account. Does not change the person.',
+        responses: {
+          200: dataResponse(BrokerSubjectSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', BrokerMappingParamsSchema),
+      async (context) =>
+        context.json({
+          data: await broker().enableAccount(
+            readParam<{ mappingId: string }>(context).mappingId,
+            actorOf(context),
+          ),
+        }),
+    );
+
+    router.post(
+      '/identityHub/deployments/:deploymentId/register-client',
+      appsManage,
+      describeRoute({
+        tags,
+        summary: 'Register an OIDC client for a deployment',
+        operationId: 'identityHubRegisterDeploymentClient',
+        description:
+          'Requires manage on identityHub.apps. Returns the client secret once. The deployment stores clientSecretRef in metadata and never the secret. The audit record has no secret.',
+        responses: {
+          200: dataResponse(RegisteredClientSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', DeploymentParamsSchema),
+      apiValidator('json', RegisterClientBodySchema),
+      async (context) => {
+        const body = readJson<{
+          brokerId: string;
+          redirectUris: readonly string[];
+          postLogoutRedirectUris?: readonly string[];
+        }>(context);
+        return context.json({
+          data: await broker().registerClient(
+            {
+              deploymentId: readParam<{ deploymentId: string }>(context)
+                .deploymentId,
+              brokerId: body.brokerId,
+              redirectUris: body.redirectUris,
+              postLogoutRedirectUris: body.postLogoutRedirectUris,
+            },
+            actorOf(context),
+          ),
+        });
+      },
+    );
+
+    router.post(
+      '/identityHub/deployments/:deploymentId/api-keys',
+      appsManage,
+      describeRoute({
+        tags,
+        summary: 'Rotate a deployment API key',
+        operationId: 'identityHubRotateDeploymentApiKey',
+        description:
+          'Requires manage on identityHub.apps. Returns the plaintext key once. Only the SHA-256 hash is stored, and the plaintext is not written to the audit log.',
+        responses: {
+          200: dataResponse(DeploymentApiKeySchema),
+          ...apiErrorResponses,
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', DeploymentParamsSchema),
+      async (context) =>
+        context.json({
+          data: await deployments().rotateApiKey(
+            readParam<{ deploymentId: string }>(context).deploymentId,
+            actorOf(context),
+          ),
+        }),
+    );
+
+    router.get(
+      '/identityHub/deployments/:deploymentId/memberships',
+      membershipsRead,
+      describeRoute({
+        tags,
+        summary: 'List deployment memberships',
+        operationId: 'identityHubListMemberships',
+        description: 'Requires read on identityHub.memberships.',
+        responses: {
+          200: listResponse(MembershipSchema, PageMetaSchema),
+          ...apiErrorResponses,
+        },
+      }),
+      apiValidator('param', DeploymentParamsSchema),
+      apiValidator('query', PageQuerySchema),
+      async (context) => {
+        const page = await memberships().list(
+          readParam<{ deploymentId: string }>(context).deploymentId,
+          readQuery(context),
+        );
+        return context.json({
+          data: page.items,
+          meta: { total: page.total, page: page.page, pageSize: page.pageSize },
+        });
+      },
+    );
+
+    router.post(
+      '/identityHub/deployments/:deploymentId/memberships',
       membershipsManage,
       describeRoute({
         tags,
-        summary: 'Revoke an application membership',
+        summary: 'Grant a deployment membership',
+        operationId: 'identityHubGrantMembership',
+        description:
+          'Requires manage on identityHub.memberships. A disabled person or an inactive deployment is rejected before a membership is written. Revoke of another deployment is unaffected.',
+        responses: {
+          200: dataResponse(MembershipSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(
+            400,
+            'The person is disabled or archived (`IDENTITY_HUB_PERSON_NOT_ACTIVE`), or the deployment is not active (`IDENTITY_HUB_DEPLOYMENT_NOT_ACTIVE`).',
+          ),
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', DeploymentParamsSchema),
+      apiValidator('json', GrantMembershipSchema),
+      async (context) => {
+        const body =
+          readJson<Omit<GrantMembershipInput, 'deploymentId'>>(context);
+        return context.json({
+          data: await memberships().grant(
+            {
+              ...body,
+              deploymentId: readParam<{ deploymentId: string }>(context)
+                .deploymentId,
+            },
+            actorOf(context),
+          ),
+        });
+      },
+    );
+
+    router.post(
+      '/identityHub/deployments/:deploymentId/memberships/batch',
+      membershipsManage,
+      describeRoute({
+        tags,
+        summary: 'Grant deployment memberships in a batch',
+        operationId: 'identityHubGrantMembershipBatch',
+        description:
+          'Requires manage on identityHub.memberships. Each person is granted independently. A failed person is reported in the results and does not roll back the others.',
+        responses: {
+          200: dataResponse(MembershipBatchResultSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', DeploymentParamsSchema),
+      apiValidator('json', BatchMembershipSchema),
+      async (context) => {
+        const body = readJson<{
+          personIds: readonly string[];
+          status?: 'invited' | 'active';
+          source?: string;
+          validFrom?: string | null;
+          validTo?: string | null;
+          reason?: string | null;
+        }>(context);
+        return context.json({
+          data: {
+            results: await memberships().grantMany(
+              {
+                ...body,
+                deploymentId: readParam<{ deploymentId: string }>(context)
+                  .deploymentId,
+              },
+              actorOf(context),
+            ),
+          },
+        });
+      },
+    );
+
+    router.post(
+      '/identityHub/deployments/:deploymentId/memberships/:personId/pause',
+      membershipsManage,
+      describeRoute({
+        tags,
+        summary: 'Pause a deployment membership',
+        operationId: 'identityHubPauseMembership',
+        description:
+          'Requires manage on identityHub.memberships. Sets the membership status to suspended.',
+        responses: {
+          200: dataResponse(MembershipSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', MembershipParamsSchema),
+      apiValidator('json', PauseMembershipSchema),
+      async (context) => {
+        const params = readParam<{
+          deploymentId: string;
+          personId: string;
+        }>(context);
+        const body = readJson<{ reason?: string | null }>(context);
+        return context.json({
+          data: await memberships().pause(
+            { ...params, reason: body.reason },
+            actorOf(context),
+          ),
+        });
+      },
+    );
+
+    router.delete(
+      '/identityHub/deployments/:deploymentId/memberships/:personId',
+      membershipsManage,
+      describeRoute({
+        tags,
+        summary: 'Revoke a deployment membership',
         operationId: 'identityHubRevokeMembership',
         description:
-          'Requires manage on identityHub.memberships. Only the membership for this application is revoked.',
+          'Requires manage on identityHub.memberships. Only the membership for this deployment is revoked.',
         responses: {
           200: dataResponse(MembershipSchema),
           ...apiErrorResponses,
@@ -682,11 +1226,214 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
       async (context) => {
         return context.json({
           data: await memberships().revoke(
-            readParam<{ appId: string; personId: string }>(context),
+            readParam<{ deploymentId: string; personId: string }>(context),
             actorOf(context),
           ),
         });
       },
+    );
+
+    router.get(
+      '/identityHub/organizations',
+      organizationsRead,
+      describeRoute({
+        tags,
+        summary: 'List organizations',
+        operationId: 'identityHubListOrganizations',
+        description: 'Requires read on identityHub.organizations.',
+        responses: {
+          200: listResponse(OrganizationSchema, PageMetaSchema),
+          ...apiErrorResponses,
+        },
+      }),
+      apiValidator('query', PageQuerySchema),
+      async (context) => {
+        const page = await organizations().listOrganizations(
+          readQuery(context),
+        );
+        return context.json({
+          data: page.items,
+          meta: { total: page.total, page: page.page, pageSize: page.pageSize },
+        });
+      },
+    );
+
+    router.post(
+      '/identityHub/organizations',
+      organizationsManage,
+      describeRoute({
+        tags,
+        summary: 'Create an organization',
+        operationId: 'identityHubCreateOrganization',
+        description:
+          'Requires manage on identityHub.organizations. A parent that creates a cycle is rejected.',
+        responses: {
+          200: dataResponse(OrganizationSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('json', OrganizationBodySchema),
+      async (context) =>
+        context.json({
+          data: await organizations().createOrganization(
+            readJson(context),
+            actorOf(context),
+          ),
+        }),
+    );
+
+    router.get(
+      '/identityHub/organizations/:organizationId',
+      organizationsRead,
+      describeRoute({
+        tags,
+        summary: 'Get an organization',
+        operationId: 'identityHubGetOrganization',
+        description: 'Requires read on identityHub.organizations.',
+        responses: {
+          200: dataResponse(OrganizationSchema),
+          ...apiErrorResponses,
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', OrganizationParamsSchema),
+      async (context) =>
+        context.json({
+          data: await organizations().getOrganization(
+            readParam<{ organizationId: string }>(context).organizationId,
+          ),
+        }),
+    );
+
+    router.patch(
+      '/identityHub/organizations/:organizationId',
+      organizationsManage,
+      describeRoute({
+        tags,
+        summary: 'Update an organization',
+        operationId: 'identityHubUpdateOrganization',
+        description:
+          'Requires manage on identityHub.organizations. Setting status to disabled leaves existing person organizationId values unchanged and rejects new assignments. A parent cycle is rejected.',
+        responses: {
+          200: dataResponse(OrganizationSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', OrganizationParamsSchema),
+      apiValidator('json', OrganizationPatchSchema),
+      async (context) =>
+        context.json({
+          data: await organizations().updateOrganization(
+            readParam<{ organizationId: string }>(context).organizationId,
+            readJson(context),
+            actorOf(context),
+          ),
+        }),
+    );
+
+    router.get(
+      '/identityHub/departments',
+      organizationsRead,
+      describeRoute({
+        tags,
+        summary: 'List departments',
+        operationId: 'identityHubListDepartments',
+        description:
+          'Requires read on identityHub.organizations. Filter with organizationId.',
+        responses: {
+          200: listResponse(DepartmentSchema, PageMetaSchema),
+          ...apiErrorResponses,
+        },
+      }),
+      apiValidator('query', DepartmentListQuerySchema),
+      async (context) => {
+        const page = await organizations().listDepartments(readQuery(context));
+        return context.json({
+          data: page.items,
+          meta: { total: page.total, page: page.page, pageSize: page.pageSize },
+        });
+      },
+    );
+
+    router.post(
+      '/identityHub/departments',
+      organizationsManage,
+      describeRoute({
+        tags,
+        summary: 'Create a department',
+        operationId: 'identityHubCreateDepartment',
+        description:
+          'Requires manage on identityHub.organizations. The parent must belong to the same organization and must not form a cycle.',
+        responses: {
+          200: dataResponse(DepartmentSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('json', DepartmentBodySchema),
+      async (context) =>
+        context.json({
+          data: await organizations().createDepartment(
+            readJson(context),
+            actorOf(context),
+          ),
+        }),
+    );
+
+    router.get(
+      '/identityHub/departments/:departmentId',
+      organizationsRead,
+      describeRoute({
+        tags,
+        summary: 'Get a department',
+        operationId: 'identityHubGetDepartment',
+        description: 'Requires read on identityHub.organizations.',
+        responses: {
+          200: dataResponse(DepartmentSchema),
+          ...apiErrorResponses,
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', DepartmentParamsSchema),
+      async (context) =>
+        context.json({
+          data: await organizations().getDepartment(
+            readParam<{ departmentId: string }>(context).departmentId,
+          ),
+        }),
+    );
+
+    router.patch(
+      '/identityHub/departments/:departmentId',
+      organizationsManage,
+      describeRoute({
+        tags,
+        summary: 'Update a department',
+        operationId: 'identityHubUpdateDepartment',
+        description:
+          'Requires manage on identityHub.organizations. Setting status to disabled leaves existing person departmentId values unchanged and rejects new assignments.',
+        responses: {
+          200: dataResponse(DepartmentSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', DepartmentParamsSchema),
+      apiValidator('json', DepartmentPatchSchema),
+      async (context) =>
+        context.json({
+          data: await organizations().updateDepartment(
+            readParam<{ departmentId: string }>(context).departmentId,
+            readJson(context),
+            actorOf(context),
+          ),
+        }),
     );
 
     router.get(
@@ -734,6 +1481,29 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
           meta: { total: page.total, page: page.page, pageSize: page.pageSize },
         });
       },
+    );
+
+    router.get(
+      '/identityHub/conflicts/:conflictId',
+      conflictsRead,
+      describeRoute({
+        tags,
+        summary: 'Get an identity conflict',
+        operationId: 'identityHubGetConflict',
+        description: 'Requires read on identityHub.conflicts.',
+        responses: {
+          200: dataResponse(ConflictSchema),
+          ...apiErrorResponses,
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', ConflictParamsSchema),
+      async (context) =>
+        context.json({
+          data: await conflicts().get(
+            readParam<{ conflictId: string }>(context).conflictId,
+          ),
+        }),
     );
 
     router.post(

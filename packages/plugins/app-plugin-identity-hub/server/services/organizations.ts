@@ -40,6 +40,24 @@ export interface DepartmentView {
   readonly updatedAt: string;
 }
 
+/**
+ * Disabling an organization or department does not clear `person.organizationId`
+ * or `person.departmentId`. Those references stay so history remains readable.
+ * Creating or moving a person onto an inactive organization or department is rejected.
+ */
+export const INACTIVE_ORGANIZATION_ASSIGNMENT_POLICY =
+  'leave-organization-id' as const;
+
+export const INACTIVE_DEPARTMENT_ASSIGNMENT_POLICY =
+  'leave-department-id' as const;
+
+export interface PersonAssignmentInput {
+  readonly organizationId: string | null;
+  readonly departmentId: string | null;
+  readonly previousOrganizationId?: string | null;
+  readonly previousDepartmentId?: string | null;
+}
+
 export class OrganizationService {
   public constructor(
     private readonly runtime: HubRuntime,
@@ -50,7 +68,9 @@ export class OrganizationService {
     input: OrganizationInput,
     actor?: ActorContext,
   ): Promise<OrganizationView> {
-    if (input.parentId) await this.getOrganization(input.parentId);
+    const parentId = blankToNull(input.parentId);
+    await this.assertOrganizationParent(null, parentId);
+    const status = input.status ?? 'active';
     return this.runtime.transaction(async (connection) => {
       const now = this.runtime.now();
       const organizationId = this.runtime.id();
@@ -59,8 +79,8 @@ export class OrganizationService {
         .values({
           organizationId,
           displayName: input.displayName.trim(),
-          parentId: blankToNull(input.parentId),
-          status: input.status ?? 'active',
+          parentId,
+          status,
           createdAt: now,
           updatedAt: now,
         })
@@ -72,7 +92,16 @@ export class OrganizationService {
           requestId: actor?.requestId,
           entityType: 'organization',
           entityId: organizationId,
-          details: { displayName: input.displayName.trim() },
+          details: {
+            displayName: input.displayName.trim(),
+            status,
+            ...(status !== 'active'
+              ? {
+                  personAssignmentPolicy:
+                    INACTIVE_ORGANIZATION_ASSIGNMENT_POLICY,
+                }
+              : {}),
+          },
         },
         connection,
       );
@@ -86,17 +115,19 @@ export class OrganizationService {
     actor?: ActorContext,
   ): Promise<OrganizationView> {
     const current = await this.getOrganization(organizationId);
-    if (input.parentId) await this.getOrganization(input.parentId);
+    const parentId =
+      input.parentId === undefined
+        ? current.parentId
+        : blankToNull(input.parentId);
+    await this.assertOrganizationParent(organizationId, parentId);
+    const status = input.status ?? current.status;
     return this.runtime.transaction(async (connection) => {
       await connection.query
         .updateTable(tables.organizations)
         .set({
           displayName: input.displayName?.trim() || current.displayName,
-          parentId:
-            input.parentId === undefined
-              ? current.parentId
-              : blankToNull(input.parentId),
-          status: input.status ?? current.status,
+          parentId,
+          status,
           updatedAt: this.runtime.now(),
         })
         .where('organizationId', '=', organizationId)
@@ -108,7 +139,17 @@ export class OrganizationService {
           requestId: actor?.requestId,
           entityType: 'organization',
           entityId: organizationId,
-          details: { displayName: input.displayName ?? current.displayName },
+          details: {
+            displayName: input.displayName ?? current.displayName,
+            status,
+            previousStatus: current.status,
+            ...(status !== 'active'
+              ? {
+                  personAssignmentPolicy:
+                    INACTIVE_ORGANIZATION_ASSIGNMENT_POLICY,
+                }
+              : {}),
+          },
         },
         connection,
       );
@@ -151,7 +192,9 @@ export class OrganizationService {
     actor?: ActorContext,
   ): Promise<DepartmentView> {
     await this.getOrganization(input.organizationId);
-    if (input.parentId) await this.getDepartment(input.parentId);
+    const parentId = blankToNull(input.parentId);
+    await this.assertDepartmentParent(null, input.organizationId, parentId);
+    const status = input.status ?? 'active';
     return this.runtime.transaction(async (connection) => {
       const now = this.runtime.now();
       const departmentId = this.runtime.id();
@@ -161,8 +204,8 @@ export class OrganizationService {
           departmentId,
           organizationId: input.organizationId,
           displayName: input.displayName.trim(),
-          parentId: blankToNull(input.parentId),
-          status: input.status ?? 'active',
+          parentId,
+          status,
           createdAt: now,
           updatedAt: now,
         })
@@ -174,7 +217,15 @@ export class OrganizationService {
           requestId: actor?.requestId,
           entityType: 'department',
           entityId: departmentId,
-          details: { organizationId: input.organizationId },
+          details: {
+            organizationId: input.organizationId,
+            status,
+            ...(status !== 'active'
+              ? {
+                  personAssignmentPolicy: INACTIVE_DEPARTMENT_ASSIGNMENT_POLICY,
+                }
+              : {}),
+          },
         },
         connection,
       );
@@ -188,19 +239,22 @@ export class OrganizationService {
     actor?: ActorContext,
   ): Promise<DepartmentView> {
     const current = await this.getDepartment(departmentId);
+    const organizationId = input.organizationId ?? current.organizationId;
     if (input.organizationId) await this.getOrganization(input.organizationId);
-    if (input.parentId) await this.getDepartment(input.parentId);
+    const parentId =
+      input.parentId === undefined
+        ? current.parentId
+        : blankToNull(input.parentId);
+    await this.assertDepartmentParent(departmentId, organizationId, parentId);
+    const status = input.status ?? current.status;
     return this.runtime.transaction(async (connection) => {
       await connection.query
         .updateTable(tables.departments)
         .set({
-          organizationId: input.organizationId ?? current.organizationId,
+          organizationId,
           displayName: input.displayName?.trim() || current.displayName,
-          parentId:
-            input.parentId === undefined
-              ? current.parentId
-              : blankToNull(input.parentId),
-          status: input.status ?? current.status,
+          parentId,
+          status,
           updatedAt: this.runtime.now(),
         })
         .where('departmentId', '=', departmentId)
@@ -213,7 +267,14 @@ export class OrganizationService {
           entityType: 'department',
           entityId: departmentId,
           details: {
-            organizationId: input.organizationId ?? current.organizationId,
+            organizationId,
+            status,
+            previousStatus: current.status,
+            ...(status !== 'active'
+              ? {
+                  personAssignmentPolicy: INACTIVE_DEPARTMENT_ASSIGNMENT_POLICY,
+                }
+              : {}),
           },
         },
         connection,
@@ -268,6 +329,114 @@ export class OrganizationService {
       );
     }
     return toDepartment(row);
+  }
+
+  /**
+   * Rejects a new person assignment to an inactive organization or department.
+   * An unchanged reference is allowed, including after the record was disabled.
+   */
+  public async assertAssignment(input: PersonAssignmentInput): Promise<void> {
+    const previousOrganizationId = input.previousOrganizationId ?? null;
+    const previousDepartmentId = input.previousDepartmentId ?? null;
+    const organizationChanged = input.organizationId !== previousOrganizationId;
+    const departmentChanged = input.departmentId !== previousDepartmentId;
+    if (!organizationChanged && !departmentChanged) return;
+    if (
+      input.organizationId &&
+      (organizationChanged || (departmentChanged && input.departmentId))
+    ) {
+      const organization = await this.getOrganization(input.organizationId);
+      if (organization.status !== 'active') {
+        throw hubError(
+          'FAILED_PRECONDITION',
+          'IDENTITY_HUB_ORGANIZATION_INACTIVE',
+          'A person cannot be assigned to an inactive organization.',
+        );
+      }
+    }
+    if (input.departmentId && (departmentChanged || organizationChanged)) {
+      const department = await this.getDepartment(input.departmentId);
+      if (departmentChanged && department.status !== 'active') {
+        throw hubError(
+          'FAILED_PRECONDITION',
+          'IDENTITY_HUB_DEPARTMENT_INACTIVE',
+          'A person cannot be assigned to an inactive department.',
+        );
+      }
+      if (department.organizationId !== input.organizationId) {
+        throw hubError(
+          'INVALID_ARGUMENT',
+          'IDENTITY_HUB_DEPARTMENT_ORGANIZATION_MISMATCH',
+          'The department does not belong to the person organization.',
+        );
+      }
+    }
+  }
+
+  private async assertOrganizationParent(
+    organizationId: string | null,
+    parentId: string | null,
+  ): Promise<void> {
+    if (!parentId) return;
+    if (organizationId && parentId === organizationId) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_ORGANIZATION_CYCLE',
+        'An organization cannot be its own ancestor.',
+      );
+    }
+    const seen = new Set<string>();
+    if (organizationId) seen.add(organizationId);
+    let cursor: string | null = parentId;
+    while (cursor) {
+      if (seen.has(cursor)) {
+        throw hubError(
+          'INVALID_ARGUMENT',
+          'IDENTITY_HUB_ORGANIZATION_CYCLE',
+          'An organization cannot be its own ancestor.',
+        );
+      }
+      seen.add(cursor);
+      const parent = await this.getOrganization(cursor);
+      cursor = parent.parentId;
+    }
+  }
+
+  private async assertDepartmentParent(
+    departmentId: string | null,
+    organizationId: string,
+    parentId: string | null,
+  ): Promise<void> {
+    if (!parentId) return;
+    if (departmentId && parentId === departmentId) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_DEPARTMENT_CYCLE',
+        'A department cannot be its own ancestor.',
+      );
+    }
+    const seen = new Set<string>();
+    if (departmentId) seen.add(departmentId);
+    let cursor: string | null = parentId;
+    while (cursor) {
+      if (seen.has(cursor)) {
+        throw hubError(
+          'INVALID_ARGUMENT',
+          'IDENTITY_HUB_DEPARTMENT_CYCLE',
+          'A department cannot be its own ancestor.',
+        );
+      }
+      seen.add(cursor);
+      const parent = await this.getDepartment(cursor);
+      if (parent.organizationId !== organizationId) {
+        throw hubError(
+          'INVALID_ARGUMENT',
+          'IDENTITY_HUB_DEPARTMENT_PARENT_ORGANIZATION',
+          'A department parent must belong to the same organization.',
+        );
+      }
+      cursor = parent.parentId;
+    }
   }
 }
 

@@ -3,6 +3,7 @@ import {
   type DatabaseConnection,
 } from '@nocobase/db';
 
+import { oidcIdentityKey, normalizeIssuer } from '../adapters/support.js';
 import type { VerifiedIdentity } from '../adapters/types.js';
 import { hubError } from '../errors.js';
 import type { ActorContext, IdentityStatus } from '../model.js';
@@ -331,6 +332,94 @@ export class IdentityLinkService {
       );
       return this.require(current.identityId, connection);
     });
+  }
+
+  /**
+   * Active person identity for a verified issuer and subject.
+   * Matches the OIDC identity key and the hub identity key, then the stored issuer and subject.
+   */
+  public async findActiveByIssuerSubject(
+    issuer: string,
+    subject: string,
+  ): Promise<IdentityView> {
+    const trimmedIssuer = issuer.trim();
+    const trimmedSubject = subject.trim();
+    if (!trimmedIssuer || !trimmedSubject) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_OIDC_SUBJECT_REQUIRED',
+        'A verified identity needs an issuer and a subject.',
+      );
+    }
+    const normalizedIssuer = normalizeIssuer(trimmedIssuer);
+    const keys = new Set<string>([
+      oidcIdentityKey(trimmedIssuer, trimmedSubject),
+      buildIdentityKey({ issuer: trimmedIssuer, subject: trimmedSubject }),
+      buildIdentityKey({ issuer: normalizedIssuer, subject: trimmedSubject }),
+    ]);
+    const connection = this.runtime.database.connection();
+    const rows = new Map<string, Record<string, unknown>>();
+    const remember = (found: readonly Record<string, unknown>[]): void => {
+      for (const row of found) rows.set(str(row.identityId), row);
+    };
+    remember(
+      await connection.query
+        .selectFrom(tables.identities)
+        .selectAll()
+        .where('subject', '=', trimmedSubject)
+        .execute(),
+    );
+    for (const identityKey of keys) {
+      remember(
+        await connection.query
+          .selectFrom(tables.identities)
+          .selectAll()
+          .where('identityKey', '=', identityKey)
+          .execute(),
+      );
+    }
+    const matching = [...rows.values()]
+      .map((row) => toIdentity(row))
+      .filter((item) => {
+        if (keys.has(item.identityKey)) return true;
+        const rowIssuer = item.issuer ? normalizeIssuer(item.issuer) : '';
+        return (
+          rowIssuer === normalizedIssuer &&
+          item.subject.trim() === trimmedSubject
+        );
+      });
+    const active = matching.filter((item) => item.status === 'active');
+    if (matching.length === 0) {
+      throw hubError(
+        'NOT_FOUND',
+        'IDENTITY_HUB_IDENTITY_NOT_FOUND',
+        'No linked identity matches this issuer and subject.',
+      );
+    }
+    if (active.length === 0) {
+      throw hubError(
+        'FAILED_PRECONDITION',
+        'IDENTITY_HUB_IDENTITY_NOT_ACTIVE',
+        'The linked identity is not active.',
+      );
+    }
+    const personIds = new Set(active.map((item) => item.personId));
+    if (personIds.size > 1) {
+      throw hubError(
+        'FAILED_PRECONDITION',
+        'IDENTITY_HUB_IDENTITY_AMBIGUOUS',
+        'More than one person matches this issuer and subject.',
+      );
+    }
+    const chosen = active[0];
+    if (!chosen) {
+      throw hubError(
+        'NOT_FOUND',
+        'IDENTITY_HUB_IDENTITY_NOT_FOUND',
+        'No linked identity matches this issuer and subject.',
+      );
+    }
+    return chosen;
   }
 
   public async listForPerson(

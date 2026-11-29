@@ -6,8 +6,13 @@ import {
 import type { AdapterRegistry } from './adapters/registry.js';
 import type { AdmissionPolicyService } from './admission.js';
 import type { OutboxPublisher } from './outbox.js';
-import type { AppRegistryService, MembershipService } from './services/apps.js';
+import type {
+  AppRegistryService,
+  DeploymentService,
+  MembershipService,
+} from './services/apps.js';
 import type { IdentityAuditLog } from './services/audit.js';
+import type { BrokerProvisioningService } from './services/broker.js';
 import type { ConflictQueue } from './services/conflicts.js';
 import type { IdentityLinkService } from './services/identities.js';
 import type { OrganizationService } from './services/organizations.js';
@@ -15,6 +20,7 @@ import type { PersonService } from './services/persons.js';
 import type { ProviderRegistry } from './services/providers.js';
 import type { OidcFlowService } from './services/oidc-flow.js';
 import type { OidcPersonResolveService } from './services/oidc-resolve.js';
+import type { DeploymentResolveService } from './services/resolve.js';
 import type { IdentitySyncService } from './services/sync.js';
 
 const namespace = '@nocobase/app-plugin-identity-hub';
@@ -33,6 +39,9 @@ export const organizationServiceToken: ServiceToken<OrganizationService> =
 
 export const appRegistryServiceToken: ServiceToken<AppRegistryService> =
   createServiceToken<AppRegistryService>(`${namespace}/apps`);
+
+export const deploymentServiceToken: ServiceToken<DeploymentService> =
+  createServiceToken<DeploymentService>(`${namespace}/deployments`);
 
 export const membershipServiceToken: ServiceToken<MembershipService> =
   createServiceToken<MembershipService>(`${namespace}/membership`);
@@ -62,3 +71,11 @@ export const oidcPersonResolveServiceToken: ServiceToken<OidcPersonResolveServic
   createServiceToken<OidcPersonResolveService>(
     `${namespace}/oidc-person-resolve`,
   );
+
+export const deploymentResolveServiceToken: ServiceToken<DeploymentResolveService> =
+  createServiceToken<DeploymentResolveService>(
+    `${namespace}/deployment-resolve`,
+  );
+
+export const brokerProvisioningServiceToken: ServiceToken<BrokerProvisioningService> =
+  createServiceToken<BrokerProvisioningService>(`${namespace}/broker`);

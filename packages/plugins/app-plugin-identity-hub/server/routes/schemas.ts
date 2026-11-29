@@ -38,9 +38,13 @@ export const AppParamsSchema: z.ZodType = z
   .object({ appId: z.string().min(1) })
   .meta({ ref: 'IdentityHubAppParams' });
 
+export const DeploymentParamsSchema: z.ZodType = z
+  .object({ deploymentId: z.string().min(1) })
+  .meta({ ref: 'IdentityHubDeploymentParams' });
+
 export const MembershipParamsSchema: z.ZodType = z
   .object({
-    appId: z.string().min(1),
+    deploymentId: z.string().min(1),
     personId: z.string().min(1),
   })
   .meta({ ref: 'IdentityHubMembershipParams' });
@@ -235,11 +239,7 @@ export const AppBodySchema: z.ZodType = z
   .object({
     appId: z.string().min(1),
     displayName: z.string().min(1),
-    environment: z.string().optional(),
-    oidcClientId: z.string().nullable().optional(),
-    issuer: z.string().nullable().optional(),
-    redirectUris: z.array(z.string()).nullable().optional(),
-    postLogoutRedirectUris: z.array(z.string()).nullable().optional(),
+    packageName: z.string().nullable().optional(),
     status: z.enum(RECORD_STATUSES).optional(),
     owner: z.string().nullable().optional(),
     metadata: jsonObject.optional(),
@@ -249,11 +249,7 @@ export const AppBodySchema: z.ZodType = z
 export const AppPatchSchema: z.ZodType = z
   .object({
     displayName: z.string().min(1).optional(),
-    environment: z.string().optional(),
-    oidcClientId: z.string().nullable().optional(),
-    issuer: z.string().nullable().optional(),
-    redirectUris: z.array(z.string()).nullable().optional(),
-    postLogoutRedirectUris: z.array(z.string()).nullable().optional(),
+    packageName: z.string().nullable().optional(),
     status: z.enum(RECORD_STATUSES).optional(),
     owner: z.string().nullable().optional(),
     metadata: jsonObject.optional(),
@@ -264,11 +260,7 @@ export const AppSchema: z.ZodType = z
   .object({
     appId: z.string(),
     displayName: z.string(),
-    environment: z.string(),
-    oidcClientId: z.string().nullable(),
-    issuer: z.string().nullable(),
-    redirectUris: z.array(z.string()),
-    postLogoutRedirectUris: z.array(z.string()),
+    packageName: z.string().nullable(),
     status: z.enum(RECORD_STATUSES),
     owner: z.string().nullable(),
     metadata: jsonObject,
@@ -276,6 +268,55 @@ export const AppSchema: z.ZodType = z
     updatedAt: z.iso.datetime(),
   })
   .meta({ ref: 'IdentityHubApp' });
+
+const uriList = z.array(z.string()).nullable().optional();
+
+export const DeploymentBodySchema: z.ZodType = z
+  .object({
+    deploymentId: z.string().min(1).optional(),
+    environment: z.string().min(1),
+    publicOrigin: z.string().nullable().optional(),
+    oidcClientId: z.string().nullable().optional(),
+    issuer: z.string().nullable().optional(),
+    redirectUris: uriList,
+    postLogoutRedirectUris: uriList,
+    releaseId: z.string().nullable().optional(),
+    status: z.enum(RECORD_STATUSES).optional(),
+    metadata: jsonObject.optional(),
+  })
+  .meta({ ref: 'IdentityHubDeploymentBody' });
+
+export const DeploymentPatchSchema: z.ZodType = z
+  .object({
+    environment: z.string().min(1).optional(),
+    publicOrigin: z.string().nullable().optional(),
+    oidcClientId: z.string().nullable().optional(),
+    issuer: z.string().nullable().optional(),
+    redirectUris: uriList,
+    postLogoutRedirectUris: uriList,
+    releaseId: z.string().nullable().optional(),
+    status: z.enum(RECORD_STATUSES).optional(),
+    metadata: jsonObject.optional(),
+  })
+  .meta({ ref: 'IdentityHubDeploymentPatch' });
+
+export const DeploymentSchema: z.ZodType = z
+  .object({
+    deploymentId: z.string(),
+    appId: z.string(),
+    environment: z.string(),
+    publicOrigin: z.string().nullable(),
+    oidcClientId: z.string().nullable(),
+    issuer: z.string().nullable(),
+    redirectUris: z.array(z.string()),
+    postLogoutRedirectUris: z.array(z.string()),
+    releaseId: z.string().nullable(),
+    status: z.enum(RECORD_STATUSES),
+    metadata: jsonObject,
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'IdentityHubDeployment' });
 
 export const GrantMembershipSchema: z.ZodType = z
   .object({
@@ -292,7 +333,7 @@ export const MembershipSchema: z.ZodType = z
   .object({
     membershipId: z.string(),
     personId: z.string(),
-    appId: z.string(),
+    deploymentId: z.string(),
     status: z.enum(MEMBERSHIP_STATUSES),
     source: z.string(),
     validFrom: z.iso.datetime().nullable(),
@@ -466,3 +507,245 @@ const oidcSessionConsumed = z.object({
 export const OidcTestSessionSchema: z.ZodType = z
   .union([oidcSessionOpen, oidcSessionConsumed])
   .meta({ ref: 'IdentityHubOidcTestSession' });
+
+export const OrganizationParamsSchema: z.ZodType = z
+  .object({ organizationId: z.string().min(1) })
+  .meta({ ref: 'IdentityHubOrganizationParams' });
+
+export const DepartmentParamsSchema: z.ZodType = z
+  .object({ departmentId: z.string().min(1) })
+  .meta({ ref: 'IdentityHubDepartmentParams' });
+
+export const DepartmentListQuerySchema: z.ZodType = z
+  .object({
+    page,
+    pageSize,
+    organizationId: z.string().min(1).optional(),
+  })
+  .meta({ ref: 'IdentityHubDepartmentListQuery' });
+
+export const OrganizationBodySchema: z.ZodType = z
+  .object({
+    displayName: z.string().min(1),
+    parentId: z.string().nullable().optional(),
+    status: z.enum(RECORD_STATUSES).optional(),
+  })
+  .meta({ ref: 'IdentityHubOrganizationBody' });
+
+export const OrganizationPatchSchema: z.ZodType = z
+  .object({
+    displayName: z.string().min(1).optional(),
+    parentId: z.string().nullable().optional(),
+    status: z.enum(RECORD_STATUSES).optional(),
+  })
+  .meta({ ref: 'IdentityHubOrganizationPatch' });
+
+export const OrganizationSchema: z.ZodType = z
+  .object({
+    organizationId: z.string(),
+    displayName: z.string(),
+    parentId: z.string().nullable(),
+    status: z.enum(RECORD_STATUSES),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'IdentityHubOrganization' });
+
+export const DepartmentBodySchema: z.ZodType = z
+  .object({
+    organizationId: z.string().min(1),
+    displayName: z.string().min(1),
+    parentId: z.string().nullable().optional(),
+    status: z.enum(RECORD_STATUSES).optional(),
+  })
+  .meta({ ref: 'IdentityHubDepartmentBody' });
+
+export const DepartmentPatchSchema: z.ZodType = z
+  .object({
+    organizationId: z.string().min(1).optional(),
+    displayName: z.string().min(1).optional(),
+    parentId: z.string().nullable().optional(),
+    status: z.enum(RECORD_STATUSES).optional(),
+  })
+  .meta({ ref: 'IdentityHubDepartmentPatch' });
+
+export const DepartmentSchema: z.ZodType = z
+  .object({
+    departmentId: z.string(),
+    organizationId: z.string(),
+    displayName: z.string(),
+    parentId: z.string().nullable(),
+    status: z.enum(RECORD_STATUSES),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'IdentityHubDepartment' });
+
+export const PersonDetailSchema: z.ZodType = z
+  .object({
+    person: PersonSchema,
+    identities: z.array(IdentitySchema),
+    memberships: z.array(MembershipSchema),
+    auditEvents: z.array(AuditEventSchema),
+  })
+  .meta({ ref: 'IdentityHubPersonDetail' });
+
+export const PauseMembershipSchema: z.ZodType = z
+  .object({
+    reason: z.string().nullable().optional(),
+  })
+  .meta({ ref: 'IdentityHubPauseMembership' });
+
+export const BatchMembershipSchema: z.ZodType = z
+  .object({
+    personIds: z.array(z.string().min(1)).min(1).max(100),
+    status: z.enum(['invited', 'active']).optional(),
+    source: z.string().optional(),
+    validFrom: z.iso.datetime().nullable().optional(),
+    validTo: z.iso.datetime().nullable().optional(),
+    reason: z.string().nullable().optional(),
+  })
+  .meta({ ref: 'IdentityHubBatchMembership' });
+
+const membershipBatchError = z
+  .object({
+    status: z.string(),
+    reason: z.string(),
+    message: z.string(),
+  })
+  .meta({ ref: 'IdentityHubMembershipBatchError' });
+
+export const MembershipBatchResultSchema: z.ZodType = z
+  .object({
+    results: z.array(
+      z.union([
+        z.object({
+          personId: z.string(),
+          ok: z.literal(true),
+          membership: MembershipSchema,
+        }),
+        z.object({
+          personId: z.string(),
+          ok: z.literal(false),
+          error: membershipBatchError,
+        }),
+      ]),
+    ),
+  })
+  .meta({ ref: 'IdentityHubMembershipBatchResult' });
+
+export const DeploymentApiKeySchema: z.ZodType = z
+  .object({
+    deploymentId: z.string(),
+    apiKey: z.string(),
+  })
+  .meta({ ref: 'IdentityHubDeploymentApiKey' });
+
+export const ResolveIdentitySchema: z.ZodType = z
+  .object({
+    issuer: z.string().min(1),
+    subject: z.string().min(1),
+  })
+  .meta({ ref: 'IdentityHubResolveIdentity' });
+
+export const BrokerAccountBodySchema: z.ZodType = z
+  .object({
+    brokerId: z.string().min(1),
+    email: z.string().nullable().optional(),
+    username: z.string().nullable().optional(),
+  })
+  .meta({ ref: 'IdentityHubBrokerAccountBody' });
+
+export const BrokerMappingParamsSchema: z.ZodType = z
+  .object({ mappingId: z.string().min(1) })
+  .meta({ ref: 'IdentityHubBrokerMappingParams' });
+
+export const BrokerSubjectSchema: z.ZodType = z
+  .object({
+    mappingId: z.string(),
+    brokerId: z.string(),
+    brokerIssuer: z.string(),
+    brokerSubject: z.string(),
+    personId: z.string(),
+    status: z.string(),
+    revision: z.number().int(),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'IdentityHubBrokerSubject' });
+
+export const BrokerAccountSchema: z.ZodType = z
+  .object({
+    mappingId: z.string(),
+    brokerId: z.string(),
+    brokerIssuer: z.string(),
+    brokerSubject: z.string(),
+    personId: z.string(),
+    status: z.string(),
+    revision: z.number().int(),
+    outcome: z.enum(['created', 'invited', 'linked']),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'IdentityHubBrokerAccount' });
+
+export const RegisterClientBodySchema: z.ZodType = z
+  .object({
+    brokerId: z.string().min(1),
+    redirectUris: z.array(z.string().url()).min(1),
+    postLogoutRedirectUris: z.array(z.string().url()).optional(),
+  })
+  .meta({ ref: 'IdentityHubRegisterClientBody' });
+
+export const RegisteredClientSchema: z.ZodType = z
+  .object({
+    deploymentId: z.string(),
+    brokerId: z.string(),
+    clientId: z.string(),
+    clientSecret: z
+      .string()
+      .meta({ description: 'Returned once. Not stored in the hub.' }),
+    clientSecretRef: z
+      .string()
+      .meta({ description: 'Placeholder reference. Not the secret.' }),
+  })
+  .meta({ ref: 'IdentityHubRegisteredClient' });
+
+export const MembershipStatusBodySchema: z.ZodType = z
+  .object({
+    personIds: z.array(z.string().min(1).max(64)).min(1).max(200),
+  })
+  .meta({ ref: 'IdentityHubMembershipStatusBody' });
+
+export const MembershipStatusItemSchema: z.ZodType = z
+  .object({
+    personId: z.string(),
+    personStatus: z.string(),
+    membershipStatus: z.string(),
+    personVersion: z.number().int(),
+    membershipRevision: z.number().int(),
+  })
+  .meta({ ref: 'IdentityHubMembershipStatusItem' });
+
+export const MembershipStatusListSchema: z.ZodType = z
+  .array(MembershipStatusItemSchema)
+  .meta({ ref: 'IdentityHubMembershipStatusList' });
+
+export const ResolveResultSchema: z.ZodType = z
+  .object({
+    personId: z.string(),
+    personRevision: z.number().int(),
+    version: z.number().int(),
+    membershipRevision: z.number().int(),
+    deploymentId: z.string(),
+    appId: z.string(),
+    displayName: z.string(),
+    email: z.string().nullable(),
+    username: z.string().nullable(),
+    employeeNo: z.string().nullable(),
+    mobile: z.string().nullable(),
+    organizationId: z.string().nullable(),
+    departmentId: z.string().nullable(),
+    status: z.literal('active'),
+  })
+  .meta({ ref: 'IdentityHubResolveResult' });

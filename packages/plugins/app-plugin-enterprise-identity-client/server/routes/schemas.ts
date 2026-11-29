@@ -1,0 +1,86 @@
+import { z } from 'zod';
+
+import type {
+  BindingView,
+  HealthView,
+  ReconcileView,
+} from '../services/enterprise-identity-client.js';
+
+export const LoginQuerySchema: z.ZodType<{ returnTo?: string }> = z
+  .object({
+    returnTo: z
+      .string()
+      .max(2048)
+      .optional()
+      .meta({ description: 'Relative path to open after sign-in.' }),
+  })
+  .meta({ ref: 'EnterpriseIdentityClientLoginQuery' });
+
+export const CallbackQuerySchema: z.ZodType<{
+  code?: string;
+  state?: string;
+  error?: string;
+  error_description?: string;
+}> = z
+  .object({
+    code: z.string().optional(),
+    state: z.string().optional(),
+    error: z.string().optional(),
+    error_description: z.string().optional(),
+  })
+  .meta({ ref: 'EnterpriseIdentityClientCallbackQuery' });
+
+export const BindingSchema: z.ZodType<BindingView> = z
+  .object({
+    bindingId: z.string().meta({ description: 'Local binding id.' }),
+    personId: z.string().meta({ description: 'Identity Center person id.' }),
+    localUserId: z.string().meta({ description: 'Local user id.' }),
+    appId: z.string().meta({ description: 'Logical application id.' }),
+    deploymentId: z.string().meta({ description: 'Deployment id.' }),
+    status: z.string().meta({ description: 'active or revoked.' }),
+    personRevision: z
+      .number()
+      .meta({ description: 'Person revision last applied.' }),
+    membershipRevision: z
+      .number()
+      .meta({ description: 'Membership revision last applied.' }),
+    sourceRevision: z
+      .number()
+      .nullable()
+      .meta({ description: 'Optional source revision.' }),
+    lastSyncedAt: z
+      .string()
+      .nullable()
+      .meta({ description: 'When the binding was last synced.' }),
+  })
+  .meta({ ref: 'EnterpriseIdentityClientBinding' });
+
+export const HealthSchema: z.ZodType<HealthView> = z
+  .object({
+    configured: z.boolean().meta({
+      description:
+        'Whether issuer, client, hub, and deployment settings are present.',
+    }),
+    hubReachable: z.boolean().nullable().meta({
+      description:
+        'Whether the Identity Hub base URL answered. Null when the client is not configured.',
+    }),
+    bindings: z
+      .number()
+      .meta({ description: 'Number of local person bindings.' }),
+  })
+  .meta({ ref: 'EnterpriseIdentityClientHealth' });
+
+export const LogoutSchema: z.ZodType<null> = z
+  .null()
+  .meta({ description: 'The current application sessions were revoked.' });
+
+export const ReconcileSchema: z.ZodType<ReconcileView> = z
+  .object({
+    checked: z.number().meta({ description: 'Bindings checked.' }),
+    active: z.number().meta({ description: 'Bindings still active.' }),
+    revoked: z
+      .number()
+      .meta({ description: 'Bindings revoked during this run.' }),
+  })
+  .meta({ ref: 'EnterpriseIdentityClientReconcile' });

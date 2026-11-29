@@ -29,6 +29,22 @@
       "types": "./server/tokens.ts",
       "import": "./server/tokens.ts"
     },
+    "./client": {
+      "types": "./client/index.ts",
+      "import": "./client/index.ts"
+    },
+    "./client/plugin": {
+      "types": "./client/plugin.ts",
+      "import": "./client/plugin.ts"
+    },
+    "./client/routes": {
+      "types": "./client/routes.ts",
+      "import": "./client/routes.ts"
+    },
+    "./client/identity-hub-client": {
+      "types": "./client/identity-hub-client.ts",
+      "import": "./client/identity-hub-client.ts"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -46,6 +62,22 @@
       "./server/tokens": {
         "types": "./dist/server/tokens.d.ts",
         "import": "./dist/server/tokens.js"
+      },
+      "./client": {
+        "types": "./dist/client/index.d.ts",
+        "import": "./dist/client/index.js"
+      },
+      "./client/plugin": {
+        "types": "./dist/client/plugin.d.ts",
+        "import": "./dist/client/plugin.js"
+      },
+      "./client/routes": {
+        "types": "./dist/client/routes.d.ts",
+        "import": "./dist/client/routes.js"
+      },
+      "./client/identity-hub-client": {
+        "types": "./dist/client/identity-hub-client.d.ts",
+        "import": "./dist/client/identity-hub-client.js"
       },
       "./package.json": "./package.json"
     }
@@ -68,11 +100,21 @@
     "zod": "catalog:"
   },
   "peerDependencies": {
+    "@base-ui/react": "catalog:",
+    "@nocobase/app-client": "workspace:^",
     "@nocobase/app-plugin-authentication": "workspace:^",
     "@nocobase/app-plugin-authorization": "workspace:^",
     "@nocobase/app-server": "workspace:^",
     "@nocobase/db": "workspace:^",
-    "@nocobase/service-provider": "workspace:^"
+    "@nocobase/i18n": "workspace:^",
+    "@nocobase/service-provider": "workspace:^",
+    "@tanstack/react-table": "catalog:",
+    "class-variance-authority": "catalog:",
+    "cn": "catalog:",
+    "lucide-react": "catalog:",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-router": "catalog:"
   },
   "devDependencies": {
     "@hono/node-server": "catalog:",
@@ -80,9 +122,14 @@
     "@nocobase/db-postgres": "workspace:*",
     "@nocobase/dev-config": "workspace:*",
     "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
     "eslint": "catalog:",
     "prettier": "catalog:",
+    "shadcn": "catalog:",
+    "tailwindcss": "catalog:",
     "tsx": "catalog:",
+    "tw-animate-css": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

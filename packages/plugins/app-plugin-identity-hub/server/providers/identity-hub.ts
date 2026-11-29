@@ -12,7 +12,10 @@ import {
   adapterRegistryToken,
   admissionPolicyToken,
   appRegistryServiceToken,
+  brokerProvisioningServiceToken,
   conflictQueueToken,
+  deploymentResolveServiceToken,
+  deploymentServiceToken,
   identityAuditLogToken,
   identityLinkServiceToken,
   identitySyncServiceToken,
@@ -55,6 +58,14 @@ export class IdentityHubProvider extends ServiceProvider<AppPluginApplication> {
     );
     container.singleton(appRegistryServiceToken, () => resolveServices().apps);
     container.singleton(
+      deploymentServiceToken,
+      () => resolveServices().deployments,
+    );
+    container.singleton(
+      deploymentResolveServiceToken,
+      () => resolveServices().resolve,
+    );
+    container.singleton(
       membershipServiceToken,
       () => resolveServices().memberships,
     );
@@ -74,6 +85,10 @@ export class IdentityHubProvider extends ServiceProvider<AppPluginApplication> {
     container.singleton(
       oidcPersonResolveServiceToken,
       () => resolveServices().oidcPersons,
+    );
+    container.singleton(
+      brokerProvisioningServiceToken,
+      () => resolveServices().broker,
     );
   }
 }

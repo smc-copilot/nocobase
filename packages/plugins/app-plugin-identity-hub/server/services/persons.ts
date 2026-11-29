@@ -22,6 +22,7 @@ import type { HubRuntime } from '../runtime.js';
 import { tables } from '../tables.js';
 import type { IdentityAuditLog } from './audit.js';
 import type { ConflictQueue } from './conflicts.js';
+import type { OrganizationService } from './organizations.js';
 
 export interface ManualIdentityInput {
   readonly providerId: string;
@@ -95,6 +96,7 @@ export class PersonService {
     private readonly runtime: HubRuntime,
     private readonly audit: IdentityAuditLog,
     private readonly conflicts: ConflictQueue,
+    private readonly organizations: OrganizationService,
   ) {}
 
   public async create(
@@ -116,6 +118,14 @@ export class PersonService {
         await this.openEmployeeConflict(existing, input, employeeNo, actor);
       }
     }
+    const organizationId = blankToNull(input.organizationId);
+    const departmentId = blankToNull(input.departmentId);
+    await this.organizations.assertAssignment({
+      organizationId,
+      departmentId,
+      previousOrganizationId: null,
+      previousDepartmentId: null,
+    });
     try {
       return await this.runtime.transaction(async (connection) => {
         const now = this.runtime.now();
@@ -144,8 +154,8 @@ export class PersonService {
             displayName,
             email: blankToNull(input.email),
             mobile: blankToNull(input.mobile),
-            organizationId: blankToNull(input.organizationId),
-            departmentId: blankToNull(input.departmentId),
+            organizationId,
+            departmentId,
             status,
             version: 1,
             sourceAuthority: writeJson(input.sourceAuthority ?? null),
@@ -254,6 +264,20 @@ export class PersonService {
         );
       }
     }
+    const organizationId =
+      input.organizationId === undefined
+        ? current.organizationId
+        : blankToNull(input.organizationId);
+    const departmentId =
+      input.departmentId === undefined
+        ? current.departmentId
+        : blankToNull(input.departmentId);
+    await this.organizations.assertAssignment({
+      organizationId,
+      departmentId,
+      previousOrganizationId: current.organizationId,
+      previousDepartmentId: current.departmentId,
+    });
     return this.runtime.transaction(async (connection) => {
       const now = this.runtime.now();
       await connection.query
@@ -273,14 +297,8 @@ export class PersonService {
             input.mobile === undefined
               ? current.mobile
               : blankToNull(input.mobile),
-          organizationId:
-            input.organizationId === undefined
-              ? current.organizationId
-              : blankToNull(input.organizationId),
-          departmentId:
-            input.departmentId === undefined
-              ? current.departmentId
-              : blankToNull(input.departmentId),
+          organizationId,
+          departmentId,
           sourceAuthority:
             input.sourceAuthority === undefined
               ? writeJson(current.sourceAuthority)

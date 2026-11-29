@@ -19,6 +19,7 @@ export {
   SETTINGS_CONFLICTS,
   SETTINGS_IDENTITIES,
   SETTINGS_MEMBERSHIPS,
+  SETTINGS_ORGANIZATIONS,
   SETTINGS_PERSONS,
   SETTINGS_PROVIDERS,
 } from './authorization.js';
@@ -26,7 +27,10 @@ export {
   adapterRegistryToken,
   admissionPolicyToken,
   appRegistryServiceToken,
+  brokerProvisioningServiceToken,
   conflictQueueToken,
+  deploymentResolveServiceToken,
+  deploymentServiceToken,
   identityAuditLogToken,
   identityLinkServiceToken,
   identitySyncServiceToken,

@@ -12,6 +12,7 @@ export const SETTINGS_PROVIDERS = 'identityHub.providers';
 export const SETTINGS_IDENTITIES = 'identityHub.identities';
 export const SETTINGS_APPS = 'identityHub.apps';
 export const SETTINGS_MEMBERSHIPS = 'identityHub.memberships';
+export const SETTINGS_ORGANIZATIONS = 'identityHub.organizations';
 export const SETTINGS_AUDIT = 'identityHub.audit';
 export const SETTINGS_CONFLICTS = 'identityHub.conflicts';
 
@@ -52,6 +53,11 @@ export function registerIdentityHubSettings(authz: AppAuthorization): void {
     {
       id: SETTINGS_MEMBERSHIPS,
       title: 'Identity Hub memberships',
+      actions: [read, manage],
+    },
+    {
+      id: SETTINGS_ORGANIZATIONS,
+      title: 'Identity Hub organizations',
       actions: [read, manage],
     },
     {

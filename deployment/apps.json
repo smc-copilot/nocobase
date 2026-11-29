@@ -8,6 +8,10 @@
     "meeting": {
       "path": "packages/apps/app-meeting",
       "packageName": "@nocobase/app-meeting"
+    },
+    "identity-center": {
+      "path": "packages/apps/app-identity-center",
+      "packageName": "@superice/app-identity-center"
     }
   }
 }

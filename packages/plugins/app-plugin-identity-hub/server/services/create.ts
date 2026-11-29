@@ -3,14 +3,20 @@ import { createEnvSecretResolver } from '../adapters/secret-resolver.js';
 import type { AdapterDependencies } from '../adapters/types.js';
 import { AdapterRegistry } from '../adapters/registry.js';
 import type { HubRuntime } from '../runtime.js';
-import { AppRegistryService, MembershipService } from './apps.js';
+import {
+  AppRegistryService,
+  DeploymentService,
+  MembershipService,
+} from './apps.js';
 import { IdentityAuditLog } from './audit.js';
+import { BrokerProvisioningService } from './broker.js';
 import { ConflictQueue } from './conflicts.js';
 import { IdentityLinkService } from './identities.js';
 import { OidcFlowService } from './oidc-flow.js';
 import { OidcPersonResolveService } from './oidc-resolve.js';
 import { OrganizationService } from './organizations.js';
 import { PersonService } from './persons.js';
+import { DeploymentResolveService } from './resolve.js';
 import { ProviderRegistry } from './providers.js';
 import { IdentitySyncService } from './sync.js';
 
@@ -23,12 +29,15 @@ export interface IdentityHubServices {
   readonly providers: ProviderRegistry;
   readonly organizations: OrganizationService;
   readonly apps: AppRegistryService;
+  readonly deployments: DeploymentService;
   readonly memberships: MembershipService;
   readonly admission: AdmissionPolicyService;
   readonly adapters: AdapterRegistry;
   readonly sync: IdentitySyncService;
   readonly oidcPersons: OidcPersonResolveService;
   readonly oidcFlow: OidcFlowService;
+  readonly resolve: DeploymentResolveService;
+  readonly broker: BrokerProvisioningService;
 }
 
 export function createIdentityHubServices(
@@ -37,11 +46,17 @@ export function createIdentityHubServices(
 ): IdentityHubServices {
   const audit = new IdentityAuditLog(runtime);
   const conflicts = new ConflictQueue(runtime, audit);
-  const persons = new PersonService(runtime, audit, conflicts);
   const providers = new ProviderRegistry(runtime, audit);
   const organizations = new OrganizationService(runtime, audit);
+  const persons = new PersonService(runtime, audit, conflicts, organizations);
   const apps = new AppRegistryService(runtime, audit);
-  const memberships = new MembershipService(runtime, audit, persons, apps);
+  const deployments = new DeploymentService(runtime, audit, apps);
+  const memberships = new MembershipService(
+    runtime,
+    audit,
+    persons,
+    deployments,
+  );
   const identities = new IdentityLinkService(runtime, audit, persons);
   const admission = new AdmissionPolicyService();
   const adapters = new AdapterRegistry(providers, deps);
@@ -60,6 +75,22 @@ export function createIdentityHubServices(
     admission,
     audit,
   );
+  const resolve = new DeploymentResolveService(
+    runtime,
+    identities,
+    persons,
+    deployments,
+    memberships,
+  );
+  const broker = new BrokerProvisioningService(
+    runtime,
+    audit,
+    persons,
+    providers,
+    identities,
+    deployments,
+    createEnvSecretResolver(),
+  );
   const oidcFlow = new OidcFlowService(
     runtime,
     providers,
@@ -77,11 +108,14 @@ export function createIdentityHubServices(
     providers,
     organizations,
     apps,
+    deployments,
     memberships,
     admission,
     adapters,
     sync,
     oidcPersons,
     oidcFlow,
+    resolve,
+    broker,
   };
 }

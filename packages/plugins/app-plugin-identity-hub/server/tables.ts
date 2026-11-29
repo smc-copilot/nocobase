@@ -6,9 +6,11 @@ export const tables = {
   organizations: 'identityHubOrganizations',
   departments: 'identityHubDepartments',
   apps: 'identityHubApps',
+  deployments: 'identityHubAppDeployments',
   memberships: 'identityHubAppMemberships',
   audit: 'identityHubAuditEvents',
   syncRuns: 'identityHubSyncRuns',
   conflicts: 'identityHubConflicts',
   oidcTransactions: 'identityHubOidcTransactions',
+  brokerSubjects: 'identityHubBrokerSubjects',
 } as const;
