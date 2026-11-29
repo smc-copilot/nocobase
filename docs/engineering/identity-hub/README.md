@@ -6,6 +6,8 @@ Every decision below is **Proposed**. Nothing in this directory is Accepted. Pro
 
 This pass read the PRD and the repository. It did not call the existing Casdoor test instance. Keycloak, Authentik, LDAP/Active Directory, and a second OIDC provider are not available in the POC environment, so those checks are BLOCKED or NOT RUN. See [poc-plan.md](poc-plan.md).
 
+A Phase 3 run on 2026-11-30 executed the vendor-neutral Hub scenarios on test Postgres and wrote the statuses into [poc-plan.md](poc-plan.md). ADR-001 through ADR-004 stay Proposed.
+
 ## Working hypothesis
 
 Mode B from PRD section 5.2: an Enterprise Identity Hub plus a separate Identity Broker. The Hub is the sole authority for Person master data. The Broker product is undecided. Business apps authenticate through the Broker and learn Person and App Membership facts from the Hub. They do not call a vendor user API as their system of record.
@@ -18,7 +20,7 @@ Mode B from PRD section 5.2: an Enterprise Identity Hub plus a separate Identity
 | [adr-002-person-identity-model.md](adr-002-person-identity-model.md)         | Proposed   | Answers PRD 17.2. `personId`, identity uniqueness, merge, attribute lock, Broker subject.          |
 | [adr-003-app-membership-projection.md](adr-003-app-membership-projection.md) | Proposed   | Answers PRD 17.3. Membership, local projection, message-broker outbox, disable and session revoke. |
 | [adr-004-identity-client.md](adr-004-identity-client.md)                     | Proposed   | Answers PRD 17.4. Future `app-plugin-enterprise-identity-client`.                                  |
-| [poc-plan.md](poc-plan.md)                                                   | Recorded   | POC-01 through POC-14. No scenario is PASS.                                                        |
+| [poc-plan.md](poc-plan.md)                                                   | Recorded   | POC-01 through POC-14. Phase 3 Hub evidence is partial. ADRs stay Proposed.                        |
 | [p1-exit.md](p1-exit.md)                                                     | Not exited | Checklist against PRD 18.2 and the P2 boundary.                                                    |
 
 ## Status
@@ -28,7 +30,7 @@ Mode B from PRD section 5.2: an Enterprise Identity Hub plus a separate Identity
 | Person master-data authority  | Proposed: Enterprise Identity Hub | ADR-001. Casdoor is not shown to be that authority.                                                             |
 | Broker product                | Undecided                         | Keycloak and Authentik were not available. Casdoor OIDC login exists in plugin code and was not re-tested live. |
 | Deployment shape              | Proposed: Mode B (Hub + Broker)   | Mode A stays open until a later POC proves one product covers Person, linking, Membership, events, and audit.   |
-| POC-01 .. POC-14              | Not met                           | [poc-plan.md](poc-plan.md). Statuses are NOT RUN, BLOCKED, or N/A.                                              |
+| POC-01 .. POC-14              | Partial                           | [poc-plan.md](poc-plan.md). Some Hub API scenarios passed. IdP and Broker scenarios stay BLOCKED.               |
 | Production IAM migration      | Not started                       | Required until an ADR is Accepted.                                                                              |
 | P2 scope implied by this pack | Provider-neutral Hub core only    | [p1-exit.md](p1-exit.md).                                                                                       |
 
