@@ -4,7 +4,7 @@ This directory is the team entry for running more than one business application 
 
 ## Unified integration branch
 
-All integration work targets `develop/v3.0.1`. Do not treat GitHub's default branch (`v3-develop`) or upstream `v3` as the merge destination for this fork's business apps.
+All integration work targets `develop/v3.0.2`. Do not treat GitHub's default branch (`v3-develop`) or upstream `v3` as the merge destination for this fork's business apps.
 
 ## Application catalog
 
@@ -21,9 +21,9 @@ The repository root `packageManager` is authoritative (`pnpm@11.11.0` as of the 
 
 ## Documents in this folder
 
-| File | Topic |
-| --- | --- |
+| File                                                       | Topic                                              |
+| ---------------------------------------------------------- | -------------------------------------------------- |
 | [application-architecture.md](application-architecture.md) | App / public-layer boundaries and identity options |
-| [acceptance/](acceptance/) | Run-scoped evidence for integrations and releases |
+| [acceptance/](acceptance/)                                 | Run-scoped evidence for integrations and releases  |
 
 Further topics (branching, create-business-app, migrations, platform upgrades, releases) land here as later PRs land their mechanisms.

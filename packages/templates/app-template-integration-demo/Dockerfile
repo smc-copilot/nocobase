@@ -28,7 +28,7 @@ ARG DIST=source
 # which fetches the matching native binaries. Building under emulation would compile every TypeScript package and the
 # client bundle there too, many times slower, while only the `.node` files actually differ between platforms.
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm AS dist-source
-ARG PNPM_VERSION=11.7.0
+ARG PNPM_VERSION=11.11.0
 RUN npm install --global pnpm@${PNPM_VERSION} \
     && pnpm config set store-dir /pnpm/store
 

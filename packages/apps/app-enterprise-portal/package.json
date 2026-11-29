@@ -166,7 +166,6 @@
   },
   "dependencies": {
     "@nocobase/app-cli": "workspace:*",
-    "@nocobase/app-plugin-agents": "workspace:*",
     "@nocobase/app-plugin-api-keys": "workspace:*",
     "@nocobase/app-plugin-authentication": "workspace:*",
     "@nocobase/app-plugin-authorization": "workspace:*",
