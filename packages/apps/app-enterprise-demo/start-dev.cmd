@@ -1,0 +1,13 @@
+@echo off
+setlocal
+cd /d "%~dp0"
+title Enterprise Demo dev
+echo [enterprise-demo] one-click start
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-dev.ps1"
+set EXIT_CODE=%ERRORLEVEL%
+if not "%EXIT_CODE%"=="0" (
+  echo.
+  echo [enterprise-demo] exited with code %EXIT_CODE%
+  pause
+)
+exit /b %EXIT_CODE%

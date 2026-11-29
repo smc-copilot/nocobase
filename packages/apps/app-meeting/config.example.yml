@@ -270,3 +270,18 @@ logging:
 #   timeoutMs: 10000
 #   oaLoginUrl: https://oa.example.test
 #   validateMethod: GET
+
+# Enterprise Identity Client (`enterpriseIdentityClient`).
+# ENTERPRISE_IDENTITY_* environment variables override these fields.
+# Do not commit clientSecret or deploymentKey. Prefer clientSecretRef and deploymentKeyRef:
+# an environment variable name, or env:NAME, that holds the secret outside this file.
+# enterpriseIdentityClient:
+#   issuer: https://issuer.example.com
+#   clientId: replace-with-the-client-id
+#   clientSecretRef: ENTERPRISE_IDENTITY_CLIENT_SECRET
+#   identityHubUrl: http://127.0.0.1:13010/main
+#   deploymentId: replace-with-the-deployment-id
+#   deploymentKeyRef: ENTERPRISE_IDENTITY_DEPLOYMENT_KEY
+#   appId: replace-with-the-app-id
+#   # callbackPath: /api/identityClient/callback
+#   # scopes: openid profile email

@@ -8,6 +8,7 @@ import {
 } from '@nocobase/app-client/plugins';
 import apiKeys from '@nocobase/app-plugin-api-keys/client';
 import authentication from '@nocobase/app-plugin-authentication/client';
+import enterpriseIdentityClient from '@nocobase/app-plugin-enterprise-identity-client/client';
 import authorization from '@nocobase/app-plugin-authorization/client';
 import databaseExplorer from '@nocobase/app-plugin-database-explorer/client';
 import users from '@nocobase/app-plugin-users/client';
@@ -22,6 +23,7 @@ import mail from '@nocobase/app-plugin-mail/client';
 // list; removing its entry and its import disables it.
 const clientPlugins: AppClientPlugins = defineClientPlugins([
   authentication(),
+  enterpriseIdentityClient(),
   authorization(),
   defaultAccess(),
   sharingRules(),

@@ -12,6 +12,10 @@
     "identity-center": {
       "path": "packages/apps/app-identity-center",
       "packageName": "@superice/app-identity-center"
+    },
+    "enterprise-demo": {
+      "path": "packages/apps/app-enterprise-demo",
+      "packageName": "@superice/app-enterprise-demo"
     }
   }
 }

@@ -149,7 +149,16 @@ export class DeploymentResolveService {
         personStatus: person?.status ?? 'unknown',
         membershipStatus:
           deployment.status === 'active'
-            ? membershipWindowStatus(membership, now)
+            ? membershipWindowStatus(
+                membership
+                  ? {
+                      status: membership.status,
+                      validFrom: membership.validFrom,
+                      validTo: membership.validTo,
+                    }
+                  : undefined,
+                now,
+              )
             : 'revoked',
         personVersion: person?.version ?? 0,
         membershipRevision: membership ? toInt(membership.revision) : 0,

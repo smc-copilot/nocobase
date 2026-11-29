@@ -157,7 +157,9 @@ export class CasdoorProvisioningAdapter implements BrokerProvisioningAdapter {
           expireInHours: 168,
           grantTypes: ['authorization_code', 'refresh_token'],
           responseTypes: ['code'],
-          scopes: ['openid', 'profile', 'email'],
+          // Casdoor Application.scopes / customScopes are object arrays, not strings.
+          scopes: [],
+          customScopes: [],
         },
       },
       clientSecret,

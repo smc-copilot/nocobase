@@ -25,6 +25,7 @@ import api from './api.js';
 import database from './database.js';
 import snowflake from './snowflake.js';
 import users from './users.js';
+import enterpriseIdentityClient from './enterprise-identity-client.js';
 import meetingGateway from './meeting-gateway.js';
 import meetingOa from './meeting-oa.js';
 import meetingOaSso from './meeting-oa-sso.js';
@@ -53,6 +54,7 @@ const defaultConfigs: AppConfigFactory<{
   database: ReturnType<typeof database>;
   snowflake: ReturnType<typeof snowflake>;
   users: ReturnType<typeof users>;
+  enterpriseIdentityClient: ReturnType<typeof enterpriseIdentityClient>;
   meetingGateway: ReturnType<typeof meetingGateway>;
   meetingOa: ReturnType<typeof meetingOa>;
   meetingOaSso: ReturnType<typeof meetingOaSso>;
@@ -80,6 +82,7 @@ const defaultConfigs: AppConfigFactory<{
   database,
   snowflake,
   users,
+  enterpriseIdentityClient,
   meetingGateway,
   meetingOa,
   meetingOaSso,
