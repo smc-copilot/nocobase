@@ -90,7 +90,12 @@ export class OidcPersonResolveService {
         'FAILED_PRECONDITION',
         'IDENTITY_HUB_ADMISSION_DENIED',
         'The identity is not admitted by the provider policy.',
-        { admission: decision.reason },
+        {
+          admission: decision.reason,
+          // Subject is not a secret; operators need it to fix allowSubjects.
+          subject,
+          ...(verified.claims.email ? { email: verified.claims.email } : {}),
+        },
       );
     }
 

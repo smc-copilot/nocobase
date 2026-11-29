@@ -28,15 +28,30 @@ const PUBLIC_ORIGIN = (
   process.env.OIDC_HARNESS_PUBLIC_ORIGIN?.trim() ||
   `http://app.superic.com:${PORT}`
 ).replace(/\/+$/u, '');
-const REDIRECT_URI = `${PUBLIC_ORIGIN}/identityHub/oidcCallback`;
+const PROVIDER_ID = 'casdoor';
+const REDIRECT_URI = `${PUBLIC_ORIGIN}/identityHub/callback/${PROVIDER_ID}`;
 const LOCAL_URL = `${PUBLIC_ORIGIN}/`;
-const PROVIDER_ID = 'casdoor-primary';
 const ROOT = path.resolve(
   fileURLToPath(new URL('../../../..', import.meta.url)),
 );
 const RESULT_PATH = path.resolve(
   fileURLToPath(new URL('../.harness-last-oidc-result.json', import.meta.url)),
 );
+
+/** Keys that must come from the project `.env`, not a polluted parent shell. */
+const ENV_FILE_OVERRIDES = new Set([
+  'CASDOOR_ENDPOINT',
+  'CASDOOR_CLIENT_ID',
+  'CASDOOR_CLIENT_SECRET',
+  'CASDOOR_TEST_ALLOW_SUBJECTS',
+  'CASDOOR_TEST_ALLOW_EMAILS',
+  'CASDOOR_TEST_ALLOW_EMAIL_DOMAINS',
+  'POSTGRES_HOST',
+  'POSTGRES_PORT',
+  'POSTGRES_USER',
+  'POSTGRES_PASSWORD',
+  'POSTGRES_DATABASE',
+]);
 
 function loadEnvFile(file: string): void {
   let text: string;
@@ -52,7 +67,9 @@ function loadEnvFile(file: string): void {
     if (i <= 0) continue;
     const key = trimmed.slice(0, i);
     const value = trimmed.slice(i + 1);
-    if (process.env[key] === undefined) process.env[key] = value;
+    if (ENV_FILE_OVERRIDES.has(key) || process.env[key] === undefined) {
+      process.env[key] = value;
+    }
   }
 }
 
@@ -137,8 +154,11 @@ async function main(): Promise<void> {
     process.env.IDENTITY_HUB_OIDC_TX_SEED?.trim() ||
     'identity-hub-oidc-browser-harness';
 
+  // Casdoor `sub` is usually `organization/name` (e.g. admin/alice), not a bare
+  // username. Default `*` admits any subject for this browser harness only;
+  // override with CASDOOR_TEST_ALLOW_SUBJECTS for a tight allowlist.
   const allowSubjects = splitList(
-    process.env.CASDOOR_TEST_ALLOW_SUBJECTS ?? 'admin',
+    process.env.CASDOOR_TEST_ALLOW_SUBJECTS ?? '*',
   );
   const allowEmails = splitList(process.env.CASDOOR_TEST_ALLOW_EMAILS);
   const allowEmailDomains = splitList(
@@ -187,7 +207,9 @@ async function main(): Promise<void> {
         clientId,
         redirectUri: REDIRECT_URI,
         scope: 'openid profile email',
-        tokenEndpointAuthMethod: 'client_secret_basic',
+        // Casdoor accepts Basic, but reliably identifies the app when
+        // client_id + client_secret are in the token form body.
+        tokenEndpointAuthMethod: 'client_secret_post',
       },
       admissionPolicy: {
         allowSubjects,
@@ -214,7 +236,7 @@ async function main(): Promise<void> {
         clientId,
         redirectUri: REDIRECT_URI,
         scope: 'openid profile email',
-        tokenEndpointAuthMethod: 'client_secret_basic',
+        tokenEndpointAuthMethod: 'client_secret_post',
       },
       admissionPolicy: {
         allowSubjects,
@@ -231,16 +253,16 @@ async function main(): Promise<void> {
       htmlPage(
         'Identity Hub OIDC browser test',
         `
-        <h1>Identity Hub · Casdoor OIDC 浏览器验收</h1>
-        <p>入口域名：<code>${escapeHtml(PUBLIC_ORIGIN)}</code>。点下面按钮会跳到 Casdoor 登录。回调地址必须已在 Casdoor Application 中精确登记：</p>
+        <h1>Identity Hub / Casdoor OIDC browser test</h1>
+        <p>Public origin: <code>${escapeHtml(PUBLIC_ORIGIN)}</code>. The button below starts Casdoor login. Register this redirect URI on the Casdoor Application exactly:</p>
         <p><code>${escapeHtml(REDIRECT_URI)}</code></p>
         <p class="meta">Admission allowSubjects: <code>${escapeHtml(allowSubjects.join(', ') || '(none)')}</code>
-        ${allowEmails.length ? ` · allowEmails: <code>${escapeHtml(allowEmails.join(', '))}</code>` : ''}
-        ${allowEmailDomains.length ? ` · allowEmailDomains: <code>${escapeHtml(allowEmailDomains.join(', '))}</code>` : ''}
+        ${allowEmails.length ? ` | allowEmails: <code>${escapeHtml(allowEmails.join(', '))}</code>` : ''}
+        ${allowEmailDomains.length ? ` | allowEmailDomains: <code>${escapeHtml(allowEmailDomains.join(', '))}</code>` : ''}
         </p>
-        <p class="meta">Postgres <code>${escapeHtml(host)}:${port}/${escapeHtml(database)}</code> · Provider <code>${PROVIDER_ID}</code></p>
+        <p class="meta">Postgres <code>${escapeHtml(host)}:${port}/${escapeHtml(database)}</code> | Provider <code>${PROVIDER_ID}</code></p>
         <form method="get" action="/start">
-          <button class="cta" type="submit">用 Casdoor 登录</button>
+          <button class="cta" type="submit">Sign in with Casdoor</button>
         </form>
         `,
       ),
@@ -254,7 +276,7 @@ async function main(): Promise<void> {
     return context.redirect(started.authorizationUrl, 302);
   });
 
-  app.get('/identityHub/oidcCallback', async (context) => {
+  app.get(`/identityHub/callback/${PROVIDER_ID}`, async (context) => {
     const code = context.req.query('code') ?? '';
     const state = context.req.query('state') ?? '';
     const error = context.req.query('error');
@@ -263,7 +285,7 @@ async function main(): Promise<void> {
       return context.html(
         htmlPage(
           'OIDC callback error',
-          `<div class="err"><h1>Casdoor 返回错误</h1><p><code>${escapeHtml(error)}</code> ${escapeHtml(description)}</p><p><a href="/">返回</a></p></div>`,
+          `<div class="err"><h1>Casdoor returned an error</h1><p><code>${escapeHtml(error)}</code> ${escapeHtml(description)}</p><p><a href="/">Back</a></p></div>`,
         ),
         400,
       );
@@ -294,7 +316,7 @@ async function main(): Promise<void> {
         htmlPage(
           'OIDC login ok',
           `<div class="ok">
-            <h1>登录成功（OIDC-010 / OIDC-011）</h1>
+            <h1>Sign-in succeeded (OIDC-010 / OIDC-011)</h1>
             <dl>
               <dt>providerId</dt><dd><code>${escapeHtml(result.providerId)}</code></dd>
               <dt>personId</dt><dd><code>${escapeHtml(result.personId)}</code></dd>
@@ -303,8 +325,8 @@ async function main(): Promise<void> {
               <dt>issuer fingerprint</dt><dd><code>${escapeHtml(result.issuerFingerprint)}</code></dd>
               <dt>subject fingerprint</dt><dd><code>${escapeHtml(result.subjectFingerprint)}</code></dd>
             </dl>
-            <p class="meta">未展示 Token / Secret。结果已写入 <code>.harness-last-oidc-result.json</code>。</p>
-            <p><a href="/">再测一次</a></p>
+            <p class="meta">Tokens and secrets are not shown. Result written to <code>.harness-last-oidc-result.json</code>.</p>
+            <p><a href="/">Run again</a></p>
           </div>`,
         ),
       );
@@ -321,6 +343,12 @@ async function main(): Promise<void> {
           : err instanceof Error
             ? err.message
             : 'Unknown error';
+      const metadata =
+        err instanceof ApiError && err.metadata
+          ? (err.metadata as Record<string, unknown>)
+          : undefined;
+      const deniedSubject =
+        typeof metadata?.subject === 'string' ? metadata.subject : undefined;
       writeFileSync(
         RESULT_PATH,
         `${JSON.stringify(
@@ -330,20 +358,28 @@ async function main(): Promise<void> {
             oidc011: 'FAIL',
             reason,
             message,
+            ...(deniedSubject ? { subject: deniedSubject } : {}),
+            ...(typeof metadata?.email === 'string'
+              ? { email: metadata.email }
+              : {}),
           },
           null,
           2,
         )}\n`,
         'utf8',
       );
+      const subjectHint = deniedSubject
+        ? `<p class="meta">Casdoor <code>sub</code>: <code>${escapeHtml(deniedSubject)}</code>. Set <code>CASDOOR_TEST_ALLOW_SUBJECTS</code> and restart the harness.</p>`
+        : '';
       return context.html(
         htmlPage(
           'OIDC callback failed',
           `<div class="err">
-            <h1>回调失败</h1>
+            <h1>Callback failed</h1>
             <p><code>${escapeHtml(reason)}</code></p>
             <p>${escapeHtml(message)}</p>
-            <p><a href="/">返回</a></p>
+            ${subjectHint}
+            <p><a href="/">Back</a></p>
           </div>`,
         ),
         400,
@@ -373,7 +409,7 @@ async function main(): Promise<void> {
       console.log(`Listen: http://${BIND_HOST}:${info.port}/`);
       console.log(`Callback (register in Casdoor): ${REDIRECT_URI}`);
       console.log(
-        `Postgres: ${host}:${port}/${database} · allowSubjects=${allowSubjects.join(',')}`,
+        `Postgres: ${host}:${port}/${database} | allowSubjects=${allowSubjects.join(',')}`,
       );
     },
   );

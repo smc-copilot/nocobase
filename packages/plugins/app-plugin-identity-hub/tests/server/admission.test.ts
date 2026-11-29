@@ -45,4 +45,19 @@ describe('evaluateAdmission', () => {
       ),
     ).toEqual({ allowed: true, matched: 'allowEmails' });
   });
+
+  it('treats allowSubjects * as admit any subject not denied', () => {
+    expect(
+      evaluateAdmission(
+        { allowSubjects: ['*'] },
+        user({ subject: 'org/alice' }),
+      ),
+    ).toEqual({ allowed: true, matched: 'allowSubjects' });
+    expect(
+      evaluateAdmission(
+        { allowSubjects: ['*'], denySubjects: ['org/alice'] },
+        user({ subject: 'org/alice' }),
+      ),
+    ).toMatchObject({ allowed: false, reason: 'DENIED_BY_RULE' });
+  });
 });

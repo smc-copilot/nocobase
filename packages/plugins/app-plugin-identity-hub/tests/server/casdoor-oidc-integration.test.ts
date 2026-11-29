@@ -149,7 +149,7 @@ describe.skipIf(!integration)('Casdoor discovery', () => {
     expect(jwks.keys.length).toBeGreaterThan(0);
     const health = await new OidcAdapter(
       {
-        providerId: 'casdoor-primary',
+        providerId: 'casdoor',
         providerType: 'oidc',
         issuer: env.endpoint,
         discoveryUrl: `${env.endpoint}/.well-known/openid-configuration`,
@@ -209,7 +209,7 @@ test('omits the client secret from the authorization URL when integration is on'
     new HubRuntime(database, new InMemoryOutboxPublisher()),
   );
   await services.providers.create({
-    providerId: 'casdoor-primary',
+    providerId: 'casdoor',
     providerType: 'oidc',
     displayName: 'Casdoor',
     issuer: env.endpoint,
@@ -221,7 +221,7 @@ test('omits the client secret from the authorization URL when integration is on'
     },
     admissionPolicy: { allowSubjects: ['unused-subject'] },
   });
-  const started = await services.oidcFlow.start('casdoor-primary');
+  const started = await services.oidcFlow.start('casdoor');
   const listed = JSON.stringify(await services.providers.list());
   expect(hidesSecret(started.authorizationUrl, env.clientSecret)).toBe(true);
   expect(hidesSecret(listed, env.clientSecret)).toBe(true);

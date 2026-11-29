@@ -73,6 +73,7 @@ import {
   SyncRunSchema,
   UnlinkSchema,
   UpdatePersonSchema,
+  OidcCallbackParamsSchema,
   OidcCallbackQuerySchema,
   OidcCallbackResultSchema,
   OidcStartResultSchema,
@@ -770,7 +771,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         summary: 'Start an OIDC test sign-in',
         operationId: 'identityHubStartOidcTest',
         description:
-          'Requires manage on identityHub.providers. Returns an authorization URL for a provider, default casdoor-primary. The URL does not include a client secret or a code verifier.',
+          'Requires manage on identityHub.providers. Returns an authorization URL for a provider, default casdoor. The URL does not include a client secret or a code verifier.',
         responses: {
           200: dataResponse(OidcStartResultSchema),
           ...apiErrorResponses,
@@ -783,7 +784,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         const body = readJson<{ providerId?: string }>(context);
         return context.json({
           data: await oidcFlow().start(
-            body.providerId ?? 'casdoor-primary',
+            body.providerId ?? 'casdoor',
             actorOf(context),
           ),
         });
@@ -792,7 +793,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
 
     // Hidden: browser OIDC redirect. The provider calls this URL with GET, which consumes the sign-in.
     router.get(
-      '/identityHub/oidcCallback',
+      '/identityHub/callback/:providerId',
       providersManage,
       describeRoute({
         hide: true,
@@ -807,15 +808,15 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
           400: apiErrorResponse(400),
         },
       }),
+      apiValidator('param', OidcCallbackParamsSchema),
       apiValidator('query', OidcCallbackQuerySchema),
       async (context) => {
-        const query = readQuery<{
-          code: string;
-          state: string;
-          providerId?: string;
-        }>(context);
+        const providerId = readParam<{ providerId: string }>(
+          context,
+        ).providerId;
+        const query = readQuery<{ code: string; state: string }>(context);
         const result = await oidcFlow().callback(
-          query.providerId ?? 'casdoor-primary',
+          providerId,
           { code: query.code, state: query.state },
           actorOf(context),
         );

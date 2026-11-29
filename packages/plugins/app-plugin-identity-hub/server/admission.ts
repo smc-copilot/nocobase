@@ -83,7 +83,8 @@ export function evaluateAdmission(
     return { allowed: false, reason: 'DENIED_BY_RULE', matched: 'denyGroups' };
   }
 
-  if (lower(policy.allowSubjects).includes(subject)) {
+  const allowedSubjects = lower(policy.allowSubjects);
+  if (allowedSubjects.includes('*') || allowedSubjects.includes(subject)) {
     return { allowed: true, matched: 'allowSubjects' };
   }
   if (organization && lower(policy.allowOrganizations).includes(organization)) {

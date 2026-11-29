@@ -417,9 +417,12 @@ export const OidcCallbackQuerySchema: z.ZodType = z
   .object({
     code: z.string().min(1),
     state: z.string().min(1),
-    providerId: z.string().min(1).optional(),
   })
   .meta({ ref: 'IdentityHubOidcCallbackQuery' });
+
+export const OidcCallbackParamsSchema: z.ZodType = z
+  .object({ providerId: z.string().min(1) })
+  .meta({ ref: 'IdentityHubOidcCallbackParams' });
 
 export const OidcTestSessionParamsSchema: z.ZodType = z
   .object({ transactionId: z.string().min(1) })

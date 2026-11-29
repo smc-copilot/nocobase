@@ -108,7 +108,7 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
     const response = await router.request('/identityHub/oidcTestSessions', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ providerId: 'casdoor-primary' }),
+      body: JSON.stringify({ providerId: 'casdoor' }),
     });
     expect(response.status).toBe(403);
     expect(startOidc).not.toHaveBeenCalled();
@@ -131,7 +131,7 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
     expect(body.data.transactionId).toBe('tx-1');
     expect(body.data.authorizationUrl).not.toContain('client_secret');
     expect(JSON.stringify(body)).not.toContain('access_token');
-    expect(startOidc).toHaveBeenCalledWith('casdoor-primary', {
+    expect(startOidc).toHaveBeenCalledWith('casdoor', {
       actorId: 'user-1',
     });
     const session = await router.request('/identityHub/oidcTestSessions/tx-1');
@@ -140,9 +140,21 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
       data: {
         status: 'pending',
         transactionId: 'tx-1',
-        providerId: 'casdoor-primary',
+        providerId: 'casdoor',
       },
     });
+  });
+
+  it('rejects an OIDC callback without a code on /identityHub/callback/:providerId', async () => {
+    const { router, completeOidc } = await createRouter({
+      authenticated: true,
+      allowed: { [SETTINGS_PROVIDERS]: ['manage'] },
+    });
+    const response = await router.request(
+      '/identityHub/callback/casdoor?state=s1',
+    );
+    expect(response.status).toBe(400);
+    expect(completeOidc).not.toHaveBeenCalled();
   });
 
   it('declares every route and a document without schema problems', async () => {
@@ -285,19 +297,20 @@ async function createRouter(options: {
     authorizationUrl: 'https://idp.example/auth?state=s&nonce=n',
     transactionId: 'tx-1',
   }));
+  const completeOidc = vi.fn(async () => ({
+    providerId: 'casdoor',
+    personId: 'person-1',
+    firstLogin: true,
+    issuerFingerprint: 'a'.repeat(64),
+    subjectFingerprint: 'b'.repeat(64),
+  }));
   container.instance(oidcFlowServiceToken, {
     start: startOidc,
-    callback: async () => ({
-      providerId: 'casdoor-primary',
-      personId: 'person-1',
-      firstLogin: true,
-      issuerFingerprint: 'a'.repeat(64),
-      subjectFingerprint: 'b'.repeat(64),
-    }),
+    callback: completeOidc,
     session: async () => ({
       status: 'pending',
       transactionId: 'tx-1',
-      providerId: 'casdoor-primary',
+      providerId: 'casdoor',
     }),
   } as unknown as OidcFlowService);
   const router = await apiRoutes.createRouter({
@@ -308,5 +321,5 @@ async function createRouter(options: {
     router: new Hono(),
     container,
   } as AppPluginApplication);
-  return { router, can, createPerson, startOidc };
+  return { router, can, createPerson, startOidc, completeOidc };
 }

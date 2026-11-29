@@ -431,7 +431,7 @@ describe('OIDC adapter audience', () => {
   it('checks the ID token audience against clientId', async () => {
     const { privateKey, jwk } = await rsaPair();
     const binding: ProviderBinding = {
-      providerId: 'casdoor-primary',
+      providerId: 'casdoor',
       providerType: 'oidc',
       issuer: ISSUER,
       discoveryUrl: null,

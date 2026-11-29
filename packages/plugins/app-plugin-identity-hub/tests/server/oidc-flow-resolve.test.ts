@@ -58,7 +58,7 @@ function verified(
   claims: Partial<VerifiedIdentity['claims']> = {},
 ): VerifiedIdentity {
   return {
-    providerId: 'casdoor-primary',
+    providerId: 'casdoor',
     providerType: 'oidc',
     issuer: ISSUER,
     subject,
@@ -84,7 +84,7 @@ async function registerProvider(
   } = {},
 ): Promise<void> {
   await services.providers.create({
-    providerId: options.providerId ?? 'casdoor-primary',
+    providerId: options.providerId ?? 'casdoor',
     providerType: 'oidc',
     displayName: 'Casdoor',
     enabled: options.enabled ?? true,
@@ -248,7 +248,7 @@ test('first login creates one person and one OIDC identity', async ({
   const identities = await services.identities.listForPerson(result.personId);
   expect(identities).toHaveLength(1);
   expect(identities[0]).toMatchObject({
-    providerId: 'casdoor-primary',
+    providerId: 'casdoor',
     providerType: 'oidc',
     issuer: ISSUER,
     subject: 'user-1',
@@ -378,7 +378,7 @@ test('a transaction failure leaves no orphan person', async ({ database }) => {
     audit,
   );
   await services.providers.create({
-    providerId: 'casdoor-primary',
+    providerId: 'casdoor',
     providerType: 'oidc',
     displayName: 'Casdoor',
     issuer: ISSUER,
@@ -418,7 +418,7 @@ test('start returns a PKCE authorization URL and callback resolves one person', 
   const { privateKey, jwk } = await signingKey();
   const capture: Capture = { nonce: '', tokenCalls: 0 };
   const flow = flowFor(services, oidcFetch(jwk, privateKey, capture));
-  const started = await flow.start('casdoor-primary', {
+  const started = await flow.start('casdoor', {
     actorId: 'operator-1',
   });
   const url = new URL(started.authorizationUrl);
@@ -444,12 +444,12 @@ test('start returns a PKCE authorization URL and callback resolves one person', 
   expect(String(stored?.codeVerifierCiphertext ?? '')).not.toBe(state);
   expect(String(stored?.codeVerifierCiphertext ?? '')).not.toContain(SECRET);
 
-  const result = await flow.callback('casdoor-primary', {
+  const result = await flow.callback('casdoor', {
     code: 'auth-code-1',
     state,
   });
   expect(result).toMatchObject({
-    providerId: 'casdoor-primary',
+    providerId: 'casdoor',
     firstLogin: true,
     issuerFingerprint: createHash('sha256').update(ISSUER).digest('hex'),
     subjectFingerprint: createHash('sha256').update('User-ABC').digest('hex'),
@@ -481,11 +481,9 @@ test('start returns a PKCE authorization URL and callback resolves one person', 
     providerType: 'oidc',
   });
 
-  const againUrl = new URL(
-    (await flow.start('casdoor-primary')).authorizationUrl,
-  );
+  const againUrl = new URL((await flow.start('casdoor')).authorizationUrl);
   capture.nonce = againUrl.searchParams.get('nonce') ?? '';
-  const repeat = await flow.callback('casdoor-primary', {
+  const repeat = await flow.callback('casdoor', {
     code: 'auth-code-2',
     state: againUrl.searchParams.get('state') ?? '',
   });
@@ -511,31 +509,31 @@ test('callback rejects a missing state, a replay, and an expired transaction', a
   const { privateKey, jwk } = await signingKey();
   const capture: Capture = { nonce: '', tokenCalls: 0 };
   const flow = flowFor(services, oidcFetch(jwk, privateKey, capture));
-  const started = await flow.start('casdoor-primary');
+  const started = await flow.start('casdoor');
   const url = new URL(started.authorizationUrl);
   const state = url.searchParams.get('state') ?? '';
   capture.nonce = url.searchParams.get('nonce') ?? '';
 
   await expect(
-    flow.callback('casdoor-primary', {
+    flow.callback('casdoor', {
       code: 'auth-code-1',
       state: 'not-the-state',
     }),
   ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_STATE_MISMATCH' });
   expect(capture.tokenCalls).toBe(0);
 
-  const result = await flow.callback('casdoor-primary', {
+  const result = await flow.callback('casdoor', {
     code: 'auth-code-1',
     state,
   });
   expect(result.firstLogin).toBe(true);
   expect(capture.tokenCalls).toBe(1);
   await expect(
-    flow.callback('casdoor-primary', { code: 'auth-code-1', state }),
+    flow.callback('casdoor', { code: 'auth-code-1', state }),
   ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_OIDC_TRANSACTION_CONSUMED' });
   expect(capture.tokenCalls).toBe(1);
 
-  const expired = await flow.start('casdoor-primary');
+  const expired = await flow.start('casdoor');
   await database
     .connection()
     .query.updateTable(tables.oidcTransactions)
@@ -544,7 +542,7 @@ test('callback rejects a missing state, a replay, and an expired transaction', a
     .execute();
   const expiredUrl = new URL(expired.authorizationUrl);
   await expect(
-    flow.callback('casdoor-primary', {
+    flow.callback('casdoor', {
       code: 'auth-code-3',
       state: expiredUrl.searchParams.get('state') ?? '',
     }),

@@ -84,13 +84,15 @@ export class HttpOidcClient implements OidcClient {
       accept: 'application/json',
       'content-type': 'application/x-www-form-urlencoded',
     });
+    // Always send client_id in the form body. Some AS (including Casdoor)
+    // look up the application from the body even when Basic auth is used.
+    fields.set('client_id', this.#clientId);
     if (method === BASIC) {
       headers.set(
         'authorization',
         basicAuthorization(this.#clientId, this.#clientSecret),
       );
     } else {
-      fields.set('client_id', this.#clientId);
       fields.set('client_secret', this.#clientSecret);
     }
     const body = await this.#request(
@@ -203,13 +205,21 @@ export class HttpOidcClient implements OidcClient {
     if (response.ok) return body;
     const oauthError =
       isRecord(body) && typeof body.error === 'string' ? body.error : undefined;
+    const oauthDescription =
+      isRecord(body) && typeof body.error_description === 'string'
+        ? body.error_description.trim()
+        : '';
     const suffix =
       oauthError && OAUTH_ERROR_CODE.test(oauthError) ? ` (${oauthError})` : '';
+    const detail =
+      oauthDescription && oauthDescription.length <= 200
+        ? ` ${oauthDescription}`
+        : '';
     throw hubError(
       failure.status,
       failure.reason,
       redact(
-        `The OIDC request failed with status ${response.status}${suffix}.`,
+        `The OIDC request failed with status ${response.status}${suffix}.${detail}`,
         this.#clientSecret,
       ),
     );

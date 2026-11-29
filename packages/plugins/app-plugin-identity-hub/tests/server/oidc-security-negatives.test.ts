@@ -281,7 +281,7 @@ function discoveryResponse(): Response {
 test('rejects a callback state that was not issued', async ({ database }) => {
   const services = hub(database);
   await services.providers.create({
-    providerId: 'casdoor-primary',
+    providerId: 'casdoor',
     providerType: 'oidc',
     displayName: 'Casdoor',
     issuer: ISSUER,
@@ -303,9 +303,9 @@ test('rejects a callback state that was not issued', async ({ database }) => {
     },
     services.audit,
   );
-  await flow.start('casdoor-primary');
+  await flow.start('casdoor');
   await expect(
-    flow.callback('casdoor-primary', {
+    flow.callback('casdoor', {
       code: 'code-1',
       state: 'not-the-issued-state',
     }),
@@ -322,7 +322,7 @@ test('rejects a replayed state, nonce, and authorization code', async ({
   const { privateKey, jwk } = await rsa('kid-1');
   const services = hub(database);
   await services.providers.create({
-    providerId: 'casdoor-primary',
+    providerId: 'casdoor',
     providerType: 'oidc',
     displayName: 'Casdoor',
     issuer: ISSUER,
@@ -360,18 +360,18 @@ test('rejects a replayed state, nonce, and authorization code', async ({
     },
     services.audit,
   );
-  const started = await flow.start('casdoor-primary');
+  const started = await flow.start('casdoor');
   const url = new URL(started.authorizationUrl);
   nonce = url.searchParams.get('nonce') ?? '';
   const state = url.searchParams.get('state') ?? '';
-  const result = await flow.callback('casdoor-primary', {
+  const result = await flow.callback('casdoor', {
     code: 'same-code',
     state,
   });
   expect(result.firstLogin).toBe(true);
   expect(tokenCalls).toBe(1);
   await expect(
-    flow.callback('casdoor-primary', { code: 'same-code', state }),
+    flow.callback('casdoor', { code: 'same-code', state }),
   ).rejects.toMatchObject({
     reason: 'IDENTITY_HUB_OIDC_TRANSACTION_CONSUMED',
   });
