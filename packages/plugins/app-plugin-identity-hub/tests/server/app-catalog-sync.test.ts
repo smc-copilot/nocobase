@@ -229,6 +229,103 @@ test('does not guess a package name for a manual application', async ({
   expect((await services.apps.get('meeting')).sourceCommit).toBeNull();
 });
 
+test('stores classification on metadata and updates it without changing access', async ({
+  database,
+}) => {
+  const services = hub(database);
+  const created = await services.catalogSync.sync({
+    apps: [
+      {
+        ...meeting(),
+        appKind: 'business',
+        releaseEligible: true,
+        deploymentProfile: 'meeting',
+      },
+    ],
+  });
+  expect(created.created).toEqual(['meeting']);
+  const app = await services.apps.get('meeting');
+  expect(app.metadata).toEqual({
+    appKind: 'business',
+    releaseEligible: true,
+    deploymentProfile: 'meeting',
+  });
+  expect(app.status).toBe('disabled');
+  await services.apps.update('meeting', {
+    status: 'active',
+    metadata: { tier: 'gold', note: 'keep' },
+  });
+  const updated = await services.catalogSync.sync({
+    apps: [
+      {
+        ...meeting(),
+        appKind: 'business',
+        releaseEligible: true,
+        deploymentProfile: 'meeting-ha',
+      },
+    ],
+  });
+  expect(updated.updated).toEqual(['meeting']);
+  const stored = await services.apps.get('meeting');
+  expect(stored.status).toBe('active');
+  expect(stored.metadata).toEqual({
+    tier: 'gold',
+    note: 'keep',
+    appKind: 'business',
+    releaseEligible: true,
+    deploymentProfile: 'meeting-ha',
+  });
+  const again = await services.catalogSync.sync({
+    apps: [
+      {
+        ...meeting(),
+        appKind: 'business',
+        releaseEligible: true,
+        deploymentProfile: 'meeting-ha',
+      },
+    ],
+  });
+  expect(again.unchanged).toEqual(['meeting']);
+});
+
+test('rejects classification that is partial or invalid', async ({
+  database,
+}) => {
+  const services = hub(database);
+  await expect(
+    services.catalogSync.sync({
+      apps: [{ ...meeting(), appKind: 'business' }],
+    }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_APP_CATALOG_INVALID' });
+  await expect(
+    services.catalogSync.sync({
+      apps: [
+        {
+          ...meeting(),
+          appKind: 'internal',
+          releaseEligible: true,
+          deploymentProfile: 'meeting',
+        },
+      ],
+    } as never),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_APP_CATALOG_INVALID' });
+  await expect(
+    services.catalogSync.sync({
+      apps: [
+        {
+          ...meeting(),
+          appKind: 'demo',
+          releaseEligible: false,
+          deploymentProfile: ' demo ',
+        },
+      ],
+    }),
+  ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_APP_CATALOG_INVALID' });
+  await expect(services.apps.get('meeting')).rejects.toMatchObject({
+    reason: 'IDENTITY_HUB_APP_NOT_FOUND',
+  });
+});
+
 test('rejects a snapshot whose source path does not match the app id', async ({
   database,
 }) => {

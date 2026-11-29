@@ -41,17 +41,31 @@ async function withFixture(files, run) {
   }
 }
 
+/**
+ * @param {string} appKey
+ * @param {string} packageName
+ * @param {Record<string, unknown>} [overrides]
+ */
+function classified(appKey, packageName, overrides = {}) {
+  return {
+    path: `packages/apps/app-${appKey}`,
+    packageName,
+    appKind: 'business',
+    releaseEligible: true,
+    deploymentProfile: appKey,
+    ...overrides,
+  };
+}
+
 const validCatalog = {
   schemaVersion: 1,
   apps: {
-    'enterprise-portal': {
-      path: 'packages/apps/app-enterprise-portal',
-      packageName: '@superice/app-enterprise-portal',
-    },
-    meeting: {
-      path: 'packages/apps/app-meeting',
-      packageName: '@nocobase/app-meeting',
-    },
+    'enterprise-portal': classified(
+      'enterprise-portal',
+      '@superice/app-enterprise-portal',
+      { deploymentProfile: 'portal' },
+    ),
+    meeting: classified('meeting', '@nocobase/app-meeting'),
   },
 };
 
@@ -78,14 +92,8 @@ test('parseAppCatalog rejects duplicate package names', () => {
       parseAppCatalog({
         schemaVersion: 1,
         apps: {
-          meeting: {
-            path: 'packages/apps/app-meeting',
-            packageName: '@nocobase/app-meeting',
-          },
-          other: {
-            path: 'packages/apps/app-other',
-            packageName: '@nocobase/app-meeting',
-          },
+          meeting: classified('meeting', '@nocobase/app-meeting'),
+          other: classified('other', '@nocobase/app-meeting'),
         },
       }),
     (error) =>
@@ -100,10 +108,9 @@ test('parseAppCatalog rejects path key mismatches that look like traversal', () 
       parseAppCatalog({
         schemaVersion: 1,
         apps: {
-          meeting: {
+          meeting: classified('meeting', '@nocobase/app-meeting', {
             path: 'packages/apps/../apps/app-meeting',
-            packageName: '@nocobase/app-meeting',
-          },
+          }),
         },
       }),
     (error) =>
@@ -125,7 +132,60 @@ test('resolveApp fails closed for unknown keys', () => {
     appKey: 'meeting',
     path: 'packages/apps/app-meeting',
     packageName: '@nocobase/app-meeting',
+    appKind: 'business',
+    releaseEligible: true,
+    deploymentProfile: 'meeting',
   });
+});
+
+test('parseAppCatalog rejects an invalid appKind', () => {
+  assert.throws(
+    () =>
+      parseAppCatalog({
+        schemaVersion: 1,
+        apps: {
+          meeting: classified('meeting', '@nocobase/app-meeting', {
+            appKind: 'internal',
+          }),
+        },
+      }),
+    (error) =>
+      error instanceof AppCatalogError && error.code === 'INVALID_APP_KIND',
+  );
+});
+
+test('parseAppCatalog rejects a non-boolean releaseEligible', () => {
+  assert.throws(
+    () =>
+      parseAppCatalog({
+        schemaVersion: 1,
+        apps: {
+          meeting: classified('meeting', '@nocobase/app-meeting', {
+            releaseEligible: 'true',
+          }),
+        },
+      }),
+    (error) =>
+      error instanceof AppCatalogError &&
+      error.code === 'INVALID_RELEASE_ELIGIBLE',
+  );
+});
+
+test('parseAppCatalog rejects a blank deploymentProfile', () => {
+  assert.throws(
+    () =>
+      parseAppCatalog({
+        schemaVersion: 1,
+        apps: {
+          meeting: classified('meeting', '@nocobase/app-meeting', {
+            deploymentProfile: ' ',
+          }),
+        },
+      }),
+    (error) =>
+      error instanceof AppCatalogError &&
+      error.code === 'INVALID_DEPLOYMENT_PROFILE',
+  );
 });
 
 test('readAppCatalog validates package.json identity against the catalog', async () => {
@@ -174,10 +234,7 @@ test('readAppCatalog fails when package.json name does not match', async () => {
       'deployment/apps.json': {
         schemaVersion: 1,
         apps: {
-          meeting: {
-            path: 'packages/apps/app-meeting',
-            packageName: '@nocobase/app-meeting',
-          },
+          meeting: classified('meeting', '@nocobase/app-meeting'),
         },
       },
       'packages/apps/app-meeting/package.json': {
@@ -205,19 +262,33 @@ test('readAppCatalog fails when the catalog file is missing', async () => {
   });
 });
 
-test('repository catalog resolves the two live apps', async () => {
+test('repository catalog resolves classified apps', async () => {
   const repoRoot = path.resolve(import.meta.dirname, '../..');
   const catalog = await readAppCatalog(repoRoot);
   assert.deepEqual(Object.keys(catalog.apps).sort(), [
+    'enterprise-demo',
     'enterprise-portal',
+    'identity-center',
     'meeting',
   ]);
+  assert.deepEqual(catalog.apps['identity-center'], {
+    path: 'packages/apps/app-identity-center',
+    packageName: '@superice/app-identity-center',
+    appKind: 'system',
+    releaseEligible: true,
+    deploymentProfile: 'identity-center',
+  });
+  assert.equal(catalog.apps['enterprise-portal'].appKind, 'business');
+  assert.equal(catalog.apps['enterprise-portal'].releaseEligible, true);
+  assert.equal(catalog.apps['enterprise-portal'].deploymentProfile, 'portal');
+  assert.equal(catalog.apps.meeting.appKind, 'business');
+  assert.equal(catalog.apps.meeting.releaseEligible, true);
+  assert.equal(catalog.apps.meeting.deploymentProfile, 'meeting');
+  assert.equal(catalog.apps['enterprise-demo'].appKind, 'demo');
+  assert.equal(catalog.apps['enterprise-demo'].releaseEligible, false);
+  assert.equal(catalog.apps['enterprise-demo'].deploymentProfile, 'demo');
   assert.equal(
     resolveApp(catalog, 'enterprise-portal').packageName,
     '@superice/app-enterprise-portal',
-  );
-  assert.equal(
-    resolveApp(catalog, 'meeting').packageName,
-    '@nocobase/app-meeting',
   );
 });

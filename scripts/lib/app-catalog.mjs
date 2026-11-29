@@ -6,6 +6,19 @@ export const SUPPORTED_SCHEMA_VERSION = 1;
 
 const APP_KEY_PATTERN = /^[a-z][a-z0-9-]*$/;
 const APP_PATH_PATTERN = /^packages\/apps\/app-[a-z][a-z0-9-]*$/;
+const APP_KINDS = new Set(['system', 'business', 'demo']);
+const DEPLOYMENT_PROFILE_MAX = 128;
+
+/**
+ * @typedef {'system' | 'business' | 'demo'} AppKind
+ * @typedef {{
+ *   path: string,
+ *   packageName: string,
+ *   appKind: AppKind,
+ *   releaseEligible: boolean,
+ *   deploymentProfile: string,
+ * }} AppCatalogEntry
+ */
 
 export class AppCatalogError extends Error {
   /**
@@ -79,6 +92,39 @@ function assertSafeRelativePath(repoRoot, relativePath) {
 }
 
 /**
+ * @param {string} appKey
+ * @param {Record<string, unknown>} entry
+ */
+function assertClassification(appKey, entry) {
+  if (typeof entry.appKind !== 'string' || !APP_KINDS.has(entry.appKind)) {
+    throw new AppCatalogError(
+      'INVALID_APP_KIND',
+      `Catalog entry for "${appKey}" appKind must be system, business, or demo.`,
+      { appKey, appKind: entry.appKind },
+    );
+  }
+  if (typeof entry.releaseEligible !== 'boolean') {
+    throw new AppCatalogError(
+      'INVALID_RELEASE_ELIGIBLE',
+      `Catalog entry for "${appKey}" releaseEligible must be a boolean.`,
+      { appKey, releaseEligible: entry.releaseEligible },
+    );
+  }
+  if (
+    typeof entry.deploymentProfile !== 'string' ||
+    entry.deploymentProfile.length === 0 ||
+    entry.deploymentProfile.length > DEPLOYMENT_PROFILE_MAX ||
+    entry.deploymentProfile !== entry.deploymentProfile.trim()
+  ) {
+    throw new AppCatalogError(
+      'INVALID_DEPLOYMENT_PROFILE',
+      `Catalog entry for "${appKey}" deploymentProfile must be a non-empty string of at most ${DEPLOYMENT_PROFILE_MAX} characters without surrounding whitespace.`,
+      { appKey, deploymentProfile: entry.deploymentProfile },
+    );
+  }
+}
+
+/**
  * @param {string} packageName
  */
 function assertPackageName(packageName) {
@@ -133,7 +179,7 @@ export function parseAppCatalog(raw, options = {}) {
 
   /** @type {Map<string, string>} */
   const packageOwners = new Map();
-  /** @type {Record<string, { path: string, packageName: string }>} */
+  /** @type {Record<string, AppCatalogEntry>} */
   const apps = {};
 
   for (const appKey of appKeys.sort()) {
@@ -175,6 +221,7 @@ export function parseAppCatalog(raw, options = {}) {
         { appKey, path: entry.path, expectedPath },
       );
     }
+    assertClassification(appKey, entry);
     const owner = packageOwners.get(entry.packageName);
     if (owner !== undefined) {
       throw new AppCatalogError(
@@ -187,6 +234,9 @@ export function parseAppCatalog(raw, options = {}) {
     apps[appKey] = {
       path: entry.path.replaceAll('\\', '/'),
       packageName: entry.packageName,
+      appKind: /** @type {AppKind} */ (entry.appKind),
+      releaseEligible: entry.releaseEligible,
+      deploymentProfile: entry.deploymentProfile,
     };
   }
 
@@ -233,7 +283,10 @@ export async function readAppCatalog(repoRoot, options = {}) {
   const rootReal = await realpath(repoRoot).catch(() => path.resolve(repoRoot));
 
   for (const [appKey, entry] of Object.entries(catalog.apps)) {
-    const { normalized, resolved } = assertSafeRelativePath(repoRoot, entry.path);
+    const { normalized, resolved } = assertSafeRelativePath(
+      repoRoot,
+      entry.path,
+    );
     entry.path = normalized;
 
     try {
@@ -298,7 +351,7 @@ export async function readAppCatalog(repoRoot, options = {}) {
 }
 
 /**
- * @param {{ schemaVersion: number, apps: Record<string, { path: string, packageName: string }> }} catalog
+ * @param {{ schemaVersion: number, apps: Record<string, AppCatalogEntry> }} catalog
  * @param {string} appKey
  */
 export function resolveApp(catalog, appKey) {
@@ -322,6 +375,9 @@ export function resolveApp(catalog, appKey) {
     appKey,
     path: entry.path,
     packageName: entry.packageName,
+    appKind: entry.appKind,
+    releaseEligible: entry.releaseEligible,
+    deploymentProfile: entry.deploymentProfile,
   };
 }
 

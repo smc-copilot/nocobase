@@ -3,19 +3,31 @@
   "apps": {
     "enterprise-portal": {
       "path": "packages/apps/app-enterprise-portal",
-      "packageName": "@superice/app-enterprise-portal"
+      "packageName": "@superice/app-enterprise-portal",
+      "appKind": "business",
+      "releaseEligible": true,
+      "deploymentProfile": "portal"
     },
     "meeting": {
       "path": "packages/apps/app-meeting",
-      "packageName": "@nocobase/app-meeting"
+      "packageName": "@nocobase/app-meeting",
+      "appKind": "business",
+      "releaseEligible": true,
+      "deploymentProfile": "meeting"
     },
     "identity-center": {
       "path": "packages/apps/app-identity-center",
-      "packageName": "@superice/app-identity-center"
+      "packageName": "@superice/app-identity-center",
+      "appKind": "system",
+      "releaseEligible": true,
+      "deploymentProfile": "identity-center"
     },
     "enterprise-demo": {
       "path": "packages/apps/app-enterprise-demo",
-      "packageName": "@superice/app-enterprise-demo"
+      "packageName": "@superice/app-enterprise-demo",
+      "appKind": "demo",
+      "releaseEligible": false,
+      "deploymentProfile": "demo"
     }
   }
 }

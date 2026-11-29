@@ -281,14 +281,43 @@ export const AppCatalogSyncBodySchema: z.ZodType = z
     exportedAt: z.iso.datetime().optional(),
     apps: z
       .array(
-        z.object({
-          appId: z.string().min(1).max(63),
-          displayName: z.string().min(1).max(255).optional(),
-          sourcePath: z.string().min(1).max(255),
-          packageName: z.string().min(1).max(255),
-          sourceVersion: z.string().min(1).max(128),
-          sourceCommit: catalogCommit,
-        }),
+        z
+          .object({
+            appId: z.string().min(1).max(63),
+            displayName: z.string().min(1).max(255).optional(),
+            sourcePath: z.string().min(1).max(255),
+            packageName: z.string().min(1).max(255),
+            sourceVersion: z.string().min(1).max(128),
+            sourceCommit: catalogCommit,
+            appKind: z.enum(['system', 'business', 'demo']).optional(),
+            releaseEligible: z.boolean().optional(),
+            deploymentProfile: z.string().min(1).max(128).optional(),
+          })
+          .superRefine((app, context) => {
+            const present = [
+              app.appKind,
+              app.releaseEligible,
+              app.deploymentProfile,
+            ].filter((value) => value !== undefined).length;
+            if (present !== 0 && present !== 3) {
+              context.addIssue({
+                code: 'custom',
+                message:
+                  'appKind, releaseEligible, and deploymentProfile must all be set together.',
+              });
+            }
+            if (
+              typeof app.deploymentProfile === 'string' &&
+              app.deploymentProfile !== app.deploymentProfile.trim()
+            ) {
+              context.addIssue({
+                code: 'custom',
+                message:
+                  'deploymentProfile must not include surrounding whitespace.',
+                path: ['deploymentProfile'],
+              });
+            }
+          }),
       )
       .max(1000),
   })

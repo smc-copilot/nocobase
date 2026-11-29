@@ -21,7 +21,13 @@
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["path", "packageName"],
+        "required": [
+          "path",
+          "packageName",
+          "appKind",
+          "releaseEligible",
+          "deploymentProfile"
+        ],
         "properties": {
           "path": {
             "type": "string",
@@ -32,6 +38,21 @@
             "type": "string",
             "minLength": 1,
             "description": "Exact package.json name for the application."
+          },
+          "appKind": {
+            "type": "string",
+            "enum": ["system", "business", "demo"],
+            "description": "Whether the application is a system service, a business application, or a demo."
+          },
+          "releaseEligible": {
+            "type": "boolean",
+            "description": "Whether a release of this application can be admitted."
+          },
+          "deploymentProfile": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Deployment profile name used when this application is released."
           }
         }
       }

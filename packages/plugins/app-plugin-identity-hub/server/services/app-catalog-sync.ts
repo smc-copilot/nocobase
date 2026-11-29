@@ -11,6 +11,16 @@ import { toApp, type AppView } from './apps.js';
 const APP_ID_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
 const COMMIT_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const MAX_APPS = 1000;
+const DEPLOYMENT_PROFILE_MAX = 128;
+const APP_KINDS = ['system', 'business', 'demo'] as const;
+
+export type AppKind = (typeof APP_KINDS)[number];
+
+export interface CatalogClassification {
+  readonly appKind: AppKind;
+  readonly releaseEligible: boolean;
+  readonly deploymentProfile: string;
+}
 
 export interface CatalogSnapshotApp {
   readonly appId: string;
@@ -19,6 +29,9 @@ export interface CatalogSnapshotApp {
   readonly sourceVersion: string;
   readonly sourceCommit: string;
   readonly displayName?: string;
+  readonly appKind?: AppKind;
+  readonly releaseEligible?: boolean;
+  readonly deploymentProfile?: string;
 }
 
 export interface CatalogSnapshot {
@@ -52,6 +65,7 @@ interface NormalizedApp {
   readonly sourceVersion: string;
   readonly sourceCommit: string;
   readonly displayName: string;
+  readonly classification: CatalogClassification | null;
 }
 
 /**
@@ -59,7 +73,9 @@ interface NormalizedApp {
  *
  * A missing app is created `disabled` with no owner. An existing app is
  * updated only when its package name matches, and only the source fields
- * change. A package-name mismatch or a package name owned by another app is
+ * change. Classification (`appKind`, `releaseEligible`, `deploymentProfile`)
+ * is stored on `metadata` until dedicated columns exist. A package-name
+ * mismatch or a package name owned by another app is
  * a conflict. Any conflict skips every write in the snapshot: sync does not
  * grant memberships and does not change a deployment release.
  */
@@ -153,7 +169,11 @@ export class AppCatalogSyncService {
               packageName: item.packageName,
               status: 'disabled',
               owner: null,
-              metadata: writeJson(null),
+              metadata: writeJson(
+                item.classification
+                  ? classificationMetadata(item.classification)
+                  : null,
+              ),
               sourcePath: item.sourcePath,
               sourceVersion: item.sourceVersion,
               sourceCommit: item.sourceCommit,
@@ -169,24 +189,29 @@ export class AppCatalogSyncService {
               requestId: actor?.requestId,
               entityType: 'app',
               entityId: item.appId,
-              details: {
-                outcome: 'created',
-                packageName: item.packageName,
-                sourcePath: item.sourcePath,
-                sourceVersion: item.sourceVersion,
-                sourceCommit: item.sourceCommit,
-              },
+              details: syncDetails('created', item),
             },
             connection,
           );
         }
         for (const item of updates) {
+          const current = byId.get(item.appId);
           await connection.query
             .updateTable(tables.apps)
             .set({
               sourcePath: item.sourcePath,
               sourceVersion: item.sourceVersion,
               sourceCommit: item.sourceCommit,
+              ...(item.classification
+                ? {
+                    metadata: writeJson(
+                      mergeClassification(
+                        current?.metadata ?? null,
+                        item.classification,
+                      ),
+                    ),
+                  }
+                : {}),
               updatedAt: now,
             })
             .where('appId', '=', item.appId)
@@ -199,13 +224,7 @@ export class AppCatalogSyncService {
               requestId: actor?.requestId,
               entityType: 'app',
               entityId: item.appId,
-              details: {
-                outcome: 'updated',
-                packageName: item.packageName,
-                sourcePath: item.sourcePath,
-                sourceVersion: item.sourceVersion,
-                sourceCommit: item.sourceCommit,
-              },
+              details: syncDetails('updated', item),
             },
             connection,
           );
@@ -232,11 +251,54 @@ export class AppCatalogSyncService {
 }
 
 function sameSource(current: AppView, item: NormalizedApp): boolean {
+  if (
+    current.sourcePath !== item.sourcePath ||
+    current.sourceVersion !== item.sourceVersion ||
+    current.sourceCommit !== item.sourceCommit
+  ) {
+    return false;
+  }
+  if (!item.classification) return true;
+  const metadata = current.metadata ?? {};
   return (
-    current.sourcePath === item.sourcePath &&
-    current.sourceVersion === item.sourceVersion &&
-    current.sourceCommit === item.sourceCommit
+    metadata.appKind === item.classification.appKind &&
+    metadata.releaseEligible === item.classification.releaseEligible &&
+    metadata.deploymentProfile === item.classification.deploymentProfile
   );
+}
+
+function classificationMetadata(
+  classification: CatalogClassification,
+): Record<string, unknown> {
+  return {
+    appKind: classification.appKind,
+    releaseEligible: classification.releaseEligible,
+    deploymentProfile: classification.deploymentProfile,
+  };
+}
+
+function mergeClassification(
+  current: Record<string, unknown> | null,
+  classification: CatalogClassification,
+): Record<string, unknown> {
+  return {
+    ...(current ?? {}),
+    ...classificationMetadata(classification),
+  };
+}
+
+function syncDetails(
+  outcome: 'created' | 'updated',
+  item: NormalizedApp,
+): Record<string, unknown> {
+  return {
+    outcome,
+    packageName: item.packageName,
+    sourcePath: item.sourcePath,
+    sourceVersion: item.sourceVersion,
+    sourceCommit: item.sourceCommit,
+    ...(item.classification ?? {}),
+  };
 }
 
 function normalizeSnapshot(input: CatalogSnapshot): {
@@ -318,7 +380,52 @@ function normalizeApp(raw: CatalogSnapshotApp): NormalizedApp {
     sourceVersion,
     sourceCommit,
     displayName,
+    classification: normalizeClassification(raw),
   };
+}
+
+function normalizeClassification(
+  raw: CatalogSnapshotApp,
+): CatalogClassification | null {
+  const present = [
+    raw.appKind !== undefined,
+    raw.releaseEligible !== undefined,
+    raw.deploymentProfile !== undefined,
+  ].filter(Boolean).length;
+  if (present === 0) return null;
+  if (present !== 3) {
+    throw invalid(
+      'appKind, releaseEligible, and deploymentProfile must all be set together.',
+    );
+  }
+  if (!isAppKind(raw.appKind)) {
+    throw invalid('appKind must be system, business, or demo.');
+  }
+  if (typeof raw.releaseEligible !== 'boolean') {
+    throw invalid('releaseEligible must be a boolean.');
+  }
+  if (
+    typeof raw.deploymentProfile !== 'string' ||
+    raw.deploymentProfile.length === 0 ||
+    raw.deploymentProfile.length > DEPLOYMENT_PROFILE_MAX ||
+    raw.deploymentProfile !== raw.deploymentProfile.trim()
+  ) {
+    throw invalid(
+      `deploymentProfile must be a non-empty string of at most ${DEPLOYMENT_PROFILE_MAX} characters without surrounding whitespace.`,
+    );
+  }
+  return {
+    appKind: raw.appKind,
+    releaseEligible: raw.releaseEligible,
+    deploymentProfile: raw.deploymentProfile,
+  };
+}
+
+function isAppKind(value: unknown): value is AppKind {
+  return (
+    typeof value === 'string' &&
+    (APP_KINDS as readonly string[]).includes(value)
+  );
 }
 
 function requireToken(value: unknown, field: string): string {

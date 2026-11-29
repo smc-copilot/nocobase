@@ -792,7 +792,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         summary: 'Sync applications from a catalog snapshot',
         operationId: 'identityHubSyncAppCatalog',
         description:
-          'Requires manage on identityHub.apps. Creates missing applications as disabled and updates source fields when the package name matches. A package-name conflict answers 409 and writes nothing. Sync does not grant memberships and does not change a deployment release.',
+          'Requires manage on identityHub.apps. Creates missing applications as disabled and updates source fields when the package name matches. appKind, releaseEligible, and deploymentProfile are stored together on application metadata. A package-name conflict answers 409 and writes nothing. Sync does not grant memberships and does not change a deployment release.',
         responses: {
           200: dataResponse(AppCatalogSyncResultSchema),
           ...apiErrorResponses,

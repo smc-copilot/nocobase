@@ -458,6 +458,9 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
             packageName: '@nocobase/app-meeting',
             sourceVersion: '0.1.0',
             sourceCommit: 'a'.repeat(40),
+            appKind: 'business',
+            releaseEligible: true,
+            deploymentProfile: 'meeting',
           },
         ],
       }),
@@ -479,6 +482,9 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
           expect.objectContaining({
             appId: 'meeting',
             packageName: '@nocobase/app-meeting',
+            appKind: 'business',
+            releaseEligible: true,
+            deploymentProfile: 'meeting',
           }),
         ],
       }),
@@ -521,6 +527,31 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
       status: 'ALREADY_EXISTS',
       reason: 'IDENTITY_HUB_APP_CATALOG_CONFLICT',
     });
+  });
+
+  it('rejects a catalog app that sets only part of the classification', async () => {
+    const { router, syncCatalog } = await createRouter({
+      authenticated: true,
+      allowed: { [SETTINGS_APPS]: ['manage'] },
+    });
+    const response = await router.request('/identityHub/appCatalog/sync', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        apps: [
+          {
+            appId: 'meeting',
+            sourcePath: 'packages/apps/app-meeting',
+            packageName: '@nocobase/app-meeting',
+            sourceVersion: '0.1.0',
+            sourceCommit: 'a'.repeat(40),
+            appKind: 'business',
+          },
+        ],
+      }),
+    });
+    expect(response.status).toBe(400);
+    expect(syncCatalog).not.toHaveBeenCalled();
   });
 
   it('declares every route and a document without schema problems', async () => {

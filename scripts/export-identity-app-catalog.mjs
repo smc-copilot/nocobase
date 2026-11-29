@@ -21,12 +21,20 @@ const COMMIT_PATTERN = /^[0-9a-f]{40}$/;
  * @param {string[]} argv
  */
 function parseArgs(argv) {
-  /** @type {{ appKey?: string, catalogPath?: string, outPath?: string, help?: boolean }} */
+  /** @type {{ appKey?: string, catalogPath?: string, outPath?: string, withSource?: boolean, check?: boolean, help?: boolean }} */
   const options = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       options.help = true;
+      continue;
+    }
+    if (arg === '--with-source') {
+      options.withSource = true;
+      continue;
+    }
+    if (arg === '--check') {
+      options.check = true;
       continue;
     }
     if (arg === '--app') {
@@ -53,13 +61,17 @@ function parseArgs(argv) {
 }
 
 function printHelp() {
-  console.log(`Usage: node scripts/export-identity-app-catalog.mjs [--app <key>] [--out <path>] [--catalog <path>]
+  console.log(`Usage: node scripts/export-identity-app-catalog.mjs [--app <key>] [--out <path>] [--catalog <path>] [--with-source] [--check]
 
-Writes a versioned identity-app catalog snapshot from deployment/apps.json:
-  - schemaVersion, sourceCommit (git HEAD), exportedAt
-  - one entry per catalog app: appId, sourcePath, packageName, sourceVersion, sourceCommit
+Writes a static identity-app catalog snapshot from deployment/apps.json:
+  - schemaVersion
+  - one entry per catalog app: appId, sourcePath, packageName, sourceVersion, appKind, releaseEligible, deploymentProfile
 
-sourceVersion is the app package.json version. sourceCommit must be 40 lowercase hex characters.
+The default output omits sourceCommit and exportedAt so the committed file stays stable.
+--with-source adds sourceCommit (git HEAD, 40 lowercase hex characters) and exportedAt for build artifacts.
+--check compares the file at --out (default deployment/identity-app-catalog.json) with a fresh static export and exits non-zero on drift. It does not write.
+
+sourceVersion is the app package.json version.
 Unknown --app keys fail closed. The default output is deployment/identity-app-catalog.json.
 
 Exit codes: 0 success, 1 validation failure, 2 unexpected error.
@@ -120,17 +132,17 @@ async function readSourceVersion(repoRoot, appId, sourcePath) {
   return sourceVersion;
 }
 
-async function main() {
-  const options = parseArgs(process.argv.slice(2));
-  if (options.help) {
-    printHelp();
-    return;
-  }
-
-  const catalog = await readAppCatalog(ROOT, {
+/**
+ * @param {string} repoRoot
+ * @param {{ catalogPath?: string, appKey?: string, withSource?: boolean }} options
+ */
+async function buildSnapshot(repoRoot, options) {
+  const catalog = await readAppCatalog(repoRoot, {
     catalogPath: options.catalogPath ?? CATALOG_RELATIVE_PATH,
   });
-  const sourceCommit = await readSourceCommit(ROOT);
+  const sourceCommit = options.withSource
+    ? await readSourceCommit(repoRoot)
+    : undefined;
   const appIds = options.appKey
     ? [resolveApp(catalog, options.appKey).appKey]
     : Object.keys(catalog.apps).sort();
@@ -138,42 +150,168 @@ async function main() {
   const apps = [];
   for (const appId of appIds) {
     const entry = catalog.apps[appId];
-    apps.push({
+    /** @type {Record<string, unknown>} */
+    const app = {
       appId,
       sourcePath: entry.path,
       packageName: entry.packageName,
-      sourceVersion: await readSourceVersion(ROOT, appId, entry.path),
-      sourceCommit,
-    });
+      sourceVersion: await readSourceVersion(repoRoot, appId, entry.path),
+      appKind: entry.appKind,
+      releaseEligible: entry.releaseEligible,
+      deploymentProfile: entry.deploymentProfile,
+    };
+    if (sourceCommit !== undefined) {
+      app.sourceCommit = sourceCommit;
+    }
+    apps.push(app);
   }
 
+  /** @type {Record<string, unknown>} */
   const snapshot = {
     schemaVersion: SCHEMA_VERSION,
-    sourceCommit,
-    exportedAt: new Date().toISOString(),
-    apps,
   };
+  if (sourceCommit !== undefined) {
+    snapshot.sourceCommit = sourceCommit;
+    snapshot.exportedAt = new Date().toISOString();
+  }
+  snapshot.apps = apps;
+  return snapshot;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map((item) => canonicalize(item));
+  if (value && typeof value === 'object') {
+    /** @type {Record<string, unknown>} */
+    const sorted = {};
+    for (const key of Object.keys(value).sort()) {
+      sorted[key] = canonicalize(
+        /** @type {Record<string, unknown>} */ (value)[key],
+      );
+    }
+    return sorted;
+  }
+  return value;
+}
+
+/**
+ * @param {string} file
+ * @param {Record<string, unknown>} snapshot
+ * @param {string} displayPath
+ */
+async function assertMatchesCommitted(file, snapshot, displayPath) {
+  let text;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (error) {
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+    if (code === 'ENOENT') {
+      throw new AppCatalogError(
+        'IDENTITY_CATALOG_MISSING',
+        `Identity app catalog not found at ${displayPath}. Export the static catalog before checking it.`,
+        { out: displayPath },
+      );
+    }
+    throw error;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new AppCatalogError(
+      'CATALOG_DRIFT',
+      `Identity app catalog ${displayPath} is not valid JSON: ${/** @type {Error} */ (error).message}`,
+      { out: displayPath },
+    );
+  }
+  if (
+    JSON.stringify(canonicalize(parsed)) !==
+    JSON.stringify(canonicalize(snapshot))
+  ) {
+    throw new AppCatalogError(
+      'CATALOG_DRIFT',
+      `Identity app catalog at ${displayPath} does not match a fresh static export. Re-export without --with-source.`,
+      { out: displayPath },
+    );
+  }
+}
+
+/**
+ * @param {string} outAbsolute
+ */
+function displayOut(outAbsolute) {
+  const outRelative = path.relative(ROOT, outAbsolute).replaceAll('\\', '/');
+  return outRelative.startsWith('..') ? outAbsolute : outRelative;
+}
+
+async function main() {
+  const options = parseArgs(process.argv.slice(2));
+  if (options.help) {
+    printHelp();
+    return;
+  }
+  if (options.check && options.withSource) {
+    throw new AppCatalogError(
+      'INVALID_ARGUMENTS',
+      '--check compares the static catalog and cannot be combined with --with-source.',
+    );
+  }
+  if (options.check && options.appKey) {
+    throw new AppCatalogError(
+      'INVALID_ARGUMENTS',
+      '--check compares the full catalog and cannot be combined with --app.',
+    );
+  }
+
+  const snapshot = await buildSnapshot(ROOT, {
+    catalogPath: options.catalogPath,
+    appKey: options.appKey,
+    withSource: options.withSource === true,
+  });
   const outAbsolute = path.resolve(ROOT, options.outPath ?? DEFAULT_OUT);
+  const out = displayOut(outAbsolute);
+  const appIds = /** @type {Array<{ appId: string }>} */ (snapshot.apps).map(
+    (app) => app.appId,
+  );
+
+  if (options.check) {
+    await assertMatchesCommitted(outAbsolute, snapshot, out);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          check: true,
+          out,
+          schemaVersion: snapshot.schemaVersion,
+          apps: appIds,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
   await mkdir(path.dirname(outAbsolute), { recursive: true });
   await writeFile(
     outAbsolute,
     `${JSON.stringify(snapshot, null, 2)}\n`,
     'utf8',
   );
-  const outRelative = path.relative(ROOT, outAbsolute).replaceAll('\\', '/');
-  console.log(
-    JSON.stringify(
-      {
-        ok: true,
-        out: outRelative.startsWith('..') ? outAbsolute : outRelative,
-        schemaVersion: snapshot.schemaVersion,
-        sourceCommit,
-        apps: apps.map((app) => app.appId),
-      },
-      null,
-      2,
-    ),
-  );
+  /** @type {Record<string, unknown>} */
+  const result = {
+    ok: true,
+    out,
+    schemaVersion: snapshot.schemaVersion,
+    apps: appIds,
+  };
+  if (options.withSource) {
+    result.sourceCommit = snapshot.sourceCommit;
+  }
+  console.log(JSON.stringify(result, null, 2));
 }
 
 main().catch((error) => {
