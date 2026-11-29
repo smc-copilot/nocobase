@@ -1,8 +1,8 @@
 /**
  * Local OIDC browser acceptance harness (OIDC-010 / OIDC-011).
  *
- * Local: http://127.0.0.1:13100/
- * Callback (must be registered in Casdoor): http://127.0.0.1:13100/identityHub/oidcCallback
+ * Public origin defaults to http://app.superic.com:13100 (override with
+ * OIDC_HARNESS_PUBLIC_ORIGIN). Bind defaults to 0.0.0.0.
  *
  * Does not modify Portal or Meeting. Never prints client secrets or tokens.
  */
@@ -22,9 +22,14 @@ import { InMemoryOutboxPublisher } from '../server/outbox.js';
 import { HubRuntime } from '../server/runtime.js';
 import { createIdentityHubServices } from '../server/services/create.js';
 
-const HOST = '127.0.0.1';
-const PORT = 13100;
-const REDIRECT_URI = `http://${HOST}:${PORT}/identityHub/oidcCallback`;
+const BIND_HOST = process.env.OIDC_HARNESS_BIND?.trim() || '0.0.0.0';
+const PORT = Number(process.env.OIDC_HARNESS_PORT?.trim() || '13100');
+const PUBLIC_ORIGIN = (
+  process.env.OIDC_HARNESS_PUBLIC_ORIGIN?.trim() ||
+  `http://app.superic.com:${PORT}`
+).replace(/\/+$/u, '');
+const REDIRECT_URI = `${PUBLIC_ORIGIN}/identityHub/oidcCallback`;
+const LOCAL_URL = `${PUBLIC_ORIGIN}/`;
 const PROVIDER_ID = 'casdoor-primary';
 const ROOT = path.resolve(
   fileURLToPath(new URL('../../../..', import.meta.url)),
@@ -227,7 +232,7 @@ async function main(): Promise<void> {
         'Identity Hub OIDC browser test',
         `
         <h1>Identity Hub · Casdoor OIDC 浏览器验收</h1>
-        <p>点下面按钮会跳到 Casdoor 登录。回调地址必须已在 Casdoor Application 中精确登记：</p>
+        <p>入口域名：<code>${escapeHtml(PUBLIC_ORIGIN)}</code>。点下面按钮会跳到 Casdoor 登录。回调地址必须已在 Casdoor Application 中精确登记：</p>
         <p><code>${escapeHtml(REDIRECT_URI)}</code></p>
         <p class="meta">Admission allowSubjects: <code>${escapeHtml(allowSubjects.join(', ') || '(none)')}</code>
         ${allowEmails.length ? ` · allowEmails: <code>${escapeHtml(allowEmails.join(', '))}</code>` : ''}
@@ -359,12 +364,13 @@ async function main(): Promise<void> {
   serve(
     {
       fetch: app.fetch,
-      hostname: HOST,
+      hostname: BIND_HOST,
       port: PORT,
       createServer,
     },
     (info) => {
-      console.log(`Local: http://${HOST}:${info.port}/`);
+      console.log(`Local: ${LOCAL_URL}`);
+      console.log(`Listen: http://${BIND_HOST}:${info.port}/`);
       console.log(`Callback (register in Casdoor): ${REDIRECT_URI}`);
       console.log(
         `Postgres: ${host}:${port}/${database} · allowSubjects=${allowSubjects.join(',')}`,

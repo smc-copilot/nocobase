@@ -58,7 +58,7 @@ The acceptance list has no OIDC-009.
 | OIDC-006 | PASS    | `OidcAdapter.healthCheck` returned ok with detail `discovery`. The HTTP route `identityHubTestProvider` was not called.                     |
 | OIDC-007 | PASS    | Authorization URL and provider list JSON did not contain the client secret.                                                                 |
 | OIDC-008 | PASS    | A client configured with issuer `http://issuer.invalid` was rejected for issuer mismatch.                                                   |
-| OIDC-010 | BLOCKED | Harness ready at `http://127.0.0.1:13100/`; waiting for operator Casdoor login (authorization code).                                        |
+| OIDC-010 | BLOCKED | Harness ready at `http://app.superic.com:13100/`; waiting for operator Casdoor login (authorization code).                                  |
 | OIDC-011 | BLOCKED | Same harness; PKCE S256 start is implemented; waiting for operator browser login to complete the code exchange.                             |
 | OIDC-012 | PASS    | Callback with an unknown state was rejected before the token endpoint.                                                                      |
 | OIDC-013 | PASS    | A second callback with the same state was rejected.                                                                                         |
@@ -93,11 +93,12 @@ OIDC-010 and OIDC-011 stay BLOCKED until an operator finishes one Casdoor login 
 
 Harness (not Portal/Meeting):
 
-- Local URL: `http://127.0.0.1:13100/`
-- Casdoor redirect URI to register exactly: `http://127.0.0.1:13100/identityHub/oidcCallback`
+- Local URL: `http://app.superic.com:13100/`
+- Casdoor redirect URI to register exactly: `http://app.superic.com:13100/identityHub/oidcCallback`
 - Start command: `pnpm --filter @nocobase/app-plugin-identity-hub oidc:browser-harness`
 - Postgres: `192.168.99.164:5432/nocobase_identity_test`
 - Default admission `allowSubjects`: `admin` (override with `CASDOOR_TEST_ALLOW_SUBJECTS`)
+- DNS/hosts for `app.superic.com` must resolve to the host running the harness (listen `0.0.0.0:13100`)
 
 After a successful callback, `.harness-last-oidc-result.json` is written and these two rows should be updated to PASS with the observed `personId` fingerprints (no secrets).
 
