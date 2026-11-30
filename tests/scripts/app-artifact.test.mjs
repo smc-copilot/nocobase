@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { generateKeyPairSync } from 'node:crypto';
 import {
   MANIFEST_FIELDS,
   inspectTarEntries,
@@ -27,10 +28,20 @@ const COMMIT = 'a'.repeat(40);
  * @param {string} script
  * @param {string[]} args
  */
-function run(script, args) {
+function run(script, args, env = {}) {
   return spawnSync(process.execPath, [script, ...args], {
     cwd: root,
     encoding: 'utf8',
+    env: {
+      ...process.env,
+      GITHUB_ACTIONS: '',
+      GITHUB_SHA: '',
+      GITHUB_REPOSITORY: '',
+      APP_ARTIFACT_ATTESTATION_PRIVATE_KEY: '',
+      APP_ARTIFACT_ATTESTATION_PUBLIC_KEY: '',
+      APP_ARTIFACT_ATTESTATION_KEY_ID: '',
+      ...env,
+    },
   });
 }
 
@@ -334,5 +345,78 @@ test('build-app-artifact --from-tar assembles a real app manifest without buildi
   } finally {
     rmSync(tarDirectory, { recursive: true, force: true });
     rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('a CI attestation is signed and a bad signature fails verification', async () => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const publicPem = publicKey.export({ type: 'spki', format: 'pem' });
+  const destination = mkdtempSync(path.join(tmpdir(), 'app-artifact-attest-'));
+  const previous = {
+    key: process.env.APP_ARTIFACT_ATTESTATION_PRIVATE_KEY,
+    id: process.env.APP_ARTIFACT_ATTESTATION_KEY_ID,
+    pub: process.env.APP_ARTIFACT_ATTESTATION_PUBLIC_KEY,
+  };
+  process.env.APP_ARTIFACT_ATTESTATION_PRIVATE_KEY = privatePem;
+  process.env.APP_ARTIFACT_ATTESTATION_KEY_ID = 'test-key';
+  process.env.APP_ARTIFACT_ATTESTATION_PUBLIC_KEY = publicPem;
+  try {
+    const directory = mkdtempSync(path.join(tmpdir(), 'app-artifact-tar-'));
+    const tarPath = path.join(directory, 'dist.tar.gz');
+    writeFileSync(tarPath, packTarGz(bundleFiles()));
+    const published = await publishBundleArtifact({
+      tarPath,
+      destination,
+      appId: 'example',
+      packageName: '@example/app',
+      appVersion: '1.2.3',
+      sourceRepo: 'https://example.invalid/nocobase.git',
+      sourceBranch: 'main',
+      sourceCommit: COMMIT,
+      buildRunId: 'ci-test',
+      buildTimestamp: '2026-11-30T00:00:00.000Z',
+      nodeVersion: process.version,
+      pnpmVersion: '11.11.0',
+      templatePackage: '@nocobase/app-template-default',
+      templateVersion: '1.0.0-beta.93',
+      catalog: {
+        schemaVersion: 1,
+        sourceCommit: COMMIT,
+        apps: [{ appId: 'example' }],
+      },
+      buildAttestation: {
+        repository: 'nocobase/nocobase',
+        branch: 'main',
+        commitSha: COMMIT,
+        builder: 'ci',
+        workflowId: 'v3-app-artifact-attestation.yml',
+        buildTimestamp: '2026-11-30T00:00:00.000Z',
+      },
+    });
+    rmSync(directory, { recursive: true, force: true });
+    const attestation = published.manifest.buildAttestation;
+    assert.equal(attestation.artifactSha256, published.artifactDigest);
+    assert.equal(attestation.keyId, 'test-key');
+    assert.equal(typeof attestation.signature, 'string');
+    assert.ok(attestation.signature.length > 0);
+    assert.deepEqual(await verifyArtifactDirectory(destination), []);
+    attestation.signature = Buffer.from('not-the-signature').toString('base64');
+    writeFileSync(
+      path.join(destination, 'manifest.json'),
+      `${JSON.stringify(published.manifest, null, 2)}\n`,
+    );
+    const errors = await verifyArtifactDirectory(destination);
+    assert.ok(errors.some((error) => error.includes('signature')));
+  } finally {
+    for (const [name, value] of [
+      ['APP_ARTIFACT_ATTESTATION_PRIVATE_KEY', previous.key],
+      ['APP_ARTIFACT_ATTESTATION_KEY_ID', previous.id],
+      ['APP_ARTIFACT_ATTESTATION_PUBLIC_KEY', previous.pub],
+    ]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(destination, { recursive: true, force: true });
   }
 });

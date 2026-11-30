@@ -1,0 +1,61 @@
+name: V3 app artifact attestation
+
+# Builds one application artifact, fills the CI build attestation, signs it with
+# an ephemeral key, and verifies the signature. Dispatched by hand.
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Catalog app key to build, attest, and verify
+        required: true
+        default: meeting
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-artifact-attestation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  attest:
+    name: Build, attest, and verify an app artifact
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build, attest, and verify the app artifact
+        env:
+          APP_KEY: ${{ inputs.app }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { generateKeyPairSync } from 'node:crypto';
+          import { writeFileSync } from 'node:fs';
+          const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+          const dir = process.env.RUNNER_TEMP;
+          writeFileSync(`${dir}/attest.key`, privateKey.export({ type: 'pkcs8', format: 'pem' }));
+          writeFileSync(`${dir}/attest.pub`, publicKey.export({ type: 'spki', format: 'pem' }));
+          EOF
+          export APP_ARTIFACT_ATTESTATION_PRIVATE_KEY="$(cat "$RUNNER_TEMP/attest.key")"
+          export APP_ARTIFACT_ATTESTATION_PUBLIC_KEY="$(cat "$RUNNER_TEMP/attest.pub")"
+          export APP_ARTIFACT_ATTESTATION_KEY_ID="ci-ephemeral"
+          node scripts/build-app-artifact.mjs --app "$APP_KEY"
+          node scripts/verify-app-artifact.mjs --app "$APP_KEY"

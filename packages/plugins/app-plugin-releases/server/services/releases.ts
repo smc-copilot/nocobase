@@ -190,6 +190,18 @@ export interface ReleasesServiceOptions {
   readonly variables: VariableStore;
   /** Seals what a deployment keeps of its variables and its first administrator. */
   readonly secrets?: ReleasesSecrets;
+  /**
+   * Optional managed-operation gate. Unbound, lifecycle methods are unchanged.
+   */
+  readonly managedOperationGate?: {
+    assertAllowed(input: {
+      readonly appId: string;
+      readonly action: 'deploy' | 'rollback' | 'start' | 'stop' | 'restart';
+      readonly releaseId?: string;
+      readonly environmentId: string;
+      readonly actor: { readonly userId: string | null; readonly kind: string };
+    }): Promise<void>;
+  };
   readonly logger?: Logger;
 }
 
@@ -1547,6 +1559,12 @@ export class ReleasesService {
       app.environmentId,
     );
     await this.authorizeDeploy(caller, app, environment);
+    await this.assertManagedOperation(
+      caller,
+      app,
+      'deploy',
+      input.releaseId.trim(),
+    );
     const fingerprint = sha256(
       JSON.stringify({
         releaseId: input.releaseId,
@@ -1603,12 +1621,14 @@ export class ReleasesService {
       app.environmentId,
     );
     await this.authorizeDeploy(caller, app, environment);
+    await this.assertManagedOperation(caller, app, 'rollback');
     return await this.withLock(`publish:${appId}`, async () => {
       const target = await this.requireRollbackTarget(
         appId,
         input.deploymentId,
       );
       const release = await this.requireRelease(appId, target.releaseId);
+      await this.assertManagedOperation(caller, app, 'rollback', release.id);
       return await this.startDeployment(
         caller,
         await this.requireApp(appId),
@@ -1638,6 +1658,12 @@ export class ReleasesService {
       );
     return await this.withLock(`publish:${appId}`, async () => {
       const app = await this.requireApp(appId);
+      await this.assertManagedOperation(
+        approver,
+        app,
+        options.kind === 'rollback' ? 'rollback' : 'deploy',
+        releaseId,
+      );
       if (options.kind === 'rollback' && options.rollbackTargetDeploymentId)
         await this.requireRollbackTarget(
           appId,
@@ -1837,6 +1863,13 @@ export class ReleasesService {
       await this.waitForAppDeployments(appId);
       const app = await this.requireApp(appId);
       await this.options.guard.requireApp(caller, 'operate', app);
+      const current = await this.currentDeployment(app);
+      await this.assertManagedOperation(
+        caller,
+        app,
+        'start',
+        current?.releaseId,
+      );
       const deployment = await this.currentDeployment(app);
       if (!deployment)
         throw new ReleasesError(
@@ -1870,6 +1903,13 @@ export class ReleasesService {
       await this.waitForAppDeployments(appId);
       const app = await this.requireApp(appId);
       await this.options.guard.requireApp(caller, 'operate', app);
+      const current = await this.currentDeployment(app);
+      await this.assertManagedOperation(
+        caller,
+        app,
+        'stop',
+        current?.releaseId,
+      );
       if (!(await this.currentDeployment(app)))
         throw new ReleasesError(
           'App is not deployed.',
@@ -1896,6 +1936,13 @@ export class ReleasesService {
       await this.waitForAppDeployments(appId);
       const app = await this.requireApp(appId);
       await this.options.guard.requireApp(caller, 'operate', app);
+      const current = await this.currentDeployment(app);
+      await this.assertManagedOperation(
+        caller,
+        app,
+        'restart',
+        current?.releaseId,
+      );
       if (!(await this.currentDeployment(app)))
         throw new ReleasesError(
           'App is not deployed.',
@@ -2108,6 +2155,27 @@ export class ReleasesService {
    * The deploy rules: `deploy` on the App, plus environment approval eligibility for direct deployment to a protected environment.
    * Other deployers use a deployment request (`DeploymentRequestService.create`).
    */
+  /**
+   * Asks the optional managed-operation gate before a lifecycle mutation.
+   * No gate means the native path, including unmanaged applications.
+   */
+  private async assertManagedOperation(
+    caller: Caller,
+    app: AppRecord,
+    action: 'deploy' | 'rollback' | 'start' | 'stop' | 'restart',
+    releaseId?: string,
+  ): Promise<void> {
+    const gate = this.options.managedOperationGate;
+    if (!gate) return;
+    await gate.assertAllowed({
+      appId: app.id,
+      action,
+      environmentId: app.environmentId,
+      actor: { userId: caller.userId, kind: caller.kind },
+      ...(releaseId ? { releaseId } : {}),
+    });
+  }
+
   public async authorizeDeploy(
     caller: Caller,
     app: AppRecord,

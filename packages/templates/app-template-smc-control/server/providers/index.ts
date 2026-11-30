@@ -1,4 +1,5 @@
 import EnterpriseDeploymentAccessProvider from './enterprise-deployment-access.js';
+import EnterpriseDeploymentGateProvider from './enterprise-deployment-gate.js';
 import EnterpriseDeploymentReleasesProvider from './enterprise-deployment-releases.js';
 import NotificationManagementProvider from './notification-management.js';
 import ReleasesAccessProvider from './releases-access.js';
@@ -10,6 +11,7 @@ const serviceProviders: readonly ApplicationServiceProviderConstructor[] = [
   NotificationManagementProvider,
   // Bind Releases into enterprise-deployment before that plugin's provider runs.
   EnterpriseDeploymentReleasesProvider,
+  EnterpriseDeploymentGateProvider,
   ReleasesAccessProvider,
   EnterpriseDeploymentAccessProvider,
 ];

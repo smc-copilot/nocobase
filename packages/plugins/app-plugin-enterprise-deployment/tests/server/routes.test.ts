@@ -17,6 +17,7 @@ import type { EnterpriseDeploymentService } from '../../server/services/enterpri
 import {
   enterpriseDeploymentAccessToken,
   enterpriseDeploymentServiceToken,
+  type EnterpriseDeploymentAccess,
 } from '../../server/tokens.js';
 
 describe('enterprise deployment routes', () => {
@@ -67,6 +68,59 @@ describe('enterprise deployment routes', () => {
     expect(router.service).not.toHaveBeenCalled();
   });
 
+  it('passes the resolved binding into allows and filters the list', async () => {
+    const allows = vi.fn(async () => true);
+    const visibleBindingIds = vi.fn(async () => ['bind-1']);
+    const listBindings = vi.fn(async () => ({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 20,
+    }));
+    const router = await createRouter({
+      authenticated: true,
+      allowed: true,
+      allows,
+      visibleBindingIds,
+      listBindings,
+    });
+
+    const listed = await router.request('/enterpriseDeployment/bindings');
+    expect(listed.status).toBe(200);
+    expect(allows).toHaveBeenCalledWith({
+      userId: 'user-1',
+      action: 'view',
+    });
+    expect(visibleBindingIds).toHaveBeenCalledWith('user-1');
+    expect(listBindings).toHaveBeenCalledWith(
+      expect.objectContaining({ visibleBindingIds: ['bind-1'] }),
+    );
+
+    const operated = await router.request(
+      '/enterpriseDeployment/bindings/bind-9/operations',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'idempotency-key': 'op-1',
+        },
+        body: JSON.stringify({
+          type: 'stop',
+          expectedRevision: 1,
+          parameters: { reason: 'hold' },
+        }),
+      },
+    );
+    expect(operated.status).not.toBe(401);
+    expect(allows).toHaveBeenCalledWith({
+      userId: 'user-1',
+      action: 'operate',
+      bindingId: 'bind-9',
+      appId: 'meeting',
+      environmentId: 'env-test',
+    });
+  });
+
   it('declares every route', async () => {
     const router = await createRouter({ authenticated: true, allowed: true });
     expect(findUndeclaredApiRoutes(router)).toEqual([]);
@@ -80,9 +134,17 @@ describe('enterprise deployment routes', () => {
 async function createRouter(options: {
   authenticated: boolean;
   allowed: boolean;
+  allows?: EnterpriseDeploymentAccess['allows'];
+  visibleBindingIds?: EnterpriseDeploymentAccess['visibleBindingIds'];
+  listBindings?: EnterpriseDeploymentService['listBindings'];
 }) {
   const container = new ServiceContainer();
   const service = vi.fn();
+  const getBinding = vi.fn(async (bindingId: string) => ({
+    bindingId,
+    logicalAppId: 'meeting',
+    environmentId: 'env-test',
+  }));
   container.instance(authenticationToken, {
     required: () => async (context, next) => {
       if (!options.authenticated) {
@@ -98,10 +160,21 @@ async function createRouter(options: {
     },
   } as unknown as Authorization);
   container.instance(enterpriseDeploymentAccessToken, {
-    allows: async () => options.allowed,
+    allows: options.allows ?? (async () => options.allowed),
+    ...(options.visibleBindingIds
+      ? { visibleBindingIds: options.visibleBindingIds }
+      : {}),
   });
   container.instance(enterpriseDeploymentServiceToken, {
     createBinding: service,
+    getBinding,
+    listBindings:
+      options.listBindings ??
+      (async () => ({ items: [], total: 0, page: 1, pageSize: 20 })),
+    getOperation: async (operationId: string) => ({
+      operationId,
+      bindingId: 'bind-1',
+    }),
   } as unknown as EnterpriseDeploymentService);
   const router = await apiRoutes.createRouter({
     appName: 'test',

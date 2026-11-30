@@ -2,6 +2,10 @@ import type { DatabaseConnection } from '@nocobase/db';
 
 import { hubError } from '../errors.js';
 import type { ActorContext, Page, PageQuery } from '../model.js';
+import {
+  attestationPublicKeyFromEnv,
+  verifyBuildAttestationSignature,
+} from './build-attestation.js';
 import { pageWindow } from '../model.js';
 import {
   readJson,
@@ -38,10 +42,30 @@ export type ReleaseAdmissionCheckName =
 export type ReleaseVersionRelation =
   'initial' | 'upgrade' | 'same' | 'downgrade';
 
+/** An approved decision is valid for five minutes, then it must be evaluated again. */
+export const ADMISSION_DECISION_TTL_MS: number = 5 * 60 * 1000;
+
+/**
+ * Facts Control assembles on the server and sends to the Hub.
+ *
+ * Evidence refs (`publisher.decisionRef`, `approval.requestRef`,
+ * `host.evidence`, and a signed `buildAttestation` object) are the facts the
+ * Hub trusts. Caller booleans (`permitted`, `approved`, `healthy`,
+ * `capacityOk`, `buildAttestation.verified`) remain only so an older caller
+ * still receives a defined result. Control must send the refs. A missing ref
+ * and a missing boolean both fail that check. A partial attestation object
+ * fails even when `verified` is true.
+ */
 export interface ReleaseAdmissionInput {
   readonly deploymentId: string;
+  readonly operationId?: string;
+  readonly bindingId?: string;
+  /** Alias of `targetReleaseId` for the decision binding. */
+  readonly releaseId?: string;
   readonly targetReleaseId?: string;
   readonly versionRelation?: ReleaseVersionRelation;
+  /** Hash of the Hub policy the decision is bound to. A different hash is a new decision. */
+  readonly policyHash?: string;
   readonly policy?: {
     readonly repository?: string;
     readonly branch?: string;
@@ -61,22 +85,59 @@ export interface ReleaseAdmissionInput {
       readonly digest?: string;
     };
     readonly buildAttestation?: {
+      /** Transitional. Ignored when the attestation object is structured. */
       readonly verified?: boolean;
       readonly source?: string;
+      readonly repository?: string;
+      readonly branch?: string;
+      readonly commitSha?: string;
+      readonly packageName?: string;
+      readonly appId?: string;
+      readonly buildVersion?: string;
+      readonly artifactSha256?: string;
+      readonly builder?: string;
+      readonly workflowId?: string;
+      readonly buildTimestamp?: string;
+      readonly signature?: string;
+      readonly keyId?: string;
     };
   };
   readonly host?: {
     readonly hostId?: string;
+    /** Transitional. `evidence` wins when it is present. */
     readonly healthy?: boolean;
+    /** Transitional. `evidence` wins when it is present. */
     readonly capacityOk?: boolean;
+    readonly evidence?: {
+      readonly status?: string;
+      readonly observedAt?: string;
+      readonly capacity?: string;
+    };
   };
   readonly publisher?: {
     readonly actorId?: string;
+    /** Transitional. `decisionRef` wins when it is present. */
     readonly permitted?: boolean;
+    readonly decisionRef?: {
+      readonly assignmentId?: string;
+      readonly bindingId?: string;
+    };
   };
   readonly approval?: {
     readonly approvalId?: string;
+    /** Transitional. `requestRef` wins when it is present. */
     readonly approved?: boolean;
+    /**
+     * Server-assembled. `false` means this environment does not require
+     * approval. Omitted means the approval fact is required.
+     */
+    readonly required?: boolean;
+    readonly requestRef?: {
+      readonly requestId?: string;
+      readonly decision?: 'approved' | 'rejected' | 'cancelled';
+      readonly approverId?: string;
+      readonly decidedAt?: string;
+    };
   };
   readonly migration?: {
     readonly risk?: string;
@@ -91,9 +152,23 @@ export interface AdmissionCheckView {
   readonly detail: string;
 }
 
+export interface AdmissionBindingKeys {
+  readonly operationId: string | null;
+  readonly bindingId: string | null;
+  readonly releaseId: string | null;
+  readonly artifactDigest: string | null;
+  readonly policyHash: string | null;
+}
+
 export interface AdmissionDecisionView {
   readonly decisionId: string;
   readonly deploymentId: string;
+  readonly operationId: string | null;
+  readonly bindingId: string | null;
+  readonly releaseId: string | null;
+  readonly artifactDigest: string | null;
+  readonly policyHash: string | null;
+  readonly expiresAt: string | null;
   readonly input: Record<string, unknown>;
   readonly checks: readonly AdmissionCheckView[];
   readonly outcome: 'approved' | 'rejected';
@@ -151,12 +226,50 @@ export class ReleaseAdmissionService {
         'A deployment needs an id.',
       );
     }
+    const keys = bindingKeys(input);
     return this.runtime.transaction(async (connection) => {
+      if (keys.operationId) {
+        const prior = await this.latestForOperation(
+          keys.operationId,
+          connection,
+        );
+        if (prior && !decisionExpired(prior, this.runtime.now())) {
+          if (!sameBinding(prior, keys) && str(prior.outcome) === 'approved') {
+            throw hubError(
+              'FAILED_PRECONDITION',
+              'IDENTITY_HUB_ADMISSION_DECISION_REUSE',
+              'An approved admission decision cannot be reused for a different operation, release, digest, or policy.',
+            );
+          }
+          if (sameBinding(prior, keys) && bindingComplete(keys)) {
+            const snapshot = await this.loadRegistry(deploymentId, connection);
+            const checks = evaluateReleaseChecks(snapshot, input);
+            const failed = checks.filter((item) => !item.pass);
+            const outcome =
+              failed.length === 0 && bindingComplete(keys)
+                ? 'approved'
+                : 'rejected';
+            if (
+              outcome ===
+              (str(prior.outcome) === 'approved' ? 'approved' : 'rejected')
+            ) {
+              return toDecision(prior);
+            }
+          }
+        }
+      }
       const snapshot = await this.loadRegistry(deploymentId, connection);
       const checks = evaluateReleaseChecks(snapshot, input);
       const failed = checks.filter((item) => !item.pass);
-      const outcome = failed.length === 0 ? 'approved' : 'rejected';
-      const reason = outcome === 'approved' ? null : summarize(failed);
+      const checksPass = failed.length === 0;
+      const outcome =
+        checksPass && bindingComplete(keys) ? 'approved' : 'rejected';
+      const reason =
+        outcome === 'approved'
+          ? null
+          : !checksPass
+            ? summarize(failed)
+            : 'DECISION_BINDING_INCOMPLETE: operationId, bindingId, releaseId, artifactDigest, and policyHash are required.';
       const decisionId = this.runtime.id();
       const now = this.runtime.now();
       const storedInput = redactSecrets(input) as Record<string, unknown>;
@@ -165,6 +278,12 @@ export class ReleaseAdmissionService {
         .values({
           decisionId,
           deploymentId,
+          operationId: keys.operationId,
+          bindingId: keys.bindingId,
+          releaseId: keys.releaseId,
+          artifactDigest: keys.artifactDigest,
+          policyHash: keys.policyHash,
+          expiresAt: new Date(now.getTime() + ADMISSION_DECISION_TTL_MS),
           input: writeJson(storedInput),
           checks: writeJson(checks),
           outcome,
@@ -233,6 +352,19 @@ export class ReleaseAdmissionService {
       page: window.page,
       pageSize: window.pageSize,
     };
+  }
+
+  private async latestForOperation(
+    operationId: string,
+    connection: DatabaseConnection,
+  ): Promise<Record<string, unknown> | undefined> {
+    const row = await connection.query
+      .selectFrom(tables.admissionDecisions)
+      .selectAll()
+      .where('operationId', '=', operationId)
+      .orderBy('createdAt', 'desc')
+      .executeTakeFirst();
+    return row;
   }
 
   private async loadRegistry(
@@ -483,32 +615,57 @@ function trustedSource(
       'Allowed artifact sources are not configured.',
     );
   }
-  if (attestation?.verified !== true) {
+  const structured = attestationShape(attestation);
+  if (structured !== 'present' || !attestation) {
     return check(
       'trustedSource',
       false,
-      'Build attestation is missing or not verified.',
+      'Build attestation is missing or incomplete. A verified flag is not evidence.',
     );
   }
-  if (attested && trusted && attested !== trusted) {
+  const digest = filled(input.artifact?.artifactDigest);
+  const attestedDigest = filled(attestation.artifactSha256);
+  if (!digest || attestedDigest !== digest) {
+    return check(
+      'trustedSource',
+      false,
+      'Attested artifact digest does not match the artifact digest.',
+    );
+  }
+  const repository = filled(attestation.repository);
+  if (!repository || !allowed.includes(repository)) {
+    return check(
+      'trustedSource',
+      false,
+      'Attested repository is not an allowed artifact source.',
+    );
+  }
+  const publicKey = attestationPublicKeyFromEnv();
+  if (!publicKey) {
+    return check(
+      'trustedSource',
+      false,
+      'Trusted attestation public key is not configured.',
+    );
+  }
+  if (!verifyBuildAttestationSignature(attestation, publicKey)) {
+    return check(
+      'trustedSource',
+      false,
+      'Build attestation signature is not valid.',
+    );
+  }
+  if (attested && trusted && attested !== trusted && attested !== repository) {
     return check(
       'trustedSource',
       false,
       'Attested source does not match the trusted source.',
     );
   }
-  const source = attested ?? trusted;
-  if (!source || !allowed.includes(source)) {
-    return check(
-      'trustedSource',
-      false,
-      'Artifact source is not in the allowed artifact sources.',
-    );
-  }
   return check(
     'trustedSource',
     true,
-    'Build attestation is verified and the source is allowed.',
+    'Build attestation signature is valid and the repository is allowed.',
   );
 }
 
@@ -643,46 +800,71 @@ function hostHealthy(
   if (!allowed.includes(hostId)) {
     return check('hostHealthy', false, 'Host is not in the allowed hosts.');
   }
-  if (input.host?.healthy !== true || input.host?.capacityOk !== true) {
+  const evidence = input.host?.evidence;
+  const status = filled(evidence?.status);
+  const observedAt = filled(evidence?.observedAt);
+  const capacity = filled(evidence?.capacity);
+  const healthy = status === 'healthy' || status === 'running';
+  const capacityOk = capacity === 'ok' || capacity === 'available';
+  if (!evidence || !observedAt || !healthy || !capacityOk) {
     return check(
       'hostHealthy',
       false,
-      'Host health or capacity evidence is missing or false.',
+      'Host evidence is missing, unhealthy, or without capacity.',
     );
   }
   return check(
     'hostHealthy',
     true,
-    'Host is allowed, healthy, and has capacity.',
+    'Host evidence is allowed, healthy, and has capacity.',
   );
 }
 
 function publisherPermission(input: ReleaseAdmissionInput): AdmissionCheckView {
   const actorId = filled(input.publisher?.actorId);
-  if (!actorId || input.publisher?.permitted !== true) {
+  const ref = input.publisher?.decisionRef;
+  if (ref) {
+    if (actorId && filled(ref.assignmentId) && filled(ref.bindingId)) {
+      return check(
+        'publisherPermission',
+        true,
+        'Publisher decision ref grants release permission.',
+      );
+    }
     return check(
       'publisherPermission',
       false,
-      'Publisher release permission is missing or denied.',
+      'Publisher decision ref is missing or incomplete.',
     );
   }
   return check(
     'publisherPermission',
-    true,
-    'Publisher evidence grants release permission.',
+    false,
+    'Publisher release permission is missing or denied.',
   );
 }
 
 function approvalPresent(input: ReleaseAdmissionInput): AdmissionCheckView {
-  const approvalId = filled(input.approval?.approvalId);
-  if (!approvalId || input.approval?.approved !== true) {
+  if (input.approval?.required === false) {
     return check(
       'approvalPresent',
-      false,
-      'Required approval is missing or not approved.',
+      true,
+      'Approval is not required for this environment.',
     );
   }
-  return check('approvalPresent', true, 'Required approval is present.');
+  const ref = input.approval?.requestRef;
+  if (
+    filled(ref?.requestId) &&
+    ref?.decision === 'approved' &&
+    filled(ref.approverId)
+  ) {
+    return check('approvalPresent', true, 'Approval request ref is approved.');
+  }
+  return check(
+    'approvalPresent',
+    false,
+    'Required approval is missing or not approved.',
+  );
 }
 
 function migrationDeclared(input: ReleaseAdmissionInput): AdmissionCheckView {
@@ -759,11 +941,91 @@ function stringList(value: unknown): readonly string[] {
   return parsed.filter((item): item is string => typeof item === 'string');
 }
 
+function bindingComplete(keys: AdmissionBindingKeys): boolean {
+  return Boolean(
+    keys.operationId &&
+    keys.bindingId &&
+    keys.releaseId &&
+    keys.artifactDigest &&
+    keys.policyHash,
+  );
+}
+
+function bindingKeys(input: ReleaseAdmissionInput): AdmissionBindingKeys {
+  return {
+    operationId: filled(input.operationId) ?? null,
+    bindingId: filled(input.bindingId) ?? null,
+    releaseId: filled(input.targetReleaseId) ?? filled(input.releaseId) ?? null,
+    artifactDigest: filled(input.artifact?.artifactDigest) ?? null,
+    policyHash: filled(input.policyHash) ?? null,
+  };
+}
+
+function sameBinding(
+  row: Record<string, unknown>,
+  keys: AdmissionBindingKeys,
+): boolean {
+  return (
+    strOrNull(row.operationId) === keys.operationId &&
+    strOrNull(row.bindingId) === keys.bindingId &&
+    strOrNull(row.releaseId) === keys.releaseId &&
+    strOrNull(row.artifactDigest) === keys.artifactDigest &&
+    strOrNull(row.policyHash) === keys.policyHash
+  );
+}
+
+function decisionExpired(row: Record<string, unknown>, now: Date): boolean {
+  if (row.expiresAt == null) return true;
+  const expiresAt = toDate(row.expiresAt);
+  if (Number.isNaN(expiresAt.getTime())) return true;
+  return expiresAt.getTime() <= now.getTime();
+}
+
+type AttestationShape = 'absent' | 'incomplete' | 'present';
+
+function attestationShape(
+  attestation:
+    | NonNullable<
+        NonNullable<ReleaseAdmissionInput['artifact']>['buildAttestation']
+      >
+    | undefined,
+): AttestationShape {
+  if (!attestation) return 'absent';
+  const markers = [
+    attestation.repository,
+    attestation.commitSha,
+    attestation.signature,
+    attestation.keyId,
+    attestation.artifactSha256,
+    attestation.builder,
+    attestation.workflowId,
+  ];
+  if (!markers.some((value) => filled(value))) return 'absent';
+  const required = [
+    attestation.repository,
+    attestation.commitSha,
+    attestation.artifactSha256,
+    attestation.signature,
+    attestation.keyId,
+  ];
+  return required.every((value) => filled(value)) ? 'present' : 'incomplete';
+}
+
 function toDecision(row: Record<string, unknown>): AdmissionDecisionView {
   const outcome = str(row.outcome) === 'approved' ? 'approved' : 'rejected';
+  const expiresAt = row.expiresAt == null ? null : toDate(row.expiresAt);
   return {
     decisionId: str(row.decisionId),
     deploymentId: str(row.deploymentId),
+    operationId: strOrNull(row.operationId),
+    bindingId: strOrNull(row.bindingId),
+    releaseId: strOrNull(row.releaseId),
+    artifactDigest: strOrNull(row.artifactDigest),
+    policyHash: strOrNull(row.policyHash),
+    expiresAt:
+      expiresAt && !Number.isNaN(expiresAt.getTime())
+        ? expiresAt.toISOString()
+        : null,
     input: readJson<Record<string, unknown>>(row.input, {}),
     checks: readJson<AdmissionCheckView[]>(row.checks, []),
     outcome,

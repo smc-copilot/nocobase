@@ -10,6 +10,7 @@ import {
   PERSON_STATUSES,
   PROVIDER_TYPES,
   REGISTRY_STATUSES,
+  RUNTIME_STATUSES,
 } from '../model.js';
 
 const page = z.coerce.number().int().min(1).default(1);
@@ -445,10 +446,51 @@ export const DeploymentSchema: z.ZodType = z
     configProfile: z.string().nullable(),
     status: z.enum(REGISTRY_STATUSES),
     metadata: jsonObject,
+    runtime: z
+      .object({
+        status: z.string().nullable(),
+        deploymentId: z.string().nullable(),
+        releaseId: z.string().nullable(),
+        hostId: z.string().nullable(),
+        version: z.string().nullable(),
+        observedAt: z.iso.datetime().nullable(),
+        operationId: z.string().nullable(),
+        revision: z.number().int().nullable(),
+        eventSequence: z.number().int().nullable(),
+        errorCode: z.string().nullable(),
+        errorMessage: z.string().nullable(),
+      })
+      .meta({ ref: 'IdentityHubDeploymentRuntime' }),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
   })
   .meta({ ref: 'IdentityHubDeployment' });
+
+export const RuntimeWritebackBodySchema: z.ZodType = z
+  .object({
+    appId: z.string().min(1),
+    bindingId: z.string().min(1),
+    operationId: z.string().min(1),
+    operationRevision: z.number().int().positive(),
+    eventSequence: z.number().int().positive(),
+    runtimeStatus: z.enum(RUNTIME_STATUSES),
+    releaseId: z.string().nullable(),
+    releasesDeploymentId: z.string().nullable(),
+    hostId: z.string().nullable(),
+    version: z.string().nullable(),
+    observedAt: z.iso.datetime(),
+    operationOutcome: z.enum([
+      'succeeded',
+      'failed',
+      'cancelled',
+      'needsReview',
+    ]),
+    operationType: z.string().min(1).max(32),
+    applyCurrentRelease: z.boolean(),
+    errorCode: z.string().max(128).nullable(),
+    errorMessage: z.string().max(1024).nullable(),
+  })
+  .meta({ ref: 'IdentityHubRuntimeWriteback' });
 
 export const GrantMembershipSchema: z.ZodType = z
   .object({
@@ -880,13 +922,35 @@ const admissionManifest = z.strictObject({
 });
 
 const admissionAttestation = z.strictObject({
+  /** Transitional. A structured attestation object is the evidence. */
   verified: z.boolean().optional(),
   source: z.string().optional(),
+  repository: z.string().optional(),
+  branch: z.string().optional(),
+  commitSha: z.string().optional(),
+  packageName: z.string().optional(),
+  appId: z.string().optional(),
+  buildVersion: z.string().optional(),
+  artifactSha256: z.string().optional(),
+  builder: z.string().optional(),
+  workflowId: z.string().optional(),
+  buildTimestamp: z.string().optional(),
+  signature: z.string().optional(),
+  keyId: z.string().optional(),
 });
 
+/**
+ * Control sends server-assembled evidence refs. Caller booleans remain so an
+ * older body still validates. The Hub fails a check when both the ref and the
+ * transitional boolean are missing.
+ */
 export const EvaluateReleaseAdmissionSchema: z.ZodType = z
   .strictObject({
     deploymentId: z.string().min(1),
+    operationId: z.string().min(1).optional(),
+    bindingId: z.string().min(1).optional(),
+    releaseId: z.string().min(1).optional(),
+    policyHash: z.string().min(1).optional(),
     targetReleaseId: z.string().optional(),
     versionRelation: z
       .enum(['initial', 'upgrade', 'same', 'downgrade'])
@@ -916,18 +980,40 @@ export const EvaluateReleaseAdmissionSchema: z.ZodType = z
         hostId: z.string().optional(),
         healthy: z.boolean().optional(),
         capacityOk: z.boolean().optional(),
+        evidence: z
+          .strictObject({
+            status: z.string().optional(),
+            observedAt: z.string().optional(),
+            capacity: z.string().optional(),
+          })
+          .optional(),
       })
       .optional(),
     publisher: z
       .strictObject({
         actorId: z.string().optional(),
         permitted: z.boolean().optional(),
+        decisionRef: z
+          .strictObject({
+            assignmentId: z.string().optional(),
+            bindingId: z.string().optional(),
+          })
+          .optional(),
       })
       .optional(),
     approval: z
       .strictObject({
         approvalId: z.string().optional(),
         approved: z.boolean().optional(),
+        required: z.boolean().optional(),
+        requestRef: z
+          .strictObject({
+            requestId: z.string().optional(),
+            decision: z.enum(['approved', 'rejected', 'cancelled']).optional(),
+            approverId: z.string().optional(),
+            decidedAt: z.string().optional(),
+          })
+          .optional(),
       })
       .optional(),
     migration: z
@@ -952,6 +1038,12 @@ export const AdmissionDecisionSchema: z.ZodType = z
   .object({
     decisionId: z.string(),
     deploymentId: z.string(),
+    operationId: z.string().nullable(),
+    bindingId: z.string().nullable(),
+    releaseId: z.string().nullable(),
+    artifactDigest: z.string().nullable(),
+    policyHash: z.string().nullable(),
+    expiresAt: z.iso.datetime().nullable(),
     input: z.record(z.string(), z.unknown()),
     checks: z.array(AdmissionCheckSchema),
     outcome: z.enum(['approved', 'rejected']),

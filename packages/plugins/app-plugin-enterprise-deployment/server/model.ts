@@ -49,6 +49,51 @@ export const ACTIVE_OPERATION_STATES = [
 
 export const RETRYABLE_OPERATION_STATES = ['failed', 'needsReview'] as const;
 
+/** Types this release executes. The others return OPERATION_TYPE_NOT_SUPPORTED. */
+export const EXECUTABLE_OPERATION_TYPES = [
+  'deploy',
+  'upgrade',
+  'rollback',
+  'start',
+  'stop',
+  'restart',
+] as const;
+export type ExecutableOperationType =
+  (typeof EXECUTABLE_OPERATION_TYPES)[number];
+
+export function isExecutableOperationType(
+  type: string,
+): type is ExecutableOperationType {
+  return (EXECUTABLE_OPERATION_TYPES as readonly string[]).includes(type);
+}
+
+const OPERATION_TRANSITIONS: Readonly<
+  Record<OperationState, readonly OperationState[]>
+> = {
+  pending: ['running', 'failed', 'cancelled'],
+  running: [
+    'waitingApproval',
+    'succeeded',
+    'failed',
+    'cancelled',
+    'needsReview',
+  ],
+  waitingApproval: ['running', 'failed', 'cancelled'],
+  needsReview: ['running', 'succeeded', 'failed', 'pending', 'cancelled'],
+  failed: ['pending'],
+  succeeded: [],
+  cancelled: [],
+};
+
+/** Same-state writes renew a lease or refresh refs. Other moves follow the matrix. */
+export function canTransition(
+  from: OperationState,
+  to: OperationState,
+): boolean {
+  if (from === to) return true;
+  return OPERATION_TRANSITIONS[from].includes(to);
+}
+
 export const ENTERPRISE_DEPLOYMENT_ACTIONS = [
   'view',
   'manage',
@@ -60,6 +105,21 @@ export type EnterpriseDeploymentAction =
 export const RESOURCE_TYPE = 'enterpriseDeployment';
 export const RESOURCE_ID = 'enterpriseDeployment';
 
+/** Hub facts accepted when the binding was created. */
+export interface HubPolicySnapshot {
+  readonly deploymentId: string;
+  readonly appId: string;
+  readonly environment: string;
+  readonly status: string;
+  readonly releaseEligible: boolean;
+  readonly appReleaseEligible: boolean;
+  readonly allowedHosts: readonly string[];
+  readonly allowedArtifactSources: readonly string[];
+  readonly identityMode: string | null;
+  readonly configProfile: string | null;
+  readonly hostScopeId: string;
+}
+
 export interface BindingView {
   readonly bindingId: string;
   readonly logicalAppId: string;
@@ -67,6 +127,8 @@ export interface BindingView {
   readonly releaseAppId: string | null;
   readonly hostScopeId: string;
   readonly hubDeploymentId: string | null;
+  readonly hubEnvironment: string | null;
+  readonly hubPolicySnapshot: HubPolicySnapshot | null;
   readonly identityMode: IdentityMode;
   readonly identityState: IdentityState;
   readonly configRevision: number;
@@ -113,6 +175,8 @@ export interface CreateBindingInput {
   readonly publicBaseUrl: string;
   readonly releaseAppId?: string;
   readonly configProfileId?: string;
+  /** Required when identityMode is enterprise. Forbidden when it is local. */
+  readonly hubDeploymentId?: string;
 }
 
 export interface AdoptConflict {
@@ -157,4 +221,27 @@ export interface CreateOperationInput {
 export interface RetryOperationInput {
   readonly expectedRevision: number;
   readonly reason: string;
+}
+
+/** Assignment role stored on a binding. It is not the Permission Set key. */
+export const PUBLISHER_ASSIGNMENT_ROLES = ['publisher', 'observer'] as const;
+export type PublisherAssignmentRole =
+  (typeof PUBLISHER_ASSIGNMENT_ROLES)[number];
+
+export interface PublisherAssignmentView {
+  readonly assignmentId: string;
+  readonly bindingId: string;
+  readonly userId: string;
+  readonly role: PublisherAssignmentRole;
+  readonly grantedBy: string | null;
+  readonly grantedAt: string;
+  readonly revokedAt: string | null;
+  readonly revision: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface GrantPublisherInput {
+  readonly userId: string;
+  readonly role: PublisherAssignmentRole;
 }

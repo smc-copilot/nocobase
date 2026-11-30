@@ -169,3 +169,30 @@ export const releasesEventsToken: ServiceToken<ReleasesEvents> =
 /** The plugin's services, for an application that calls them in process (a preview service, a CLI command). */
 export const releasesToken: ServiceToken<Releases> =
   createServiceToken<Releases>('@nocobase/app-plugin-releases/releases');
+
+/** Lifecycle action a managed-operation gate may allow or refuse. */
+export type ManagedOperationAction =
+  'deploy' | 'rollback' | 'start' | 'stop' | 'restart';
+
+/**
+ * Optional gate the assembling application binds. Unbound, deploy, rollback,
+ * start, stop, and restart keep their native behavior. A bound gate decides
+ * whether a release application is managed and whether this call may proceed.
+ */
+export interface ReleasesManagedOperationGate {
+  assertAllowed(input: {
+    readonly appId: string;
+    readonly action: ManagedOperationAction;
+    readonly releaseId?: string;
+    readonly environmentId: string;
+    readonly actor: {
+      readonly userId: string | null;
+      readonly kind: string;
+    };
+  }): Promise<void>;
+}
+
+export const releasesManagedOperationGateToken: ServiceToken<ReleasesManagedOperationGate> =
+  createServiceToken<ReleasesManagedOperationGate>(
+    '@nocobase/app-plugin-releases/managed-operation-gate',
+  );

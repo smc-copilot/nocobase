@@ -1233,3 +1233,139 @@ describeMigration('identity_hub_202611300002_admission_decisions', {
     await expectCollection('identityHubPersonAliases').toExist();
   },
 });
+
+describeMigration('identity_hub_202611300003_admission_decision_binding', {
+  sources: migrations,
+  up: async ({ expectCollection }) => {
+    const decisions = expectCollection('identityHubAdmissionDecisions');
+    await decisions.toExist();
+    await decisions.toHaveField('operationId', {
+      type: 'string',
+      nullable: true,
+      length: 64,
+    });
+    await decisions.toHaveField('bindingId', {
+      type: 'string',
+      nullable: true,
+      length: 64,
+    });
+    await decisions.toHaveField('releaseId', {
+      type: 'string',
+      nullable: true,
+      length: 128,
+    });
+    await decisions.toHaveField('artifactDigest', {
+      type: 'string',
+      nullable: true,
+      length: 128,
+    });
+    await decisions.toHaveField('policyHash', {
+      type: 'string',
+      nullable: true,
+      length: 128,
+    });
+    await decisions.toHaveField('expiresAt', {
+      type: 'datetime',
+      nullable: true,
+    });
+    await decisions.toHaveIndex(['operationId'], { unique: false });
+    await decisions.toHaveIndex(['bindingId', 'releaseId'], { unique: false });
+    await decisions.toHaveField('decisionId', {
+      type: 'string',
+      nullable: false,
+    });
+  },
+  down: async ({ expectCollection }) => {
+    const decisions = expectCollection('identityHubAdmissionDecisions');
+    await decisions.toExist();
+    await decisions.not.toHaveField('operationId');
+    await decisions.not.toHaveField('bindingId');
+    await decisions.not.toHaveField('releaseId');
+    await decisions.not.toHaveField('artifactDigest');
+    await decisions.not.toHaveField('policyHash');
+    await decisions.not.toHaveField('expiresAt');
+    await decisions.not.toHaveIndex(['operationId']);
+    await decisions.not.toHaveIndex(['bindingId', 'releaseId']);
+  },
+});
+
+describeMigration('identity_hub_202611300004_deployment_runtime', {
+  sources: migrations,
+  up: async ({ expectCollection }) => {
+    const deployments = expectCollection('identityHubAppDeployments');
+    await deployments.toExist();
+    await deployments.toHaveField('runtimeStatus', {
+      type: 'string',
+      nullable: true,
+      length: 32,
+    });
+    await deployments.toHaveField('runtimeDeploymentId', {
+      type: 'string',
+      nullable: true,
+      length: 128,
+    });
+    await deployments.toHaveField('runtimeReleaseId', {
+      type: 'string',
+      nullable: true,
+      length: 128,
+    });
+    await deployments.toHaveField('runtimeHostId', {
+      type: 'string',
+      nullable: true,
+      length: 128,
+    });
+    await deployments.toHaveField('runtimeVersion', {
+      type: 'string',
+      nullable: true,
+      length: 128,
+    });
+    await deployments.toHaveField('runtimeObservedAt', {
+      type: 'datetime',
+      nullable: true,
+    });
+    await deployments.toHaveField('runtimeOperationId', {
+      type: 'string',
+      nullable: true,
+      length: 64,
+    });
+    await deployments.toHaveField('runtimeRevision', {
+      type: 'integer',
+      nullable: true,
+    });
+    await deployments.toHaveField('runtimeEventSequence', {
+      type: 'integer',
+      nullable: true,
+    });
+    await deployments.toHaveField('runtimeErrorCode', {
+      type: 'string',
+      nullable: true,
+      length: 128,
+    });
+    await deployments.toHaveField('runtimeErrorMessage', {
+      type: 'string',
+      nullable: true,
+      length: 1024,
+    });
+    await deployments.toHaveIndex(['runtimeStatus'], { unique: false });
+    await deployments.toHaveField('currentReleaseId', {
+      type: 'string',
+      nullable: true,
+    });
+  },
+  down: async ({ expectCollection }) => {
+    const deployments = expectCollection('identityHubAppDeployments');
+    await deployments.toExist();
+    await deployments.not.toHaveField('runtimeStatus');
+    await deployments.not.toHaveField('runtimeDeploymentId');
+    await deployments.not.toHaveField('runtimeReleaseId');
+    await deployments.not.toHaveField('runtimeHostId');
+    await deployments.not.toHaveField('runtimeVersion');
+    await deployments.not.toHaveField('runtimeObservedAt');
+    await deployments.not.toHaveField('runtimeOperationId');
+    await deployments.not.toHaveField('runtimeRevision');
+    await deployments.not.toHaveField('runtimeEventSequence');
+    await deployments.not.toHaveField('runtimeErrorCode');
+    await deployments.not.toHaveField('runtimeErrorMessage');
+    await deployments.not.toHaveIndex(['runtimeStatus']);
+  },
+});

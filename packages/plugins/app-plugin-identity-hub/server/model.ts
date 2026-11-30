@@ -71,6 +71,20 @@ export const REGISTRY_STATUSES = [
 
 export type RegistryStatus = (typeof REGISTRY_STATUSES)[number];
 
+/** Host runtime. Distinct from the registry status on the same deployment. */
+export const RUNTIME_STATUSES = [
+  'unknown',
+  'queued',
+  'starting',
+  'running',
+  'stopped',
+  'failed',
+  'waiting',
+  'degraded',
+] as const;
+
+export type RuntimeStatus = (typeof RUNTIME_STATUSES)[number];
+
 export const REGISTRY_TRANSITIONS: Record<
   RegistryStatus,
   readonly RegistryStatus[]

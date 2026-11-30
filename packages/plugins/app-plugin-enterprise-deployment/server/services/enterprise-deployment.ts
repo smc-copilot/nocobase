@@ -11,18 +11,24 @@ import { createTraceId, payloadHash } from '../hash.js';
 import {
   ACTIVE_OPERATION_STATES,
   CREATE_OPERATION_TYPE,
+  PUBLISHER_ASSIGNMENT_ROLES,
   RETRYABLE_OPERATION_STATES,
+  isExecutableOperationType,
   type AdoptDryRunView,
   type AdoptInput,
   type BindingStatus,
   type BindingView,
   type CreateBindingInput,
   type CreateOperationInput,
+  type GrantPublisherInput,
+  type HubPolicySnapshot,
   type IdentityMode,
   type IdentityState,
   type OperationState,
   type OperationView,
   type Page,
+  type PublisherAssignmentRole,
+  type PublisherAssignmentView,
   type RetryOperationInput,
 } from '../model.js';
 import {
@@ -51,14 +57,38 @@ export interface EnterpriseDeploymentServiceOptions {
   readonly database: DatabaseManager;
   readonly releases: ReleasesPort;
   readonly hub: HubRegistryPort;
+  /** Release environment id → Hub environment. Missing entries fail closed. */
+  readonly environmentMap?: Readonly<Record<string, string>>;
+  /** When true, local mode also fails if the Hub client is not configured. */
+  readonly hubRequired?: boolean;
   readonly ids?: () => string;
   readonly now?: () => Date;
   readonly serializer?: BindingWriteSerializer;
 }
 
+interface HubLink {
+  readonly validation: typeof LOCAL_ONLY_VALIDATION | typeof HUB_VALIDATION;
+  readonly hubDeploymentId: string | null;
+  readonly hubEnvironment: string | null;
+  readonly hubPolicySnapshot: HubPolicySnapshot | null;
+}
+
 interface Actor {
   readonly actorId: string | null;
   readonly traceId?: string;
+}
+
+interface PublisherRow {
+  readonly assignmentId: string;
+  readonly bindingId: string;
+  readonly userId: string;
+  readonly role: PublisherAssignmentRole;
+  readonly grantedBy: string | null;
+  readonly grantedAt: Date;
+  readonly revokedAt: Date | null;
+  readonly revision: number;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
 }
 
 interface OperationRow {
@@ -83,7 +113,8 @@ interface OperationRow {
 /**
  * Bindings and operations. Writes are idempotent, compare-and-swap on
  * `lifecycleRevision`, and serialized to one active write per binding.
- * Confirmed adopt and lifecycle execution stay `needsReview` in this slice.
+ * Confirmed adopt stays `needsReview`. Lifecycle operations are queued
+ * `pending` for the executor. Unsupported types are rejected.
  */
 export class EnterpriseDeploymentService {
   private readonly ids: () => string;
@@ -101,17 +132,32 @@ export class EnterpriseDeploymentService {
   public async listBindings(query: {
     page: number;
     pageSize: number;
+    /** Omit or `'all'` to list every binding. An empty array lists nothing. */
+    visibleBindingIds?: readonly string[] | 'all';
   }): Promise<Page<BindingView>> {
+    const scope = query.visibleBindingIds;
+    if (scope && scope !== 'all' && scope.length === 0) {
+      return {
+        items: [],
+        total: 0,
+        page: query.page,
+        pageSize: query.pageSize,
+      };
+    }
     const connection = this.connection();
+    let selected = connection.query
+      .selectFrom(tables.bindings)
+      .selectAll()
+      .orderBy('createdAt', 'desc');
+    if (scope && scope !== 'all') {
+      selected = selected.where('bindingId', 'in', [...scope]);
+    }
     const [rows, total] = await Promise.all([
-      connection.query
-        .selectFrom(tables.bindings)
-        .selectAll()
-        .orderBy('createdAt', 'desc')
+      selected
         .limit(query.pageSize)
         .offset((query.page - 1) * query.pageSize)
         .execute(),
-      this.count(tables.bindings, connection),
+      this.countBindings(connection, scope),
     ]);
     return {
       items: rows.map((row) => toBinding(row as Record<string, unknown>)),
@@ -133,6 +179,137 @@ export class EnterpriseDeploymentService {
     return row;
   }
 
+  /** Active assignments. A revoked row stays in the table and is omitted here. */
+  public async listPublishers(
+    bindingId: string,
+  ): Promise<readonly PublisherAssignmentView[]> {
+    await this.getBinding(bindingId);
+    const rows = await this.connection()
+      .query.selectFrom(tables.publishers)
+      .selectAll()
+      .where('bindingId', '=', bindingId)
+      .where('revokedAt', 'is', null)
+      .orderBy('grantedAt', 'desc')
+      .execute();
+    return rows.map((row) => toPublisher(decodePublisher(row)));
+  }
+
+  /**
+   * Assigns or restores a publisher. The same user on the same binding updates
+   * the existing row. Callers must already have `manage`.
+   */
+  public async grantPublisher(
+    actor: Actor,
+    bindingId: string,
+    input: GrantPublisherInput,
+  ): Promise<PublisherAssignmentView> {
+    assertPublisherInput(input);
+    return this.options.database.transaction(async (connection) => {
+      await this.requireBinding(bindingId, connection);
+      const existing = await this.findPublisher(
+        bindingId,
+        input.userId,
+        connection,
+      );
+      if (
+        existing &&
+        existing.revokedAt == null &&
+        existing.role === input.role
+      ) {
+        return toPublisher(existing);
+      }
+      const now = this.now();
+      if (existing) {
+        const revision = existing.revision + 1;
+        await connection.query
+          .updateTable(tables.publishers)
+          .set({
+            role: input.role,
+            grantedBy: actor.actorId,
+            grantedAt: now,
+            revokedAt: null,
+            revision,
+            updatedAt: now,
+          })
+          .where('assignmentId', '=', existing.assignmentId)
+          .execute();
+        return toPublisher({
+          ...existing,
+          role: input.role,
+          grantedBy: actor.actorId,
+          grantedAt: now,
+          revokedAt: null,
+          revision,
+          updatedAt: now,
+        });
+      }
+      const row: PublisherRow = {
+        assignmentId: this.ids(),
+        bindingId,
+        userId: input.userId,
+        role: input.role,
+        grantedBy: actor.actorId,
+        grantedAt: now,
+        revokedAt: null,
+        revision: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+      try {
+        await connection.query
+          .insertInto(tables.publishers)
+          .values({ ...row })
+          .execute();
+      } catch (error) {
+        if (!isUniqueConstraintViolation(error)) throw error;
+        const raced = await this.findPublisher(
+          bindingId,
+          input.userId,
+          connection,
+        );
+        if (!raced) throw error;
+        return toPublisher(raced);
+      }
+      return toPublisher(row);
+    });
+  }
+
+  /** Soft-revokes an assignment. A second revoke returns the same row. */
+  public async revokePublisher(
+    bindingId: string,
+    userId: string,
+  ): Promise<PublisherAssignmentView> {
+    return this.options.database.transaction(async (connection) => {
+      await this.requireBinding(bindingId, connection);
+      const existing = await this.findPublisher(bindingId, userId, connection);
+      if (!existing) {
+        throw deploymentError(
+          'NOT_FOUND',
+          'PUBLISHER_ASSIGNMENT_NOT_FOUND',
+          'This user is not assigned to the binding.',
+        );
+      }
+      if (existing.revokedAt) return toPublisher(existing);
+      const now = this.now();
+      const revision = existing.revision + 1;
+      await connection.query
+        .updateTable(tables.publishers)
+        .set({
+          revokedAt: now,
+          revision,
+          updatedAt: now,
+        })
+        .where('assignmentId', '=', existing.assignmentId)
+        .execute();
+      return toPublisher({
+        ...existing,
+        revokedAt: now,
+        revision,
+        updatedAt: now,
+      });
+    });
+  }
+
   public createBinding(
     actor: Actor,
     input: CreateBindingInput,
@@ -145,6 +322,7 @@ export class EnterpriseDeploymentService {
       publicBaseUrl: input.publicBaseUrl,
       releaseAppId: input.releaseAppId ?? null,
       configProfileId: input.configProfileId ?? null,
+      hubDeploymentId: input.hubDeploymentId ?? null,
     });
     return this.serializer.exclusive(`create:${idempotencyKey}`, async () => {
       const existing = await this.findCreateOperation(idempotencyKey);
@@ -161,7 +339,11 @@ export class EnterpriseDeploymentService {
           { environmentId: input.environmentId },
         );
       }
-      const validation = await this.validateLogicalApp(input.appId, traceId);
+      const link = await this.resolveHubLink(
+        input,
+        environment.driver,
+        traceId,
+      );
       const releaseApp = input.releaseAppId
         ? await this.requireReleaseApp(input.releaseAppId, input.environmentId)
         : await this.options.releases.allocateReleaseApp({
@@ -187,7 +369,11 @@ export class EnterpriseDeploymentService {
               environmentId: input.environmentId,
               releaseAppId: releaseApp.id,
               hostScopeId: environment.driver,
-              hubDeploymentId: null,
+              hubDeploymentId: link.hubDeploymentId,
+              hubEnvironment: link.hubEnvironment,
+              hubPolicySnapshot: link.hubPolicySnapshot
+                ? writeJson(link.hubPolicySnapshot)
+                : null,
               identityMode: input.identityMode,
               identityState: 'pending',
               configRevision: 1,
@@ -209,12 +395,18 @@ export class EnterpriseDeploymentService {
             attempt: 1,
             externalRefs: {
               releaseAppId: releaseApp.id,
-              logicalAppValidation: validation,
+              logicalAppValidation: link.validation,
               publicBaseUrl: input.publicBaseUrl,
               ...(input.configProfileId
                 ? { configProfileId: input.configProfileId }
                 : {}),
-              ...(validation === HUB_VALIDATION
+              ...(link.hubDeploymentId
+                ? {
+                    hubDeploymentId: link.hubDeploymentId,
+                    hubEnvironment: link.hubEnvironment,
+                  }
+                : {}),
+              ...(link.validation === HUB_VALIDATION
                 ? { hubServiceId: CONTROL_BRIDGE_SERVICE_ID }
                 : {}),
             },
@@ -236,6 +428,7 @@ export class EnterpriseDeploymentService {
           input.appId,
           input.environmentId,
           releaseApp.id,
+          link.hubDeploymentId,
         );
       }
     });
@@ -362,12 +555,20 @@ export class EnterpriseDeploymentService {
     return toOperation(row);
   }
 
-  public createOperation(
+  public async createOperation(
     actor: Actor,
     bindingId: string,
     input: CreateOperationInput,
     idempotencyKey: string,
   ): Promise<OperationView> {
+    if (!isExecutableOperationType(input.type)) {
+      throw deploymentError(
+        'FAILED_PRECONDITION',
+        'OPERATION_TYPE_NOT_SUPPORTED',
+        'This operation type is not executed in this release.',
+        { type: input.type },
+      );
+    }
     const hash = payloadHash({
       type: input.type,
       expectedRevision: input.expectedRevision,
@@ -376,10 +577,11 @@ export class EnterpriseDeploymentService {
     return this.writeOperation(bindingId, input.type, idempotencyKey, hash, {
       actor,
       expectedRevision: input.expectedRevision,
-      state: 'needsReview',
-      step: 'recorded',
-      reason: 'EXECUTION_DEFERRED',
-      externalRefs: { type: input.type },
+      state: 'pending',
+      step: 'queued',
+      reason: null,
+      externalRefs: operationRefs(input),
+      nextAttemptAt: this.now(),
     });
   }
 
@@ -462,10 +664,14 @@ export class EnterpriseDeploymentService {
           .updateTable(tables.operations)
           .set({
             attempt: current.attempt + 1,
-            state: 'needsReview',
-            step: 'retryRecorded',
+            state: 'pending',
+            step: 'retryQueued',
             desiredRevision: input.expectedRevision,
-            lastErrorReason: current.lastErrorReason ?? 'EXECUTION_DEFERRED',
+            lastErrorReason: null,
+            finishedAt: null,
+            nextAttemptAt: now,
+            leasedBy: null,
+            leaseExpiresAt: null,
             externalRefs: writeJson(externalRefs),
             actorId: actor.actorId,
             traceId: createTraceId(actor.traceId),
@@ -583,8 +789,9 @@ export class EnterpriseDeploymentService {
       readonly expectedRevision: number;
       readonly state: OperationState;
       readonly step: string;
-      readonly reason: string;
+      readonly reason: string | null;
       readonly externalRefs: Readonly<Record<string, unknown>>;
+      readonly nextAttemptAt?: Date | null;
     },
   ): Promise<OperationView> {
     return this.serializer.exclusive(`binding:${bindingId}`, () =>
@@ -622,7 +829,7 @@ export class EnterpriseDeploymentService {
           lastErrorReason: write.reason,
           actorId: write.actor.actorId,
           traceId: createTraceId(write.actor.traceId),
-          nextAttemptAt: null,
+          nextAttemptAt: write.nextAttemptAt ?? null,
           createdAt: now,
           finishedAt: null,
         });
@@ -633,22 +840,179 @@ export class EnterpriseDeploymentService {
     );
   }
 
-  private async validateLogicalApp(
-    appId: string,
+  private get hubRequired(): boolean {
+    return this.options.hubRequired ?? false;
+  }
+
+  private get environmentMap(): Readonly<Record<string, string>> {
+    return this.options.environmentMap ?? {};
+  }
+
+  /**
+   * Enterprise mode always reads a Hub deployment and never records
+   * local-only. Local mode skips the Hub only when it is unconfigured and
+   * `hubRequired` is false, and it must not name a deployment.
+   */
+  private async resolveHubLink(
+    input: CreateBindingInput,
+    hostScopeId: string,
     traceId: string,
-  ): Promise<typeof LOCAL_ONLY_VALIDATION | typeof HUB_VALIDATION> {
-    if (!this.options.hub.configured) return LOCAL_ONLY_VALIDATION;
-    const app = await this.options.hub.readApp(appId, traceId);
+  ): Promise<HubLink> {
+    const requestedDeploymentId = input.hubDeploymentId ?? null;
+    if (input.identityMode === 'local' && requestedDeploymentId) {
+      throw deploymentError(
+        'INVALID_ARGUMENT',
+        'HUB_DEPLOYMENT_NOT_ALLOWED',
+        'A local binding cannot name a Hub deployment.',
+        { hubDeploymentId: requestedDeploymentId },
+      );
+    }
+    if (input.identityMode === 'enterprise' && !requestedDeploymentId) {
+      throw deploymentError(
+        'INVALID_ARGUMENT',
+        'HUB_DEPLOYMENT_ID_REQUIRED',
+        'Enterprise mode requires hubDeploymentId.',
+        { appId: input.appId },
+      );
+    }
+    if (!this.options.hub.configured) {
+      if (input.identityMode === 'enterprise' || this.hubRequired) {
+        throw deploymentError(
+          'FAILED_PRECONDITION',
+          'HUB_BRIDGE_NOT_CONFIGURED',
+          'The Identity Hub ControlBridge is not configured.',
+          { identityMode: input.identityMode, hubRequired: this.hubRequired },
+        );
+      }
+      return {
+        validation: LOCAL_ONLY_VALIDATION,
+        hubDeploymentId: null,
+        hubEnvironment: null,
+        hubPolicySnapshot: null,
+      };
+    }
+    const app = await this.options.hub.readApp(input.appId, traceId);
     if (!app) {
       throw deploymentError(
         'FAILED_PRECONDITION',
         'LOGICAL_APP_NOT_FOUND',
         'The Identity Hub has no application with this id.',
-        { appId },
+        { appId: input.appId },
       );
     }
-    rejectInactiveLogicalApp(appId, app.status);
-    return HUB_VALIDATION;
+    rejectInactiveLogicalApp(input.appId, app.status);
+    if (app.releaseEligible !== true) {
+      throw deploymentError(
+        'FAILED_PRECONDITION',
+        'HUB_RELEASE_NOT_ELIGIBLE',
+        'The logical application is not eligible for release.',
+        { appId: input.appId, releaseEligible: false },
+      );
+    }
+    if (input.identityMode !== 'enterprise' || !requestedDeploymentId) {
+      return {
+        validation: HUB_VALIDATION,
+        hubDeploymentId: null,
+        hubEnvironment: null,
+        hubPolicySnapshot: null,
+      };
+    }
+    const deployment = await this.options.hub.readDeployment(
+      requestedDeploymentId,
+      traceId,
+    );
+    if (!deployment) {
+      throw deploymentError(
+        'FAILED_PRECONDITION',
+        'HUB_DEPLOYMENT_NOT_FOUND',
+        'The Identity Hub has no deployment with this id.',
+        { hubDeploymentId: requestedDeploymentId, appId: input.appId },
+      );
+    }
+    if (deployment.appId !== input.appId) {
+      throw deploymentError(
+        'FAILED_PRECONDITION',
+        'HUB_DEPLOYMENT_APP_MISMATCH',
+        'The Hub deployment belongs to another application.',
+        {
+          hubDeploymentId: deployment.deploymentId,
+          appId: input.appId,
+          deploymentAppId: deployment.appId,
+        },
+      );
+    }
+    const mapped = this.environmentMap[input.environmentId];
+    if (!mapped || mapped !== deployment.environment) {
+      throw deploymentError(
+        'FAILED_PRECONDITION',
+        'HUB_DEPLOYMENT_ENV_MISMATCH',
+        'The release environment does not map to this Hub deployment environment.',
+        {
+          environmentId: input.environmentId,
+          hubEnvironment: deployment.environment,
+          mappedEnvironment: mapped ?? null,
+        },
+      );
+    }
+    if (deployment.status !== 'active') {
+      throw deploymentError(
+        'FAILED_PRECONDITION',
+        'HUB_DEPLOYMENT_NOT_ACTIVE',
+        'The Hub deployment is not active.',
+        {
+          hubDeploymentId: deployment.deploymentId,
+          status: deployment.status,
+        },
+      );
+    }
+    if (deployment.releaseEligible !== true) {
+      throw deploymentError(
+        'FAILED_PRECONDITION',
+        'HUB_RELEASE_NOT_ELIGIBLE',
+        'The Hub deployment is not eligible for release.',
+        {
+          hubDeploymentId: deployment.deploymentId,
+          releaseEligible: false,
+        },
+      );
+    }
+    if (!deployment.allowedHosts.includes(hostScopeId)) {
+      throw deploymentError(
+        'FAILED_PRECONDITION',
+        'HOST_NOT_ALLOWED',
+        `Host "${hostScopeId}" is not an allowed host for this Hub deployment.`,
+        {
+          hubDeploymentId: deployment.deploymentId,
+          hostScopeId,
+        },
+      );
+    }
+    if (deployment.allowedArtifactSources.length === 0) {
+      throw deploymentError(
+        'FAILED_PRECONDITION',
+        'HUB_ARTIFACT_SOURCES_REQUIRED',
+        'The Hub deployment has no allowed artifact sources.',
+        { hubDeploymentId: deployment.deploymentId },
+      );
+    }
+    return {
+      validation: HUB_VALIDATION,
+      hubDeploymentId: deployment.deploymentId,
+      hubEnvironment: deployment.environment,
+      hubPolicySnapshot: {
+        deploymentId: deployment.deploymentId,
+        appId: deployment.appId,
+        environment: deployment.environment,
+        status: deployment.status,
+        releaseEligible: true,
+        appReleaseEligible: true,
+        allowedHosts: deployment.allowedHosts,
+        allowedArtifactSources: deployment.allowedArtifactSources,
+        identityMode: deployment.identityMode ?? null,
+        configProfile: deployment.configProfile ?? null,
+        hostScopeId,
+      },
+    };
   }
 
   private async requireReleaseApp(
@@ -766,6 +1130,7 @@ export class EnterpriseDeploymentService {
     logicalAppId: string,
     environmentId: string,
     releaseAppId: string,
+    hubDeploymentId: string | null,
   ): Promise<Error> {
     const connection = this.connection();
     const pair = await connection.query
@@ -792,6 +1157,20 @@ export class EnterpriseDeploymentService {
         'RELEASE_APP_ALREADY_BOUND',
         'This release application is already bound.',
       );
+    }
+    if (hubDeploymentId) {
+      const hub = await connection.query
+        .selectFrom(tables.bindings)
+        .select('bindingId')
+        .where('hubDeploymentId', '=', hubDeploymentId)
+        .executeTakeFirst();
+      if (hub) {
+        return deploymentError(
+          'ALREADY_EXISTS',
+          'HUB_DEPLOYMENT_ALREADY_BOUND',
+          'This Hub deployment is already bound.',
+        );
+      }
     }
     return deploymentError(
       'ALREADY_EXISTS',
@@ -887,6 +1266,34 @@ export class EnterpriseDeploymentService {
       .execute();
   }
 
+  private async findPublisher(
+    bindingId: string,
+    userId: string,
+    connection: DatabaseConnection,
+  ): Promise<PublisherRow | undefined> {
+    const row = await connection.query
+      .selectFrom(tables.publishers)
+      .selectAll()
+      .where('bindingId', '=', bindingId)
+      .where('userId', '=', userId)
+      .executeTakeFirst();
+    return row ? decodePublisher(row) : undefined;
+  }
+
+  private async countBindings(
+    connection: DatabaseConnection,
+    scope?: readonly string[] | 'all',
+  ): Promise<number> {
+    let selected = connection.query
+      .selectFrom(tables.bindings)
+      .select(({ fn }) => [fn.countAll().as('total')]);
+    if (scope && scope !== 'all') {
+      selected = selected.where('bindingId', 'in', [...scope]);
+    }
+    const row = await selected.executeTakeFirst();
+    return toInt((row as { total?: unknown } | undefined)?.total);
+  }
+
   private async count(
     table: string,
     connection: DatabaseConnection,
@@ -947,6 +1354,50 @@ function rejectInactiveLogicalApp(appId: string, status: string): void {
   );
 }
 
+function assertPublisherInput(input: GrantPublisherInput): void {
+  if (
+    !PUBLISHER_ASSIGNMENT_ROLES.includes(input.role) ||
+    input.userId.trim().length === 0 ||
+    input.userId.length > 64
+  ) {
+    throw deploymentError(
+      'INVALID_ARGUMENT',
+      'PUBLISHER_ASSIGNMENT_INVALID',
+      'A publisher assignment needs a user and the role publisher or observer.',
+    );
+  }
+}
+
+function decodePublisher(row: Record<string, unknown>): PublisherRow {
+  return {
+    assignmentId: text(row.assignmentId),
+    bindingId: text(row.bindingId),
+    userId: text(row.userId),
+    role: text(row.role) as PublisherAssignmentRole,
+    grantedBy: textOrNull(row.grantedBy),
+    grantedAt: toDate(row.grantedAt),
+    revokedAt: toDateOrNull(row.revokedAt),
+    revision: toInt(row.revision),
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+function toPublisher(row: PublisherRow): PublisherAssignmentView {
+  return {
+    assignmentId: row.assignmentId,
+    bindingId: row.bindingId,
+    userId: row.userId,
+    role: row.role,
+    grantedBy: row.grantedBy,
+    grantedAt: iso(row.grantedAt),
+    revokedAt: isoOrNull(row.revokedAt),
+    revision: row.revision,
+    createdAt: iso(row.createdAt),
+    updatedAt: iso(row.updatedAt),
+  };
+}
+
 function toBinding(row: Record<string, unknown>): BindingView {
   return {
     bindingId: text(row.bindingId),
@@ -955,6 +1406,11 @@ function toBinding(row: Record<string, unknown>): BindingView {
     releaseAppId: textOrNull(row.releaseAppId),
     hostScopeId: text(row.hostScopeId),
     hubDeploymentId: textOrNull(row.hubDeploymentId),
+    hubEnvironment: textOrNull(row.hubEnvironment),
+    hubPolicySnapshot: readJson<HubPolicySnapshot | null>(
+      row.hubPolicySnapshot,
+      null,
+    ),
     identityMode: text(row.identityMode) as IdentityMode,
     identityState: text(row.identityState) as IdentityState,
     configRevision: toInt(row.configRevision),
@@ -1005,5 +1461,27 @@ function toOperation(row: OperationRow): OperationView {
     createdAt: iso(row.createdAt),
     finishedAt: isoOrNull(row.finishedAt),
     nextAttemptAt: isoOrNull(row.nextAttemptAt),
+  };
+}
+
+/** Copies the release the operation names so the managed gate can match it. */
+function operationRefs(
+  input: CreateOperationInput,
+): Readonly<Record<string, unknown>> {
+  const releaseId = input.parameters.releaseId;
+  const deploymentId = input.parameters.deploymentId;
+  const rollbackTarget = input.parameters.targetReleaseExecutionId;
+  const target =
+    typeof rollbackTarget === 'string' && rollbackTarget.trim()
+      ? rollbackTarget.trim()
+      : typeof deploymentId === 'string' && deploymentId.trim()
+        ? deploymentId.trim()
+        : '';
+  return {
+    type: input.type,
+    ...(typeof releaseId === 'string' && releaseId.trim()
+      ? { releaseId: releaseId.trim() }
+      : {}),
+    ...(target ? { deploymentId: target } : {}),
   };
 }

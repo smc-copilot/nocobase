@@ -14,8 +14,10 @@ import type {
   Page,
   PageQuery,
   RegistryStatus,
+  RuntimeStatus,
 } from '../model.js';
 import {
+  RUNTIME_STATUSES,
   isAppKind,
   isDeploymentEnvironment,
   isMembershipSource,
@@ -113,8 +115,44 @@ export interface DeploymentView {
   readonly configProfile: string | null;
   readonly status: RegistryStatus;
   readonly metadata: Record<string, unknown> | null;
+  readonly runtime: DeploymentRuntimeView;
   readonly createdAt: string;
   readonly updatedAt: string;
+}
+
+/** Last host observation. Null fields mean the Hub has not seen a runtime yet. */
+export interface DeploymentRuntimeView {
+  readonly status: string | null;
+  readonly deploymentId: string | null;
+  readonly releaseId: string | null;
+  readonly hostId: string | null;
+  readonly version: string | null;
+  readonly observedAt: string | null;
+  readonly operationId: string | null;
+  readonly revision: number | null;
+  readonly eventSequence: number | null;
+  readonly errorCode: string | null;
+  readonly errorMessage: string | null;
+}
+
+export interface RuntimeSnapshotInput {
+  readonly appId: string;
+  readonly bindingId: string;
+  readonly operationId: string;
+  readonly operationRevision: number;
+  readonly eventSequence: number;
+  readonly runtimeStatus: RuntimeStatus;
+  readonly releaseId: string | null;
+  readonly releasesDeploymentId: string | null;
+  readonly hostId: string | null;
+  readonly version: string | null;
+  readonly observedAt: string;
+  readonly operationOutcome:
+    'succeeded' | 'failed' | 'cancelled' | 'needsReview';
+  readonly operationType: string;
+  readonly applyCurrentRelease: boolean;
+  readonly errorCode: string | null;
+  readonly errorMessage: string | null;
 }
 
 export interface GrantMembershipInput {
@@ -629,6 +667,118 @@ export class DeploymentService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Accepts a host runtime snapshot. A stale revision or sequence is rejected.
+   * The same payload returns the stored deployment and writes no second audit.
+   * `currentReleaseId` changes only for a healthy deploy, upgrade, or rollback.
+   * Memberships and permission sets are not touched.
+   */
+  public async updateRuntimeSnapshot(
+    deploymentId: string,
+    input: RuntimeSnapshotInput,
+    actor?: ActorContext,
+  ): Promise<DeploymentView> {
+    if (!isRuntimeStatus(input.runtimeStatus)) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_RUNTIME_STATUS_INVALID',
+        'Runtime status is not one of the host runtime states.',
+      );
+    }
+    if (input.operationRevision < 1 || input.eventSequence < 1) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_RUNTIME_REVISION_INVALID',
+        'A runtime snapshot needs a positive operation revision and event sequence.',
+      );
+    }
+    const observedAt = new Date(input.observedAt);
+    if (Number.isNaN(observedAt.getTime())) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_RUNTIME_OBSERVED_AT_INVALID',
+        'observedAt must be a datetime.',
+      );
+    }
+    return this.runtime.transaction(async (connection) => {
+      const current = await this.require(deploymentId, connection);
+      if (current.appId !== input.appId.trim()) {
+        throw hubError(
+          'PERMISSION_DENIED',
+          'IDENTITY_HUB_DEPLOYMENT_APP_MISMATCH',
+          'The deployment does not belong to the named application.',
+        );
+      }
+      if (sameRuntime(current, input)) return current;
+      if (isStaleRuntime(current, input)) {
+        throw hubError(
+          'ABORTED',
+          'RUNTIME_EVENT_STALE',
+          'A newer runtime snapshot is already stored for this deployment.',
+        );
+      }
+      const releaseId = blankToNull(input.releaseId);
+      const healthyRelease =
+        input.applyCurrentRelease === true &&
+        input.operationOutcome === 'succeeded' &&
+        input.runtimeStatus === 'running' &&
+        releaseId != null &&
+        (input.operationType === 'deploy' ||
+          input.operationType === 'upgrade' ||
+          input.operationType === 'rollback');
+      const currentReleaseId = healthyRelease
+        ? releaseId
+        : current.currentReleaseId;
+      const errorMessage = boundedText(
+        input.errorMessage,
+        1024,
+        'errorMessage',
+      );
+      await connection.query
+        .updateTable(tables.deployments)
+        .set({
+          currentReleaseId,
+          runtimeStatus: input.runtimeStatus,
+          runtimeDeploymentId: blankToNull(input.releasesDeploymentId),
+          runtimeReleaseId: releaseId,
+          runtimeHostId: blankToNull(input.hostId),
+          runtimeVersion: blankToNull(input.version),
+          runtimeObservedAt: observedAt,
+          runtimeOperationId: input.operationId,
+          runtimeRevision: input.operationRevision,
+          runtimeEventSequence: input.eventSequence,
+          runtimeErrorCode: blankToNull(input.errorCode),
+          runtimeErrorMessage: errorMessage,
+          updatedAt: this.runtime.now(),
+        })
+        .where('deploymentId', '=', deploymentId)
+        .execute();
+      await this.audit.append(
+        {
+          action: 'controlBridge.runtime.writeback',
+          actorId: actor?.actorId,
+          appId: current.appId,
+          requestId: actor?.requestId,
+          entityType: 'deployment',
+          entityId: deploymentId,
+          details: {
+            deploymentId,
+            appId: current.appId,
+            bindingId: input.bindingId,
+            operationId: input.operationId,
+            operationRevision: input.operationRevision,
+            eventSequence: input.eventSequence,
+            runtimeStatus: input.runtimeStatus,
+            operationOutcome: input.operationOutcome,
+            applyCurrentRelease: healthyRelease,
+          },
+        },
+        connection,
+      );
+      return this.require(deploymentId, connection);
+    });
   }
 
   public async list(
@@ -1287,9 +1437,68 @@ function toDeployment(row: Record<string, unknown>): DeploymentView {
     configProfile: strOrNull(row.configProfile),
     status: normalizeRegistryStatus(status) ?? 'active',
     metadata: readJson<Record<string, unknown> | null>(row.metadata, null),
+    runtime: {
+      status: strOrNull(row.runtimeStatus),
+      deploymentId: strOrNull(row.runtimeDeploymentId),
+      releaseId: strOrNull(row.runtimeReleaseId),
+      hostId: strOrNull(row.runtimeHostId),
+      version: strOrNull(row.runtimeVersion),
+      observedAt: isoOrNull(toDateOrNull(row.runtimeObservedAt)),
+      operationId: strOrNull(row.runtimeOperationId),
+      revision: intOrNull(row.runtimeRevision),
+      eventSequence: intOrNull(row.runtimeEventSequence),
+      errorCode: strOrNull(row.runtimeErrorCode),
+      errorMessage: strOrNull(row.runtimeErrorMessage),
+    },
     createdAt: iso(toDate(row.createdAt)),
     updatedAt: iso(toDate(row.updatedAt)),
   };
+}
+
+function intOrNull(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const parsed = toInt(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function isRuntimeStatus(value: string): value is RuntimeStatus {
+  return (RUNTIME_STATUSES as readonly string[]).includes(value);
+}
+
+function sameRuntime(
+  current: DeploymentView,
+  input: RuntimeSnapshotInput,
+): boolean {
+  const runtime = current.runtime;
+  if (runtime.operationId == null || runtime.revision == null) return false;
+  if (runtime.operationId !== input.operationId) return false;
+  if (runtime.revision !== input.operationRevision) return false;
+  if (runtime.eventSequence !== input.eventSequence) return false;
+  if (runtime.status !== input.runtimeStatus) return false;
+  if (runtime.releaseId !== blankToNull(input.releaseId)) return false;
+  if (runtime.deploymentId !== blankToNull(input.releasesDeploymentId)) {
+    return false;
+  }
+  if (runtime.hostId !== blankToNull(input.hostId)) return false;
+  if (runtime.version !== blankToNull(input.version)) return false;
+  if (runtime.errorCode !== blankToNull(input.errorCode)) return false;
+  if (runtime.errorMessage !== blankToNull(input.errorMessage)) return false;
+  const stored = runtime.observedAt
+    ? Date.parse(runtime.observedAt)
+    : Number.NaN;
+  return stored === Date.parse(input.observedAt);
+}
+
+function isStaleRuntime(
+  current: DeploymentView,
+  input: RuntimeSnapshotInput,
+): boolean {
+  const storedRevision = current.runtime.revision;
+  const storedSequence = current.runtime.eventSequence;
+  if (storedRevision == null || storedSequence == null) return false;
+  if (input.operationRevision < storedRevision) return true;
+  if (input.operationRevision > storedRevision) return false;
+  return input.eventSequence <= storedSequence;
 }
 
 function toMembership(row: Record<string, unknown>): MembershipView {

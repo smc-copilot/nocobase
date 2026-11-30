@@ -15,6 +15,7 @@ import {
   CONTROL_BRIDGE_KEY_HEADER,
   CONTROL_BRIDGE_SCOPE_ADMISSION_EVALUATE,
   CONTROL_BRIDGE_SCOPE_HEADER,
+  CONTROL_BRIDGE_SERVICE_ID,
   controlBridgeAuthenticatorFromEnv,
   type ControlBridgeAuthenticator,
 } from '../control-bridge.js';
@@ -57,7 +58,7 @@ export function registerReleaseAdmissionEvaluate(
       summary: 'Evaluate release admission',
       operationId: 'identityHubEvaluateAdmission',
       description:
-        'Requires manage on identityHub.admission, or header x-identity-hub-control-bridge-key with x-identity-hub-control-bridge-scope admission.evaluate. A missing check is stored as a rejection. The response is the stored decision.',
+        'Requires manage on identityHub.admission, or the admission.evaluate ControlBridge key. The scope comes from the key that matched, not from the scope header alone. A missing check is stored as a rejection. The response is the stored decision.',
       responses: {
         200: dataResponse(AdmissionDecisionSchema),
         401: apiErrorResponse(401),
@@ -170,7 +171,26 @@ function requireAdmissionCaller(
           'This ControlBridge credential does not grant admission.evaluate.',
         );
       }
-      const principal = authenticator(container).authenticate(
+      const bridge = authenticator(container);
+      if (bridge.decide) {
+        const decision = bridge.decide(
+          presentedKey,
+          CONTROL_BRIDGE_SCOPE_ADMISSION_EVALUATE,
+        );
+        if (!decision.ok) {
+          throw hubError(
+            decision.status,
+            decision.status === 'PERMISSION_DENIED'
+              ? 'CONTROL_BRIDGE_SCOPE_DENIED'
+              : 'CONTROL_BRIDGE_KEY_REJECTED',
+            decision.message,
+          );
+        }
+        context.set('hubActorId', CONTROL_BRIDGE_SERVICE_ID);
+        await next();
+        return;
+      }
+      const principal = bridge.authenticate(
         presentedKey,
         presentedScope || undefined,
       );

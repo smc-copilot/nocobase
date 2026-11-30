@@ -3,7 +3,7 @@ import databaseExplorerRoutes from './pages/settings/database-explorer/routes.js
 import { createAppClientConfig } from '@nocobase/app-client';
 import { readAppClientRuntimeConfig } from '@nocobase/app-client/runtime';
 import { includeNotificationTemplateRoutes } from './pages/settings/notification-routes.js';
-import { Home } from 'lucide-react';
+import { Home, Rocket } from 'lucide-react';
 import settingsShellRoutes from './pages/settings/shell-routes.js';
 import systemSettingsRoutes from './pages/settings/routes.js';
 import {
@@ -68,6 +68,29 @@ const appRoutes: AppClientRouteContribution = defineAppRoutes([
     componentLoader: () => import('./pages/auth/device.js'),
     name: 'device',
     path: '/device',
+  },
+  {
+    auth: 'required',
+    authz: {
+      resource: { type: 'enterpriseDeployment', id: 'enterpriseDeployment' },
+      action: 'view',
+    },
+    componentLoader: () => import('./pages/enterprise-deployment/list-page.js'),
+    name: 'enterpriseDeployments',
+    navigation: { title: 'enterpriseDeployment.title', icon: Rocket },
+    path: '/enterprise-deployments',
+  },
+  {
+    auth: 'required',
+    authz: {
+      resource: { type: 'enterpriseDeployment', id: 'enterpriseDeployment' },
+      action: 'view',
+    },
+    breadcrumb: { title: 'enterpriseDeployment.detail' },
+    componentLoader: () =>
+      import('./pages/enterprise-deployment/detail-page.js'),
+    name: 'enterpriseDeploymentDetail',
+    path: '/enterprise-deployments/:bindingId',
   },
 ]);
 

@@ -594,18 +594,34 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
 
   it('evaluates admission with a ControlBridge admission.evaluate key', async () => {
     const previous = process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY;
+    const previousAdmission =
+      process.env.IDENTITY_HUB_CONTROL_BRIDGE_ADMISSION_EVALUATE_KEY;
     process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY = 'bridge-secret';
+    process.env.IDENTITY_HUB_CONTROL_BRIDGE_ADMISSION_EVALUATE_KEY =
+      'admission-secret';
     try {
       const { router, evaluateAdmission } = await createRouter({
         authenticated: false,
         allowed: false,
       });
-      const response = await router.request('/identityHub/admission/evaluate', {
+      const legacy = await router.request('/identityHub/admission/evaluate', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
           'x-identity-hub-control-bridge-key': 'bridge-secret',
           'x-identity-hub-control-bridge-scope': 'admission.evaluate',
+        },
+        body: JSON.stringify({ deploymentId: 'meeting-prod' }),
+      });
+      expect(legacy.status).toBe(403);
+      expect((await errorOf(legacy)).reason).toBe(
+        'CONTROL_BRIDGE_SCOPE_DENIED',
+      );
+      const response = await router.request('/identityHub/admission/evaluate', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-identity-hub-control-bridge-key': 'admission-secret',
         },
         body: JSON.stringify({ deploymentId: 'meeting-prod' }),
       });
@@ -620,7 +636,7 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            'x-identity-hub-control-bridge-key': 'bridge-secret',
+            'x-identity-hub-control-bridge-key': 'admission-secret',
             'x-identity-hub-control-bridge-scope': 'registry.read',
           },
           body: JSON.stringify({ deploymentId: 'meeting-prod' }),
@@ -635,6 +651,12 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
         delete process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY;
       } else {
         process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY = previous;
+      }
+      if (previousAdmission === undefined) {
+        delete process.env.IDENTITY_HUB_CONTROL_BRIDGE_ADMISSION_EVALUATE_KEY;
+      } else {
+        process.env.IDENTITY_HUB_CONTROL_BRIDGE_ADMISSION_EVALUATE_KEY =
+          previousAdmission;
       }
     }
   });
@@ -708,6 +730,7 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
         'identityHubCreateApp',
         'identityHubGetApp',
         'identityHubControlBridgeGetApp',
+        'identityHubControlBridgeGetDeployment',
         'identityHubUpdateApp',
         'identityHubSuspendApp',
         'identityHubRetireApp',

@@ -47,15 +47,22 @@ test('non-root publisher reaches rel-apps page and only related Apps', async ({
   const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
   const authz = app.container.resolve(authorizationToken);
 
-  const createSet = await admin.fetch(
-    '/authorization/permissionSets',
-    request({
-      key: PUBLISHER_SET,
-      title: 'Publisher',
-      grants: publisherAuthorizationGrants(),
-    }),
+  const existing = await admin.fetch(
+    `/authorization/permissionSets/${PUBLISHER_SET}`,
   );
-  expect(createSet.status).toBe(201);
+  if (existing.status === 404) {
+    const createSet = await admin.fetch(
+      '/authorization/permissionSets',
+      request({
+        key: PUBLISHER_SET,
+        title: 'Publisher',
+        grants: publisherAuthorizationGrants(),
+      }),
+    );
+    expect(createSet.status).toBe(201);
+  } else {
+    expect(existing.status).toBe(200);
+  }
 
   const account = {
     name: 'Ship Owner',

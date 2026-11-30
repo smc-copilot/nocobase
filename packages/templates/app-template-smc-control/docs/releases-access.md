@@ -4,14 +4,15 @@ The Releases plugin declares what can be granted. This application binds `releas
 
 ## Permission Sets
 
-| Permission Set   | Releases reach                                                                                                                                                                   |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `root`           | Everything on every App (`allPermissions`)                                                                                                                                       |
-| `platform-admin` | Same as `root` for release management                                                                                                                                            |
-| `publisher`      | Related Apps (creator-owned by default): view, logs, configure, upload, deploy, operate; may create Apps; may read environments; may read/operate enterprise deployment bindings |
-| Any other set    | Nothing (`noPermissions`)                                                                                                                                                        |
+| Permission Set   | Releases reach                                                                                                                                                                                       |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root`           | Everything on every App (`allPermissions`)                                                                                                                                                           |
+| `platform-admin` | Same as `root` for release management                                                                                                                                                                |
+| `publisher`      | Related Apps: ones they created, plus Apps whose binding assigns them as publisher (`createdBy` may be null). View, logs, configure, upload, deploy, operate. May create Apps and read environments. |
+| `observer`       | View and logs on Apps whose binding assigns them. No deploy or operate.                                                                                                                              |
+| Any other set    | Nothing (`noPermissions`)                                                                                                                                                                            |
 
-Create `platform-admin` and `publisher` in the Authorization UI (Users / Permission Sets under System settings) and assign users. The built-in `root` set already maps to unrestricted release access.
+The seed `202611300003_enterprise_deployment_permission_sets` creates `platform-admin`, `publisher`, and `observer` without assigning them to anyone. Assign users in the Authorization UI. The built-in `root` set already maps to unrestricted release access. A publisher assignment is a row in `enterpriseDeploymentBindingPublishers`, not the Permission Set by itself.
 
 ## Dual configuration (required)
 

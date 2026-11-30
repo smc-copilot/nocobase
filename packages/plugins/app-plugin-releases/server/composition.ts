@@ -26,7 +26,7 @@ import { ReleasesService } from './services/releases.js';
 import { DeploymentRequestService } from './services/requests.js';
 import { VariableStore } from './services/variables.js';
 import type { ReleasesSecrets } from './services/secrets.js';
-import type { ReleasesAccess } from './tokens.js';
+import type { ReleasesAccess, ReleasesManagedOperationGate } from './tokens.js';
 
 export interface ReleasesCompositionOptions {
   /** Required only when artifact references a named disk. */
@@ -45,6 +45,11 @@ export interface ReleasesCompositionOptions {
   readonly access: () => ReleasesAccess | undefined;
   /** The application's secrets service: seals environment and registry credentials. */
   readonly secrets?: ReleasesSecrets;
+  /**
+   * Optional. When omitted, managed and unmanaged Apps both keep the native
+   * lifecycle. The gate implementation decides which Apps are managed.
+   */
+  readonly managedOperationGate?: ReleasesManagedOperationGate;
   /** The application's own public base path, which no App may take. */
   readonly reservedBasePath?: string;
   /** The application's own origin (`app.publicOrigin`), which Apps served under a path of it take as theirs. */
@@ -125,6 +130,9 @@ export function createResolvedReleases(
     variables,
     secrets: options.secrets,
     logger: options.logger,
+    ...(options.managedOperationGate
+      ? { managedOperationGate: options.managedOperationGate }
+      : {}),
   });
   const requests = new DeploymentRequestService({
     database: options.database,

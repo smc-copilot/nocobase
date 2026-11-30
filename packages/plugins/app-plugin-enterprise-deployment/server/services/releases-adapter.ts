@@ -1,11 +1,18 @@
 import {
   ReleasesError,
   SYSTEM_CALLER,
+  type Caller,
   type Releases,
 } from '@nocobase/app-plugin-releases/server';
 
 import { deploymentError } from '../errors.js';
-import type { ReleaseAppSnapshot, ReleasesPort } from './ports.js';
+import type {
+  ReleaseAppSnapshot,
+  ReleaseDeploymentSnapshot,
+  ReleaseRequestSnapshot,
+  ReleaseRuntimeSnapshot,
+  ReleasesPort,
+} from './ports.js';
 
 /**
  * Reads and allocates release applications through the Releases service.
@@ -51,6 +58,112 @@ export function releasesPortFromReleases(releases: Releases): ReleasesPort {
         );
       }
     },
+    async deploy(input) {
+      const caller = await actor(releases, input.userId);
+      try {
+        const deployment = await releases.releases.deploy(caller, input.appId, {
+          releaseId: input.releaseId,
+          idempotencyKey: input.idempotencyKey,
+        });
+        return deploymentSnapshot(deployment);
+      } catch (error) {
+        throw asDeploymentError(error);
+      }
+    },
+    async rollback(input) {
+      const caller = await actor(releases, input.userId);
+      try {
+        const deployment = await releases.releases.rollback(
+          caller,
+          input.appId,
+          { deploymentId: input.deploymentId },
+        );
+        return deploymentSnapshot(deployment);
+      } catch (error) {
+        throw asDeploymentError(error);
+      }
+    },
+    async start(input) {
+      return runtimeCall(releases, input.userId, input.appId, 'start');
+    },
+    async stop(input) {
+      return runtimeCall(releases, input.userId, input.appId, 'stop');
+    },
+    async restart(input) {
+      return runtimeCall(releases, input.userId, input.appId, 'restart');
+    },
+    async getDeployment(input) {
+      const caller = await actor(releases, input.userId);
+      try {
+        const deployment = await releases.releases.getDeployment(
+          caller,
+          input.appId,
+          input.deploymentId,
+        );
+        return deploymentSnapshot(deployment);
+      } catch (error) {
+        if (isReason(error, 'DEPLOYMENT_NOT_FOUND')) return null;
+        throw asDeploymentError(error);
+      }
+    },
+    async runtimeStatus(appId) {
+      const [summary] = await releases.releases.summarizeApps([appId]);
+      if (!summary) return null;
+      return {
+        state: summary.runtime.state,
+        available: summary.runtime.available === true,
+      };
+    },
+    async environmentProtected(environmentId) {
+      const environment = await releases.environments.find(environmentId);
+      return environment?.protected === true;
+    },
+    async createRequest(input) {
+      const caller = await actor(releases, input.userId);
+      try {
+        const request = await releases.requests.create(caller, input.appId, {
+          ...(input.rollbackToDeploymentId
+            ? { rollbackToDeploymentId: input.rollbackToDeploymentId }
+            : { releaseId: input.releaseId }),
+        });
+        return requestSnapshot(request);
+      } catch (error) {
+        if (isReason(error, 'REQUEST_PENDING') && input.releaseId) {
+          const existing = await releases.requests.latestForRelease(
+            input.appId,
+            input.releaseId,
+          );
+          if (existing?.status === 'pending') return requestSnapshot(existing);
+        }
+        throw asDeploymentError(error);
+      }
+    },
+    async getRequest(input) {
+      const caller = await actor(releases, input.userId);
+      try {
+        return requestSnapshot(
+          await releases.requests.get(caller, input.requestId),
+        );
+      } catch (error) {
+        if (isReason(error, 'REQUEST_NOT_FOUND')) return null;
+        throw asDeploymentError(error);
+      }
+    },
+    async currentReleaseId(input) {
+      const app = await releases.releases.findApp(input.appId);
+      if (!app?.currentDeploymentId) return null;
+      const caller = await actor(releases, input.userId);
+      try {
+        const deployment = await releases.releases.getDeployment(
+          caller,
+          input.appId,
+          app.currentDeploymentId,
+        );
+        return deployment.releaseId;
+      } catch (error) {
+        throw asDeploymentError(error);
+      }
+    },
   };
 }
 
@@ -63,13 +176,115 @@ export function unconfiguredReleasesPort(): ReleasesPort {
       return null;
     },
     async allocateReleaseApp() {
-      throw deploymentError(
-        'FAILED_PRECONDITION',
-        'RELEASES_NOT_CONFIGURED',
-        'Releases is not available to allocate a release application.',
-      );
+      throw releasesUnavailable();
+    },
+    async deploy() {
+      throw releasesUnavailable();
+    },
+    async rollback() {
+      throw releasesUnavailable();
+    },
+    async start() {
+      throw releasesUnavailable();
+    },
+    async stop() {
+      throw releasesUnavailable();
+    },
+    async restart() {
+      throw releasesUnavailable();
+    },
+    async getDeployment() {
+      throw releasesUnavailable();
+    },
+    async runtimeStatus() {
+      throw releasesUnavailable();
+    },
+    async environmentProtected() {
+      throw releasesUnavailable();
+    },
+    async createRequest() {
+      throw releasesUnavailable();
+    },
+    async getRequest() {
+      throw releasesUnavailable();
+    },
+    async currentReleaseId() {
+      throw releasesUnavailable();
     },
   };
+}
+
+function releasesUnavailable() {
+  return deploymentError(
+    'FAILED_PRECONDITION',
+    'RELEASES_NOT_CONFIGURED',
+    'Releases is not available for this deployment operation.',
+  );
+}
+
+async function actor(releases: Releases, userId: string): Promise<Caller> {
+  return releases.callerForUser(userId, 'human');
+}
+
+async function runtimeCall(
+  releases: Releases,
+  userId: string,
+  appId: string,
+  action: 'start' | 'stop' | 'restart',
+): Promise<ReleaseRuntimeSnapshot> {
+  const caller = await actor(releases, userId);
+  try {
+    const summary = await releases.releases[action](caller, appId);
+    return {
+      state: summary.runtime.state,
+      available: summary.runtime.available === true,
+    };
+  } catch (error) {
+    throw asDeploymentError(error);
+  }
+}
+
+function deploymentSnapshot(view: {
+  readonly id: string;
+  readonly appId: string;
+  readonly releaseId: string;
+  readonly status: ReleaseDeploymentSnapshot['status'];
+  readonly requestId: string | null;
+  readonly error: string | null;
+}): ReleaseDeploymentSnapshot {
+  return {
+    id: view.id,
+    appId: view.appId,
+    releaseId: view.releaseId,
+    status: view.status,
+    requestId: view.requestId,
+    error: view.error,
+  };
+}
+
+function requestSnapshot(view: {
+  readonly id: string;
+  readonly appId: string;
+  readonly releaseId: string;
+  readonly status: string;
+  readonly deploymentId: string | null;
+  readonly decidedBy?: string | null;
+}): ReleaseRequestSnapshot {
+  return {
+    id: view.id,
+    appId: view.appId,
+    releaseId: view.releaseId,
+    status: view.status,
+    deploymentId: view.deploymentId,
+    decidedBy: view.decidedBy ?? null,
+  };
+}
+
+function asDeploymentError(error: unknown): unknown {
+  if (error instanceof ReleasesError) {
+    return deploymentError(error.status, error.reason, error.message);
+  }
+  return error;
 }
 
 function snapshot(

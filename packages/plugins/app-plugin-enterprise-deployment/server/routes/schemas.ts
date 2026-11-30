@@ -2,11 +2,15 @@ import { z } from 'zod';
 
 import {
   IDENTITY_MODES,
+  PUBLISHER_ASSIGNMENT_ROLES,
   type AdoptDryRunView,
   type BindingView,
   type CreateBindingInput,
   type CreateOperationInput,
+  type GrantPublisherInput,
+  type HubPolicySnapshot,
   type OperationView,
+  type PublisherAssignmentView,
   type RetryOperationInput,
 } from '../model.js';
 
@@ -36,6 +40,22 @@ export const OperationParamsSchema: z.ZodType = z
   })
   .meta({ ref: 'EnterpriseDeploymentOperationParams' });
 
+const publisherUserId = z.string().min(1).max(64).describe('Control user id.');
+
+export const PublisherParamsSchema: z.ZodType = z
+  .object({
+    bindingId: id,
+    userId: publisherUserId,
+  })
+  .meta({ ref: 'EnterpriseDeploymentPublisherParams' });
+
+export const GrantPublisherBodySchema: z.ZodType<GrantPublisherInput> = z
+  .strictObject({
+    userId: publisherUserId,
+    role: z.enum(PUBLISHER_ASSIGNMENT_ROLES),
+  })
+  .meta({ ref: 'EnterpriseDeploymentGrantPublisherBody' });
+
 export const IdempotencyHeaderSchema: z.ZodType = z.object({
   'idempotency-key': z
     .string()
@@ -52,6 +72,11 @@ export const CreateBindingBodySchema: z.ZodType<CreateBindingInput> =
     publicBaseUrl: z.string().url().max(512),
     releaseAppId: id.optional().describe('Existing release application id.'),
     configProfileId: z.string().min(1).max(128).optional(),
+    hubDeploymentId: id
+      .optional()
+      .describe(
+        'Identity Hub deployment id. Required for enterprise mode and rejected for local mode.',
+      ),
   });
 
 export const AdoptBodySchema: z.ZodType = z
@@ -150,6 +175,22 @@ export const RetryBodySchema: z.ZodType<RetryOperationInput> = z.strictObject({
   reason: z.string().min(1).max(500),
 });
 
+export const HubPolicySnapshotSchema: z.ZodType<HubPolicySnapshot> = z
+  .object({
+    deploymentId: z.string(),
+    appId: z.string(),
+    environment: z.string(),
+    status: z.string(),
+    releaseEligible: z.boolean(),
+    appReleaseEligible: z.boolean(),
+    allowedHosts: z.array(z.string()),
+    allowedArtifactSources: z.array(z.string()),
+    identityMode: z.string().nullable(),
+    configProfile: z.string().nullable(),
+    hostScopeId: z.string(),
+  })
+  .meta({ ref: 'EnterpriseDeploymentHubPolicySnapshot' });
+
 export const BindingSchema: z.ZodType<BindingView> = z
   .object({
     bindingId: z.string(),
@@ -158,6 +199,8 @@ export const BindingSchema: z.ZodType<BindingView> = z
     releaseAppId: z.string().nullable(),
     hostScopeId: z.string(),
     hubDeploymentId: z.string().nullable(),
+    hubEnvironment: z.string().nullable(),
+    hubPolicySnapshot: HubPolicySnapshotSchema.nullable(),
     identityMode: z.enum(IDENTITY_MODES),
     identityState: z.enum(['pending', 'active', 'disabled']),
     configRevision: z.number().int(),
@@ -229,6 +272,21 @@ export const AdoptDryRunSchema: z.ZodType<AdoptDryRunView> = z
     }),
   })
   .meta({ ref: 'EnterpriseDeploymentAdoptDryRun' });
+
+export const PublisherAssignmentSchema: z.ZodType<PublisherAssignmentView> = z
+  .object({
+    assignmentId: z.string(),
+    bindingId: z.string(),
+    userId: z.string(),
+    role: z.enum(PUBLISHER_ASSIGNMENT_ROLES),
+    grantedBy: z.string().nullable(),
+    grantedAt: z.iso.datetime(),
+    revokedAt: z.iso.datetime().nullable(),
+    revision: z.number().int(),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'EnterpriseDeploymentPublisherAssignment' });
 
 export const ListMetaSchema: z.ZodType = z
   .object({

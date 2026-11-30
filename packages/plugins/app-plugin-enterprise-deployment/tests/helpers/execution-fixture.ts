@@ -1,0 +1,322 @@
+import type { DatabaseManager } from '@nocobase/db';
+
+import { DeploymentExecutor } from '../../server/services/executor.js';
+import type { AdmissionEvidence } from '../../server/services/admission-facts.js';
+import type {
+  AdmissionDecisionSnapshot,
+  EvaluateAdmissionRequest,
+  HubRegistryPort,
+  ReleaseDeploymentSnapshot,
+  ReleaseRuntimeSnapshot,
+  ReleasesPort,
+} from '../../server/services/ports.js';
+
+export const now = new Date('2026-11-30T00:00:00.000Z');
+
+const policy = {
+  deploymentId: 'hub-deploy-1',
+  appId: 'meeting',
+  environment: 'prod',
+  status: 'active',
+  releaseEligible: true,
+  appReleaseEligible: true,
+  allowedHosts: ['host'],
+  allowedArtifactSources: ['registry.example/meeting'],
+  identityMode: 'enterprise',
+  configProfile: null,
+  hostScopeId: 'host',
+};
+
+export interface ReleaseCalls {
+  deploy: Array<{
+    userId: string;
+    releaseId: string;
+    idempotencyKey: string;
+  }>;
+  rollback: Array<{ userId: string; deploymentId: string }>;
+  start: string[];
+  stop: string[];
+  restart: string[];
+  requests: number;
+}
+
+export async function seedExecution(
+  database: DatabaseManager,
+  options: {
+    readonly state?: string;
+    readonly type?: string;
+    readonly step?: string;
+    readonly attempt?: number;
+    readonly refs?: Record<string, unknown>;
+    readonly nextAttemptAt?: Date | null;
+    readonly leaseExpiresAt?: Date | null;
+    readonly leasedBy?: string | null;
+    readonly operationId?: string;
+  } = {},
+): Promise<string> {
+  const operationId = options.operationId ?? 'op-1';
+  const connection = database.connection();
+  const existing = await connection.query
+    .selectFrom('enterpriseDeploymentBindings')
+    .select('bindingId')
+    .where('bindingId', '=', 'bind-1')
+    .executeTakeFirst();
+  if (!existing) {
+    await connection.query
+      .insertInto('enterpriseDeploymentBindings')
+      .values({
+        bindingId: 'bind-1',
+        logicalAppId: 'meeting',
+        environmentId: 'prod',
+        releaseAppId: 'meeting-prod',
+        hostScopeId: 'host',
+        hubDeploymentId: 'hub-deploy-1',
+        hubEnvironment: 'prod',
+        hubPolicySnapshot: JSON.stringify(policy),
+        identityMode: 'enterprise',
+        identityState: 'active',
+        configRevision: 1,
+        lifecycleRevision: 1,
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+  }
+  await connection.query
+    .insertInto('enterpriseDeploymentOperations')
+    .values({
+      operationId,
+      bindingId: 'bind-1',
+      type: options.type ?? 'deploy',
+      idempotencyKey: `idem-${operationId}`,
+      payloadHash: 'hash',
+      desiredRevision: 1,
+      state: options.state ?? 'pending',
+      step: options.step ?? 'queued',
+      attempt: options.attempt ?? 1,
+      externalRefs: JSON.stringify(
+        options.refs ?? { releaseId: 'rel-2', type: options.type ?? 'deploy' },
+      ),
+      actorId: 'publisher-1',
+      traceId: 'trace-1',
+      nextAttemptAt: options.nextAttemptAt ?? now,
+      leaseExpiresAt: options.leaseExpiresAt ?? null,
+      leasedBy: options.leasedBy ?? null,
+      createdAt: now,
+    })
+    .execute();
+  return operationId;
+}
+
+export function evidence(): AdmissionEvidence {
+  return {
+    async publisherGrant() {
+      return { assignmentId: 'asg-1' };
+    },
+    async release() {
+      return {
+        checksum: 'sha256:abc',
+        version: '1.0.0',
+        sourceCommit: 'a'.repeat(40),
+        manifest: {
+          packageName: '@nocobase/app-meeting',
+          appId: 'meeting',
+          sourceRepo: 'git@example.com:org/meeting.git',
+          artifactDigest: 'sha256:abc',
+          buildAttestation: { signature: 'sig' },
+          migrationPlan: { risk: 'low', backup: 'snap', rollback: 'rel-1' },
+        },
+      };
+    },
+    async approval() {
+      return null;
+    },
+    async host() {
+      return {
+        status: 'running',
+        healthy: true,
+        capacityOk: true,
+        observedAt: now.toISOString(),
+      };
+    },
+    async environmentProtected() {
+      return false;
+    },
+  };
+}
+
+export function approvedHub(): HubRegistryPort {
+  return hub(() => 'approved');
+}
+
+export function hub(
+  mode: (input: EvaluateAdmissionRequest) => 'approved' | 'rejected' | 'down',
+): HubRegistryPort {
+  return {
+    configured: true,
+    async readApp() {
+      return {
+        appId: 'meeting',
+        status: 'active',
+        displayName: 'Meeting',
+        releaseEligible: true,
+      };
+    },
+    async readDeployment() {
+      return {
+        deploymentId: 'hub-deploy-1',
+        appId: 'meeting',
+        environment: 'prod',
+        status: 'active',
+        releaseEligible: true,
+        allowedHosts: ['host'],
+        allowedArtifactSources: ['registry.example/meeting'],
+        currentReleaseId: null,
+      };
+    },
+    async evaluateAdmission(input) {
+      const result = mode(input);
+      if (result === 'down') throw new Error('socket hang up');
+      const decision: AdmissionDecisionSnapshot = {
+        decisionId: 'decision-1',
+        deploymentId: input.deploymentId,
+        operationId: input.operationId,
+        bindingId: input.bindingId,
+        releaseId: input.targetReleaseId,
+        artifactDigest: 'sha256:abc',
+        policyHash: input.policyHash,
+        outcome: result,
+        expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+        reason: result === 'approved' ? null : 'rejected',
+        checks: [],
+      };
+      return decision;
+    },
+  };
+}
+
+export function scriptedReleases(
+  script: {
+    readonly deployment?: Partial<ReleaseDeploymentSnapshot>;
+    readonly runtime?: ReleaseRuntimeSnapshot;
+    readonly protected?: boolean;
+    readonly failDeploy?: boolean;
+  } = {},
+): { port: ReleasesPort; calls: ReleaseCalls } {
+  const calls: ReleaseCalls = {
+    deploy: [],
+    rollback: [],
+    start: [],
+    stop: [],
+    restart: [],
+    requests: 0,
+  };
+  const runtime = script.runtime ?? { state: 'running', available: true };
+  const deployment = (
+    releaseId: string,
+    status: ReleaseDeploymentSnapshot['status'] = 'succeeded',
+  ): ReleaseDeploymentSnapshot => ({
+    id: 'dep-1',
+    appId: 'meeting-prod',
+    releaseId,
+    status,
+    requestId: null,
+    error: status === 'failed' ? 'boom' : null,
+    ...script.deployment,
+  });
+  const port: ReleasesPort = {
+    async findEnvironment() {
+      return null;
+    },
+    async findReleaseApp() {
+      return null;
+    },
+    async allocateReleaseApp() {
+      throw new Error('unused');
+    },
+    async deploy(input) {
+      calls.deploy.push({
+        userId: input.userId,
+        releaseId: input.releaseId,
+        idempotencyKey: input.idempotencyKey,
+      });
+      if (script.failDeploy) throw new Error('deploy failed');
+      return deployment(
+        input.releaseId,
+        script.deployment?.status ?? 'succeeded',
+      );
+    },
+    async rollback(input) {
+      calls.rollback.push({
+        userId: input.userId,
+        deploymentId: input.deploymentId,
+      });
+      return deployment('rel-1');
+    },
+    async start(input) {
+      calls.start.push(input.userId);
+      return runtime;
+    },
+    async stop(input) {
+      calls.stop.push(input.userId);
+      return script.runtime ?? { state: 'stopped', available: false };
+    },
+    async restart(input) {
+      calls.restart.push(input.userId);
+      return runtime;
+    },
+    async getDeployment() {
+      return deployment(
+        script.deployment?.releaseId ?? 'rel-2',
+        script.deployment?.status,
+      );
+    },
+    async runtimeStatus() {
+      return runtime;
+    },
+    async environmentProtected() {
+      return script.protected === true;
+    },
+    async createRequest(input) {
+      calls.requests += 1;
+      return {
+        id: 'req-1',
+        appId: input.appId,
+        releaseId: input.releaseId ?? 'rel-2',
+        status: 'pending',
+        deploymentId: null,
+      };
+    },
+    async getRequest() {
+      return null;
+    },
+    async currentReleaseId() {
+      return 'rel-1';
+    },
+  };
+  return { port, calls };
+}
+
+export function buildExecutor(
+  database: DatabaseManager,
+  options: {
+    readonly port: ReleasesPort;
+    readonly hub?: HubRegistryPort;
+    readonly allow?: boolean;
+  },
+): DeploymentExecutor {
+  return new DeploymentExecutor({
+    database,
+    releases: options.port,
+    hub: options.hub ?? approvedHub(),
+    evidence: evidence(),
+    access: {
+      async allows() {
+        return options.allow !== false;
+      },
+    },
+    now: () => now,
+    workerId: 'worker-test',
+  });
+}

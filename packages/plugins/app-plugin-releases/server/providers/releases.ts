@@ -42,6 +42,7 @@ import {
   releasesDriversToken,
   releasesEventsToken,
   releasesHostToken,
+  releasesManagedOperationGateToken,
   releasesToken,
 } from '../tokens.js';
 
@@ -197,6 +198,13 @@ export class ReleasesProvider extends ServiceProvider<ReleasesProviderApplicatio
               : undefined,
           ...(resolver.has(secretsServiceToken)
             ? { secrets: resolver.resolve(secretsServiceToken) }
+            : {}),
+          ...(resolver.has(releasesManagedOperationGateToken)
+            ? {
+                managedOperationGate: resolver.resolve(
+                  releasesManagedOperationGateToken,
+                ),
+              }
             : {}),
           reservedBasePath: normalizeBasePath(
             this.app.config.get<string>('app.publicBasePath') ?? '',

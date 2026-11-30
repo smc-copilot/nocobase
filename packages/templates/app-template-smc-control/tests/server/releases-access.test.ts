@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  OBSERVER_SET,
   PUBLISHER_SET,
+  assignmentRolesForAction,
   permissionsForSets,
   publisherAuthorizationGrants,
 } from '../../server/lib/releases-permissions.js';
@@ -23,6 +25,22 @@ describe('permissionsForSets', () => {
     expect(publisher.scopes['rel.apps/delete']).toBe('none');
     expect(publisher.settings['rel.environments/read']).toBe(true);
     expect(publisher.pages['rel-apps']).toBe(true);
+  });
+
+  it('gives observers view and logs on related Apps only', () => {
+    const observer = permissionsForSets([OBSERVER_SET], 'obs-1');
+    expect(observer.scopes['rel.apps/view']).toEqual({ users: ['obs-1'] });
+    expect(observer.scopes['rel.apps/read-logs']).toEqual({ users: ['obs-1'] });
+    expect(observer.scopes['rel.apps/deploy']).toBe('none');
+    expect(observer.scopes['rel.apps/operate']).toBe('none');
+    expect(observer.scopes['rel.apps/create']).toBe('none');
+    expect(observer.pages['rel-apps']).toBe(true);
+  });
+
+  it('maps assignment roles onto release actions', () => {
+    expect(assignmentRolesForAction('operate')).toEqual(['publisher']);
+    expect(assignmentRolesForAction('view')).toEqual(['publisher', 'observer']);
+    expect(assignmentRolesForAction('delete')).toEqual([]);
   });
 
   it('denies callers with no matching set', () => {

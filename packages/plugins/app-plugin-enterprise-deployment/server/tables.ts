@@ -2,4 +2,6 @@
 export const tables = {
   bindings: 'enterpriseDeploymentBindings',
   operations: 'enterpriseDeploymentOperations',
+  publishers: 'enterpriseDeploymentBindingPublishers',
+  outbox: 'enterpriseDeploymentHubSyncOutbox',
 } as const;

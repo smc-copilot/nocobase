@@ -1,4 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto';
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  randomUUID,
+  sign,
+  verify,
+} from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -28,6 +35,183 @@ export const MANIFEST_FIELDS = [
 export const CATALOG_FILENAME = 'identity-app-catalog.json';
 export const SBOM_FILENAME = 'sbom.cdx.json';
 export const BUNDLE_FILENAME = 'dist.tar.gz';
+
+/** Fields covered by the attestation signature. `signature` itself is excluded. */
+export const ATTESTATION_SIGNED_FIELDS = [
+  'repository',
+  'branch',
+  'commitSha',
+  'packageName',
+  'appId',
+  'buildVersion',
+  'artifactSha256',
+  'builder',
+  'workflowId',
+  'buildTimestamp',
+  'keyId',
+];
+
+export const ATTESTATION_FIELDS = [...ATTESTATION_SIGNED_FIELDS, 'signature'];
+
+/**
+ * CI attestation context. Local builds and any process that is not GitHub
+ * Actions return null so `buildAttestation` stays null.
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+export function ciBuildAttestation(env = process.env) {
+  if (env.GITHUB_ACTIONS !== 'true') return null;
+  const repository = env.GITHUB_REPOSITORY?.trim() ?? '';
+  const commitSha = env.GITHUB_SHA?.trim() ?? '';
+  if (!repository || !commitSha) return null;
+  return {
+    repository,
+    branch: env.GITHUB_REF_NAME?.trim() || env.GITHUB_HEAD_REF?.trim() || '',
+    commitSha,
+    builder: env.GITHUB_ACTOR?.trim() || 'github-actions',
+    workflowId:
+      env.GITHUB_WORKFLOW_REF?.trim() || env.GITHUB_RUN_ID?.trim() || '',
+    buildTimestamp: new Date().toISOString(),
+  };
+}
+
+/**
+ * @param {Record<string, unknown>} attestation
+ */
+export function attestationSigningText(attestation) {
+  return ATTESTATION_SIGNED_FIELDS.map(
+    (field) => `${field}=${attestation[field] ?? ''}`,
+  ).join('\n');
+}
+
+/**
+ * @param {string} value
+ */
+function normalizePem(value) {
+  return value.replaceAll('\\n', '\n').trim();
+}
+
+/**
+ * @param {Record<string, unknown>} attestation
+ * @param {string} privateKeyPem
+ */
+export function signAttestation(attestation, privateKeyPem) {
+  const key = createPrivateKey(normalizePem(privateKeyPem));
+  const data = Buffer.from(attestationSigningText(attestation));
+  const algorithm = key.asymmetricKeyType === 'ed25519' ? null : 'sha256';
+  return sign(algorithm, data, key).toString('base64');
+}
+
+/**
+ * @param {Record<string, unknown>} attestation
+ * @param {string} publicKeyPem
+ */
+export function verifyAttestationSignature(attestation, publicKeyPem) {
+  try {
+    const key = createPublicKey(normalizePem(publicKeyPem));
+    const data = Buffer.from(attestationSigningText(attestation));
+    const algorithm = key.asymmetricKeyType === 'ed25519' ? null : 'sha256';
+    const signature = Buffer.from(
+      String(attestation.signature ?? ''),
+      'base64',
+    );
+    return verify(algorithm, data, key, signature);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fills identity fields and signs when `APP_ARTIFACT_ATTESTATION_PRIVATE_KEY` is set.
+ * @param {Record<string, unknown>} partial
+ * @param {{ packageName: string, appId: string, appVersion: string, buildTimestamp: string, artifactDigest: string }} identity
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+export function completeBuildAttestation(partial, identity, env = process.env) {
+  const attestation = {
+    repository: partial.repository ?? '',
+    branch: partial.branch ?? '',
+    commitSha: partial.commitSha ?? '',
+    packageName: partial.packageName ?? identity.packageName,
+    appId: partial.appId ?? identity.appId,
+    buildVersion: partial.buildVersion ?? identity.appVersion,
+    artifactSha256: identity.artifactDigest,
+    builder: partial.builder ?? '',
+    workflowId: partial.workflowId ?? '',
+    buildTimestamp: partial.buildTimestamp ?? identity.buildTimestamp,
+    keyId:
+      partial.keyId ||
+      env.APP_ARTIFACT_ATTESTATION_KEY_ID?.trim() ||
+      'app-artifact',
+    signature: '',
+  };
+  const privateKey = env.APP_ARTIFACT_ATTESTATION_PRIVATE_KEY?.trim() ?? '';
+  if (privateKey) {
+    attestation.signature = signAttestation(attestation, privateKey);
+  }
+  return attestation;
+}
+
+/**
+ * @param {unknown} attestation
+ * @param {string} artifactDigest
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string[]}
+ */
+export function attestationErrors(
+  attestation,
+  artifactDigest,
+  env = process.env,
+) {
+  if (attestation == null) return [];
+  if (!isPlainObject(attestation)) {
+    return ['buildAttestation must be an object when it is present.'];
+  }
+  /** @type {string[]} */
+  const errors = [];
+  for (const field of ATTESTATION_SIGNED_FIELDS) {
+    if (
+      typeof attestation[field] !== 'string' ||
+      attestation[field].trim() === ''
+    ) {
+      errors.push(
+        `buildAttestation.${field} is required when an attestation is present.`,
+      );
+    }
+  }
+  const signature =
+    typeof attestation.signature === 'string'
+      ? attestation.signature.trim()
+      : '';
+  if (
+    attestation.signature != null &&
+    typeof attestation.signature !== 'string'
+  ) {
+    errors.push('buildAttestation.signature must be a string when it is set.');
+  }
+  if (
+    typeof attestation.artifactSha256 === 'string' &&
+    attestation.artifactSha256 !== artifactDigest
+  ) {
+    errors.push(
+      'buildAttestation.artifactSha256 does not match artifactDigest.',
+    );
+  }
+  if (errors.length > 0) return errors;
+  if (!signature) return errors;
+  const publicKey = env.APP_ARTIFACT_ATTESTATION_PUBLIC_KEY?.trim() ?? '';
+  if (!publicKey) {
+    errors.push(
+      'buildAttestation is signed but APP_ARTIFACT_ATTESTATION_PUBLIC_KEY is not set.',
+    );
+    return errors;
+  }
+  if (!verifyAttestationSignature(attestation, publicKey)) {
+    errors.push(
+      'buildAttestation signature does not match the trusted public key.',
+    );
+  }
+  return errors;
+}
 
 /** Product apps gated by `pnpm app:check` when `--app` is omitted. */
 export const RELEASE_GATE_APP_KEYS = [
@@ -881,7 +1065,16 @@ export async function publishBundleArtifact(input) {
     artifactType: 'bundle',
     artifactDigest,
     sbom: SBOM_FILENAME,
-    buildAttestation: input.buildAttestation ?? null,
+    buildAttestation:
+      input.buildAttestation && isPlainObject(input.buildAttestation)
+        ? completeBuildAttestation(input.buildAttestation, {
+            packageName: input.packageName,
+            appId: input.appId,
+            appVersion: input.appVersion,
+            buildTimestamp: input.buildTimestamp,
+            artifactDigest,
+          })
+        : (input.buildAttestation ?? null),
   };
   const shapeErrors = manifestShapeErrors(manifest);
   if (shapeErrors.length > 0) {
@@ -919,6 +1112,14 @@ export async function verifyArtifactDirectory(artifactDir) {
   }
   errors.push(...manifestShapeErrors(manifest));
   if (!isPlainObject(manifest)) return errors;
+  errors.push(
+    ...attestationErrors(
+      manifest.buildAttestation,
+      typeof manifest.artifactDigest === 'string'
+        ? manifest.artifactDigest
+        : '',
+    ),
+  );
 
   const bundlePath = path.join(artifactDir, BUNDLE_FILENAME);
   let digestHex;

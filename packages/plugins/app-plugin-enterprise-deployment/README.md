@@ -8,6 +8,6 @@ Create a binding with `POST /api/enterpriseDeployment/bindings`. The response is
 
 The same `Idempotency-Key` and payload returns the original operation. The same key with a different payload is `409`. Writes that name `expectedRevision` use compare-and-swap against `lifecycleRevision`. A binding has at most one operation in `pending`, `running`, or `waitingApproval`.
 
-Hub reads use `ENTERPRISE_DEPLOYMENT_HUB_URL` and `ENTERPRISE_DEPLOYMENT_HUB_BRIDGE_KEY`. The key is sent as `x-identity-hub-control-bridge-key`. It is not a user session and not a deployment key. When either variable is unset, create still succeeds after local checks and the operation records `logicalAppValidation: local-only`.
+Hub reads use `ENTERPRISE_DEPLOYMENT_HUB_URL` and `ENTERPRISE_DEPLOYMENT_HUB_REGISTRY_READ_KEY` (falling back to `ENTERPRISE_DEPLOYMENT_HUB_BRIDGE_KEY`). The key is sent as `x-identity-hub-control-bridge-key`. It is not a user session and not a deployment key. Enterprise mode requires `hubDeploymentId`. Control reads the Hub application and that deployment, checks the configured environment map, and stores `hubDeploymentId`, `hubEnvironment`, and `hubPolicySnapshot`. An unconfigured Hub fails that create. Local mode may still record `logicalAppValidation: local-only` when the Hub is unset, unless `ENTERPRISE_DEPLOYMENT_HUB_REQUIRED` is `true` or `1`.
 
 `PUT /api/identityHub/controlBridge/deployments/:deploymentId` is not called yet.

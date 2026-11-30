@@ -6,7 +6,8 @@
  * | Permission Set             | What it holds                                                                  |
  * | -------------------------- | ------------------------------------------------------------------------------ |
  * | `root`, `platform-admin`   | everything, on every App                                                        |
- * | `publisher`                | the Apps related to them, plus creating Apps and reading the environments       |
+ * | `publisher`                | related Apps (created by them, or a non-revoked publisher assignment), plus creating Apps and reading environments |
+ * | `observer`                 | view and logs on Apps with a non-revoked assignment                             |
  * | anything else              | nothing                                                                         |
  *
  * `docs/releases-access.md` describes the sets and how an installation creates them.
@@ -24,14 +25,23 @@ import type {
   AuthorizationIdentity,
   AuthorizationSubject,
 } from '@nocobase/authorization/core';
+import { databaseManagerToken, type DatabaseConnection } from '@nocobase/db';
 import { ServiceProvider } from '@nocobase/service-provider';
 
-import { permissionsForSets } from '../lib/releases-permissions.js';
+import { releaseAppIdsForRoles } from '../lib/binding-publishers.js';
+import {
+  assignmentRolesForAction,
+  permissionsForSets,
+} from '../lib/releases-permissions.js';
 
 export {
+  OBSERVER_SET,
   PUBLISHER_SET,
   UNRESTRICTED_SETS,
+  assignmentRolesForAction,
+  observerAuthorizationGrants,
   permissionsForSets,
+  platformAdminAuthorizationGrants,
   publisherAuthorizationGrants,
 } from '../lib/releases-permissions.js';
 
@@ -59,9 +69,31 @@ export default class ReleasesAccessProvider extends ServiceProvider<Application>
           )
             ? 'agent'
             : 'human',
+        relatedAppIds: (userIds, action, among) =>
+          this.relatedAppIds(userIds, action, among),
+        isRelated: async (appId, userIds, action) => {
+          const ids = await this.relatedAppIds(userIds, action, [appId]);
+          return ids.includes(appId);
+        },
       };
       return access;
     });
+  }
+
+  private connection(): DatabaseConnection | null {
+    if (!this.app.container.has(databaseManagerToken)) return null;
+    return this.app.container.resolve(databaseManagerToken).connection();
+  }
+
+  private async relatedAppIds(
+    userIds: readonly string[],
+    action: Parameters<typeof assignmentRolesForAction>[0],
+    among?: readonly string[],
+  ): Promise<string[]> {
+    const roles = assignmentRolesForAction(action);
+    const connection = this.connection();
+    if (!connection || roles.length === 0) return [];
+    return releaseAppIdsForRoles(connection, userIds, roles, among);
   }
 
   private async setsOf(

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { AppCatalogError, resolveAppFromRepo } from './lib/app-catalog.mjs';
 import {
   AppArtifactError,
+  ciBuildAttestation,
   defaultArtifactDir,
   normalizeRequestedAppKey,
   publishBundleArtifact,
@@ -89,7 +90,7 @@ The bundle is copied from packages/apps/app-<key>/storage/exports/dist.tar.gz in
 
 That directory contains dist.tar.gz, manifest.json (the 18 PRD fields), sbom.cdx.json (CycloneDX), and identity-app-catalog.json exported with --with-source.
 
-artifactType is "bundle". artifactDigest is sha256:<hex> of dist.tar.gz. buildAttestation is null for a local build. Phase 2 CI fills build attestation; locally that step is NOT RUN.
+artifactType is "bundle". artifactDigest is sha256:<hex> of dist.tar.gz. buildAttestation is null for a local build (NOT RUN). GitHub Actions fills it from GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_REF_NAME, GITHUB_ACTOR, and GITHUB_WORKFLOW_REF, and signs it when APP_ARTIFACT_ATTESTATION_PRIVATE_KEY is set.
 
 --from-tar skips the package build and assembles the artifact from an existing dist.tar.gz. Same version with a different digest is refused.
 
@@ -290,10 +291,13 @@ async function main() {
     templatePackage,
     templateVersion,
     catalog,
-    buildAttestation: null,
+    buildAttestation: ciBuildAttestation(),
   });
+  const attested = published.manifest.buildAttestation != null;
   console.error(
-    'buildAttestation is null. Phase 2 CI fills it; this local build records attestation as NOT RUN.',
+    attested
+      ? 'buildAttestation was filled from the CI environment.'
+      : 'buildAttestation is null. Phase 2 CI fills it; this local build records attestation as NOT RUN.',
   );
   console.log(
     JSON.stringify(
@@ -302,7 +306,7 @@ async function main() {
         appId: app.appKey,
         artifactDir: published.artifactDir,
         artifactDigest: published.artifactDigest,
-        buildAttestation: 'NOT RUN',
+        buildAttestation: attested ? 'signed' : 'NOT RUN',
       },
       null,
       2,

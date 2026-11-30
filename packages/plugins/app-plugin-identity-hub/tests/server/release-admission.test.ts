@@ -1,3 +1,4 @@
+import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { createDatabaseTest } from '@nocobase/app-testing/server';
@@ -5,12 +6,14 @@ import type { DatabaseManager } from '@nocobase/db';
 import { expect } from 'vitest';
 
 import { InMemoryOutboxPublisher } from '../../server/outbox.js';
+import { canonicalBuildAttestation } from '../../server/services/build-attestation.js';
 import { HubRuntime } from '../../server/runtime.js';
 import {
   createIdentityHubServices,
   type IdentityHubServices,
 } from '../../server/services/create.js';
 import {
+  ADMISSION_DECISION_TTL_MS,
   RELEASE_ADMISSION_CHECK_NAMES,
   type AdmissionCheckView,
   type AdmissionDecisionView,
@@ -34,12 +37,46 @@ const test = createDatabaseTest({
 const REPO = 'git@example.com:org/meeting.git';
 const COMMIT = 'a'.repeat(40);
 const DIGEST = `sha256:${'b'.repeat(64)}`;
+const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+const ATTESTATION_PUBLIC_KEY = publicKey
+  .export({ type: 'spki', format: 'pem' })
+  .toString();
+const ATTESTATION_PRIVATE_KEY = privateKey
+  .export({ type: 'pkcs8', format: 'pem' })
+  .toString();
+process.env.IDENTITY_HUB_ATTESTATION_PUBLIC_KEY = ATTESTATION_PUBLIC_KEY;
 
-function hub(database: DatabaseManager) {
+function signedAttestation(
+  overrides: Record<string, string> = {},
+): Record<string, string> {
+  const attestation: Record<string, string> = {
+    repository: REPO,
+    branch: 'main',
+    commitSha: COMMIT,
+    packageName: '@nocobase/app-meeting',
+    appId: 'meeting',
+    buildVersion: '1.2.0',
+    artifactSha256: DIGEST,
+    builder: 'github-actions',
+    workflowId: 'v3-app-artifact-attestation',
+    buildTimestamp: '2026-11-30T00:00:00.000Z',
+    keyId: 'test-key',
+    signature: '',
+    ...overrides,
+  };
+  attestation.signature = sign(
+    null,
+    Buffer.from(canonicalBuildAttestation(attestation)),
+    createPrivateKey(ATTESTATION_PRIVATE_KEY),
+  ).toString('base64');
+  return attestation;
+}
+
+function hub(database: DatabaseManager, clock?: () => Date) {
   const outbox = new InMemoryOutboxPublisher();
   return {
     outbox,
-    ...createIdentityHubServices(new HubRuntime(database, outbox)),
+    ...createIdentityHubServices(new HubRuntime(database, outbox, clock)),
   };
 }
 
@@ -48,6 +85,9 @@ function fullInput(
 ): ReleaseAdmissionInput {
   return {
     deploymentId: 'meeting-prod',
+    operationId: 'op-1',
+    bindingId: 'bind-1',
+    policyHash: 'policy-1',
     targetReleaseId: 'rel-2',
     versionRelation: 'upgrade',
     policy: { repository: REPO, branch: 'main', commit: COMMIT },
@@ -58,20 +98,35 @@ function fullInput(
       packageName: '@nocobase/app-meeting',
       appId: 'meeting',
       artifactDigest: DIGEST,
-      trustedSource: 'registry.example/meeting',
+      trustedSource: REPO,
       manifest: {
         packageName: '@nocobase/app-meeting',
         version: '1.2.0',
         digest: DIGEST,
       },
-      buildAttestation: {
-        verified: true,
-        source: 'registry.example/meeting',
+      buildAttestation: signedAttestation(),
+    },
+    host: {
+      hostId: 'host-1',
+      evidence: {
+        status: 'healthy',
+        observedAt: '2026-11-30T00:00:00.000Z',
+        capacity: 'ok',
       },
     },
-    host: { hostId: 'host-1', healthy: true, capacityOk: true },
-    publisher: { actorId: 'publisher-1', permitted: true },
-    approval: { approvalId: 'apr-1', approved: true },
+    publisher: {
+      actorId: 'publisher-1',
+      decisionRef: { assignmentId: 'asg-1', bindingId: 'bind-1' },
+    },
+    approval: {
+      approvalId: 'apr-1',
+      requestRef: {
+        requestId: 'req-1',
+        decision: 'approved',
+        approverId: 'approver-1',
+        decidedAt: '2026-11-30T00:00:00.000Z',
+      },
+    },
     migration: { risk: 'low', backup: 'snapshot-1', rollback: 'rel-1' },
     ...overrides,
   };
@@ -108,9 +163,7 @@ async function registerTarget(
         ? 'rel-1'
         : options.currentReleaseId,
     allowedHosts: options.allowedHosts ?? ['host-1'],
-    allowedArtifactSources: options.allowedArtifactSources ?? [
-      'registry.example/meeting',
-    ],
+    allowedArtifactSources: options.allowedArtifactSources ?? [REPO],
   });
 }
 
@@ -197,6 +250,15 @@ test('rejects a missing deployment without approving', async ({ database }) => {
   ).toBe(true);
 });
 
+test('AC-A02 rejects a suspended application', async ({ database }) => {
+  const services = hub(database);
+  await registerTarget(services, { appStatus: 'suspended' });
+  const decision =
+    await services.releaseAdmission.evaluateReleaseAdmission(fullInput());
+  expect(decision.outcome).toBe('rejected');
+  expect(named(decision, 'registryActive').pass).toBe(false);
+});
+
 test('rejects a draft registry while the environment is not suspended', async ({
   database,
 }) => {
@@ -210,7 +272,7 @@ test('rejects a draft registry while the environment is not suspended', async ({
   expect(named(decision, 'environmentActive').pass).toBe(true);
 });
 
-test('rejects a suspended environment', async ({ database }) => {
+test('AC-A03 rejects a suspended environment', async ({ database }) => {
   const services = hub(database);
   await registerTarget(services, { deploymentStatus: 'suspended' });
   const decision =
@@ -260,7 +322,7 @@ test('rejects an incomplete manifest or digest', async ({ database }) => {
   expect(named(decision, 'sourceMatch').pass).toBe(true);
 });
 
-test('rejects a digest that does not match the manifest', async ({
+test('AC-A05 rejects a digest that does not match the manifest', async ({
   database,
 }) => {
   const services = hub(database);
@@ -277,9 +339,7 @@ test('rejects a digest that does not match the manifest', async ({
   expect(named(decision, 'manifestDigest').pass).toBe(false);
 });
 
-test('rejects a package without a verified attestation', async ({
-  database,
-}) => {
+test('AC-A04 rejects an untrusted release source', async ({ database }) => {
   const services = hub(database);
   await registerTarget(services);
   const decision = await services.releaseAdmission.evaluateReleaseAdmission(
@@ -342,6 +402,25 @@ test('rejects a downgrade', async ({ database }) => {
   expect(named(decision, 'versionRelation').pass).toBe(false);
 });
 
+test('AC-A08 rejects an unhealthy host', async ({ database }) => {
+  const services = hub(database);
+  await registerTarget(services);
+  const decision = await services.releaseAdmission.evaluateReleaseAdmission(
+    fullInput({
+      host: {
+        hostId: 'host-1',
+        evidence: {
+          status: 'failed',
+          observedAt: '2026-11-30T00:00:00.000Z',
+          capacity: 'exceeded',
+        },
+      },
+    }),
+  );
+  expect(decision.outcome).toBe('rejected');
+  expect(named(decision, 'hostHealthy').pass).toBe(false);
+});
+
 test('rejects missing host evidence', async ({ database }) => {
   const services = hub(database);
   await registerTarget(services);
@@ -353,7 +432,9 @@ test('rejects missing host evidence', async ({ database }) => {
   expect(named(decision, 'versionRelation').pass).toBe(true);
 });
 
-test('rejects a publisher without release permission', async ({ database }) => {
+test('AC-A06 rejects a publisher without release permission', async ({
+  database,
+}) => {
   const services = hub(database);
   await registerTarget(services);
   const decision = await services.releaseAdmission.evaluateReleaseAdmission(
@@ -364,7 +445,7 @@ test('rejects a publisher without release permission', async ({ database }) => {
   expect(named(decision, 'hostHealthy').pass).toBe(true);
 });
 
-test('rejects a missing approval', async ({ database }) => {
+test('AC-A07 rejects a missing approval', async ({ database }) => {
   const services = hub(database);
   await registerTarget(services);
   const { approval: _approval, ...input } = fullInput();
@@ -375,7 +456,7 @@ test('rejects a missing approval', async ({ database }) => {
   expect(named(decision, 'publisherPermission').pass).toBe(true);
 });
 
-test('rejects a release that does not declare migration risk, backup, and rollback', async ({
+test('AC-A09 rejects a release that does not declare migration risk, backup, and rollback', async ({
   database,
 }) => {
   const services = hub(database);
@@ -386,4 +467,190 @@ test('rejects a release that does not declare migration risk, backup, and rollba
   expect(decision.outcome).toBe('rejected');
   expect(named(decision, 'migrationDeclared').pass).toBe(false);
   expect(named(decision, 'approvalPresent').pass).toBe(true);
+});
+
+test('AC-A01 stores a five-minute decision bound to the operation', async ({
+  database,
+}) => {
+  const services = hub(database);
+  await registerTarget(services);
+  const decision = await services.releaseAdmission.evaluateReleaseAdmission(
+    fullInput({
+      operationId: 'op-1',
+      bindingId: 'bind-1',
+      policyHash: 'policy-a',
+    }),
+  );
+  expect(decision.outcome).toBe('approved');
+  expect(decision.operationId).toBe('op-1');
+  expect(decision.bindingId).toBe('bind-1');
+  expect(decision.releaseId).toBe('rel-2');
+  expect(decision.artifactDigest).toBe(DIGEST);
+  expect(decision.policyHash).toBe('policy-a');
+  expect(decision.expiresAt).toBeTruthy();
+  expect(
+    Date.parse(decision.expiresAt ?? '') - Date.parse(decision.createdAt),
+  ).toBe(ADMISSION_DECISION_TTL_MS);
+});
+
+test('an idempotent resubmit returns the original decision', async ({
+  database,
+}) => {
+  const services = hub(database);
+  await registerTarget(services);
+  const input = fullInput({
+    operationId: 'op-1',
+    bindingId: 'bind-1',
+    policyHash: 'policy-a',
+  });
+  const first = await services.releaseAdmission.evaluateReleaseAdmission(input);
+  const second =
+    await services.releaseAdmission.evaluateReleaseAdmission(input);
+  expect(second.decisionId).toBe(first.decisionId);
+  expect(
+    (await services.releaseAdmission.listDecisions({ pageSize: 20 })).total,
+  ).toBe(1);
+});
+
+test('AC-A10 rejects reuse of an approved decision for a different policy', async ({
+  database,
+}) => {
+  const services = hub(database);
+  await registerTarget(services);
+  await services.releaseAdmission.evaluateReleaseAdmission(
+    fullInput({
+      operationId: 'op-1',
+      bindingId: 'bind-1',
+      policyHash: 'policy-a',
+    }),
+  );
+  await expect(
+    services.releaseAdmission.evaluateReleaseAdmission(
+      fullInput({
+        operationId: 'op-1',
+        bindingId: 'bind-1',
+        policyHash: 'policy-b',
+      }),
+    ),
+  ).rejects.toMatchObject({
+    reason: 'IDENTITY_HUB_ADMISSION_DECISION_REUSE',
+  });
+});
+
+test('AC-A10 evaluates again for a new operation after the policy changes', async ({
+  database,
+}) => {
+  const services = hub(database);
+  await registerTarget(services);
+  const first = await services.releaseAdmission.evaluateReleaseAdmission(
+    fullInput({
+      operationId: 'op-1',
+      bindingId: 'bind-1',
+      policyHash: 'policy-a',
+    }),
+  );
+  const second = await services.releaseAdmission.evaluateReleaseAdmission(
+    fullInput({
+      operationId: 'op-2',
+      bindingId: 'bind-1',
+      policyHash: 'policy-b',
+    }),
+  );
+  expect(second.decisionId).not.toBe(first.decisionId);
+  expect(second.outcome).toBe('approved');
+  expect(second.policyHash).toBe('policy-b');
+});
+
+test('an expired decision is evaluated again', async ({ database }) => {
+  let now = new Date('2026-11-30T00:00:00.000Z');
+  const outbox = new InMemoryOutboxPublisher();
+  const services = createIdentityHubServices(
+    new HubRuntime(database, outbox, () => now),
+  );
+  await registerTarget(services);
+  const input = fullInput({
+    operationId: 'op-1',
+    bindingId: 'bind-1',
+    policyHash: 'policy-a',
+  });
+  const first = await services.releaseAdmission.evaluateReleaseAdmission(input);
+  now = new Date(now.getTime() + ADMISSION_DECISION_TTL_MS + 1000);
+  const second =
+    await services.releaseAdmission.evaluateReleaseAdmission(input);
+  expect(second.decisionId).not.toBe(first.decisionId);
+  expect(second.outcome).toBe('approved');
+});
+
+test('evidence refs approve a release without caller booleans', async ({
+  database,
+}) => {
+  const services = hub(database);
+  await registerTarget(services);
+  const decision = await services.releaseAdmission.evaluateReleaseAdmission(
+    fullInput({
+      artifact: {
+        ...fullInput().artifact,
+        buildAttestation: signedAttestation(),
+      },
+      host: {
+        hostId: 'host-1',
+        evidence: {
+          status: 'healthy',
+          capacity: 'available',
+          observedAt: '2026-11-30T00:00:00.000Z',
+        },
+      },
+      publisher: {
+        actorId: 'publisher-1',
+        decisionRef: { assignmentId: 'asg-1', bindingId: 'bind-1' },
+      },
+      approval: {
+        requestRef: {
+          requestId: 'req-1',
+          decision: 'approved',
+          approverId: 'approver-1',
+        },
+      },
+    }),
+  );
+  expect(decision.outcome).toBe('approved');
+  expect(named(decision, 'trustedSource').pass).toBe(true);
+  expect(named(decision, 'publisherPermission').pass).toBe(true);
+  expect(named(decision, 'approvalPresent').pass).toBe(true);
+  expect(named(decision, 'hostHealthy').pass).toBe(true);
+});
+
+test('a partial attestation fails even when verified is true', async ({
+  database,
+}) => {
+  const services = hub(database);
+  await registerTarget(services);
+  const decision = await services.releaseAdmission.evaluateReleaseAdmission(
+    fullInput({
+      artifact: {
+        ...fullInput().artifact,
+        buildAttestation: {
+          verified: true,
+          source: 'registry.example/meeting',
+          signature: 'sig',
+        },
+      },
+    }),
+  );
+  expect(decision.outcome).toBe('rejected');
+  expect(named(decision, 'trustedSource').pass).toBe(false);
+});
+
+test('an unprotected environment does not require approval', async ({
+  database,
+}) => {
+  const services = hub(database);
+  await registerTarget(services);
+  const { approval: _approval, ...rest } = fullInput();
+  const decision = await services.releaseAdmission.evaluateReleaseAdmission({
+    ...rest,
+    approval: { required: false },
+  });
+  expect(named(decision, 'approvalPresent').pass).toBe(true);
+  expect(decision.outcome).toBe('approved');
 });

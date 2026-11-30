@@ -61,15 +61,37 @@ test('rejects every non-active Hub status with a distinct reason and writes noth
     async readApp(appId) {
       lookedUp.push(appId);
       if (appId === 'missing') return null;
-      return { appId, status, displayName: 'Meeting' };
+      return {
+        appId,
+        status,
+        displayName: 'Meeting',
+        releaseEligible: true,
+      };
+    },
+    async readDeployment() {
+      return {
+        deploymentId: 'meeting-test',
+        appId: 'meeting',
+        environment: 'test',
+        status: 'active',
+        releaseEligible: true,
+        allowedHosts: ['host'],
+        allowedArtifactSources: ['registry.example/nocobase'],
+      };
     },
   };
-  const service = new EnterpriseDeploymentService({ database, releases, hub });
+  const service = new EnterpriseDeploymentService({
+    database,
+    releases,
+    hub,
+    environmentMap: { 'env-test': 'test' },
+  });
   const input = {
     appId: 'meeting',
     environmentId: 'env-test',
     identityMode: 'enterprise' as const,
     publicBaseUrl: 'https://meeting.example',
+    hubDeploymentId: 'meeting-test',
   };
   const messages: string[] = [];
 
@@ -130,6 +152,18 @@ test('rejects every non-active Hub status with a distinct reason and writes noth
 
   status = 'active';
   const created = await service.createBinding(actor, input, 'accept-active');
-  expect(created.externalRefs).toMatchObject({ logicalAppValidation: 'hub' });
+  expect(created.externalRefs).toMatchObject({
+    logicalAppValidation: 'hub',
+    hubDeploymentId: 'meeting-test',
+  });
+  const binding = await service.getBinding(created.bindingId);
+  expect(binding.hubDeploymentId).toBe('meeting-test');
+  expect(binding.hubEnvironment).toBe('test');
+  expect(binding.hubPolicySnapshot).toMatchObject({
+    appId: 'meeting',
+    environment: 'test',
+    releaseEligible: true,
+    hostScopeId: 'host',
+  });
   expect(allocations).toBe(1);
 });

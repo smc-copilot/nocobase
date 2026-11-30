@@ -11,19 +11,30 @@ export const UNRESTRICTED_SETS: readonly string[] = ['root', 'platform-admin'];
 /** The Permission Set of someone who ships applications. */
 export const PUBLISHER_SET = 'publisher';
 
+/** The Permission Set of someone who may only view assigned bindings. */
+export const OBSERVER_SET = 'observer';
+
 const RESOURCE_TYPE = 'enterpriseDeployment';
 const RESOURCE_ID = 'enterpriseDeployment';
 
 type EnterpriseDeploymentAction = 'view' | 'manage' | 'operate';
 
+const ALL_ACTIONS: readonly EnterpriseDeploymentAction[] = [
+  'view',
+  'manage',
+  'operate',
+];
+
 /**
- * A publisher may view and operate bindings. Creating a binding (`manage`)
- * stays with root and platform-admin.
+ * A publisher may view and operate bindings they are assigned to. Creating a
+ * binding (`manage`) stays with root and platform-admin.
  */
 const PUBLISHER_ACTIONS: readonly EnterpriseDeploymentAction[] = [
   'view',
   'operate',
 ];
+
+const OBSERVER_ACTIONS: readonly EnterpriseDeploymentAction[] = ['view'];
 
 export interface EnterpriseDeploymentPermission {
   readonly view: boolean;
@@ -41,10 +52,19 @@ export function permissionsForSets(
       operate: true,
     };
   }
-  const publisher = sets.includes(PUBLISHER_SET);
-  const allowed = new Set<EnterpriseDeploymentAction>(
-    publisher ? PUBLISHER_ACTIONS : [],
-  );
+  if (sets.includes(PUBLISHER_SET)) {
+    return actionsOf(PUBLISHER_ACTIONS);
+  }
+  if (sets.includes(OBSERVER_SET)) {
+    return actionsOf(OBSERVER_ACTIONS);
+  }
+  return actionsOf([]);
+}
+
+function actionsOf(
+  actions: readonly EnterpriseDeploymentAction[],
+): EnterpriseDeploymentPermission {
+  const allowed = new Set(actions);
   return {
     view: allowed.has('view'),
     manage: allowed.has('manage'),
@@ -52,11 +72,23 @@ export function permissionsForSets(
   };
 }
 
+function resourceGrant(
+  actions: readonly EnterpriseDeploymentAction[],
+): PermissionGrant {
+  return {
+    resource: { type: RESOURCE_TYPE, id: RESOURCE_ID },
+    actions: actions.map((action) => ({ action })),
+  };
+}
+
+export function platformAdminEnterpriseDeploymentGrants(): readonly PermissionGrant[] {
+  return [resourceGrant(ALL_ACTIONS)];
+}
+
 export function publisherEnterpriseDeploymentGrants(): readonly PermissionGrant[] {
-  return [
-    {
-      resource: { type: RESOURCE_TYPE, id: RESOURCE_ID },
-      actions: PUBLISHER_ACTIONS.map((action) => ({ action })),
-    },
-  ];
+  return [resourceGrant(PUBLISHER_ACTIONS)];
+}
+
+export function observerEnterpriseDeploymentGrants(): readonly PermissionGrant[] {
+  return [resourceGrant(OBSERVER_ACTIONS)];
 }

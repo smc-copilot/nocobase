@@ -402,6 +402,25 @@ export class DeploymentRequestService {
     if (!(await this.mayDecide(caller, request, app))) throw forbidden();
   }
 
+  /**
+   * The newest request for one release, without an access check. The managed
+   * operation gate reads it after the request has been decided.
+   */
+  public async latestForRelease(
+    appId: string,
+    releaseId: string,
+  ): Promise<DeploymentRequestView | null> {
+    const row = await this.query()
+      .selectFrom('relDeploymentRequests')
+      .selectAll()
+      .where('appId', '=', appId)
+      .where('releaseId', '=', releaseId)
+      .orderBy('createdAt', 'desc')
+      .orderBy('id', 'desc')
+      .executeTakeFirst<Row>();
+    return row ? decodeRequest(row) : null;
+  }
+
   private async decide(
     caller: Caller,
     request: DeploymentRequestView,

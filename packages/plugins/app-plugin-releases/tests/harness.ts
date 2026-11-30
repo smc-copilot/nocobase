@@ -47,7 +47,11 @@ import {
 import { createReleasesApi } from '../server/routes/api.js';
 import type { AppDriveConfig } from '@nocobase/drive';
 import type { ReleasesPluginConfig } from '../server/config.js';
-import type { ReleasesAccess, ReleasesEvent } from '../server/tokens.js';
+import type {
+  ReleasesAccess,
+  ReleasesEvent,
+  ReleasesManagedOperationGate,
+} from '../server/tokens.js';
 
 export const ROOT: string = path.resolve(import.meta.dirname, '..');
 
@@ -337,6 +341,7 @@ export async function createHarness(
     readonly maxArtifactSizeMB?: number;
     readonly rootDir?: string;
     readonly secrets?: SecretsService;
+    readonly managedOperationGate?: ReleasesManagedOperationGate;
   } = {},
 ): Promise<Harness> {
   const rootDir =
@@ -370,6 +375,9 @@ export async function createHarness(
     drivers,
     access: () => application,
     secrets: options.secrets ?? TEST_SECRETS,
+    ...(options.managedOperationGate
+      ? { managedOperationGate: options.managedOperationGate }
+      : {}),
   });
   const events: ReleasesEvent[] = [];
   services.events.subscribe((event) => {
