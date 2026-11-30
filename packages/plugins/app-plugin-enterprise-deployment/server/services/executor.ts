@@ -4,6 +4,7 @@ import type { DatabaseConnection, DatabaseManager } from '@nocobase/db';
 
 import { deploymentError } from '../errors.js';
 import {
+  ACTIVE_OPERATION_STATES,
   canTransition,
   type HubPolicySnapshot,
   type OperationState,
@@ -27,6 +28,11 @@ import {
   type AdmissionEvidence,
 } from './admission-facts.js';
 import { HubSyncOutbox } from './outbox.js';
+import {
+  evaluateRollbackGate,
+  migrationCompatibilityFromManifest,
+  type MigrationCompatibility,
+} from './rollback-gate.js';
 import {
   mapHostResult,
   sanitizeErrorMessage,
@@ -86,6 +92,8 @@ interface BindingRecord {
   readonly status: string;
   readonly identityState: string;
   readonly lifecycleRevision: number;
+  readonly currentDeploymentId: string | null;
+  readonly currentReleaseId: string | null;
 }
 
 interface SavePatch {
@@ -258,30 +266,148 @@ export class DeploymentExecutor {
     if (operation.externalRefs.releasesRequestId) {
       return this.reconcileRequest(operation, binding);
     }
-    if (await this.needsHumanApproval(binding, operation)) {
-      const approvalReleaseId = await this.resolveReleaseId(operation, binding);
-      if (!approvalReleaseId) {
-        return this.fail(
-          operation.operationId,
-          'RELEASE_ID_REQUIRED',
-          'release',
-        );
+    let current = operation;
+    if (operation.type === 'rollback') {
+      const gated = await this.prepareRollback(operation, binding);
+      if (!gated.ok) {
+        return this.fail(operation.operationId, gated.reason, 'rollback');
       }
-      return this.requestApproval(operation, binding, approvalReleaseId);
+      current = gated.operation;
     }
-    const releaseId = await this.resolveReleaseId(operation, binding);
+    if (await this.needsHumanApproval(binding, current)) {
+      const approvalReleaseId = await this.resolveReleaseId(current, binding);
+      if (!approvalReleaseId) {
+        return this.fail(current.operationId, 'RELEASE_ID_REQUIRED', 'release');
+      }
+      return this.requestApproval(current, binding, approvalReleaseId);
+    }
+    const releaseId = await this.resolveReleaseId(current, binding);
     if (!releaseId) {
-      return this.fail(operation.operationId, 'RELEASE_ID_REQUIRED', 'release');
+      return this.fail(current.operationId, 'RELEASE_ID_REQUIRED', 'release');
     }
-    const withRelease = await this.persist(operation.operationId, {
+    const withRelease = await this.persist(current.operationId, {
       step: 'admitted',
-      externalRefs: { ...operation.externalRefs, releaseId },
+      externalRefs: { ...current.externalRefs, releaseId },
     });
     const admitted = await this.admit(withRelease, binding, releaseId, fresh);
     if (typeof admitted === 'string') {
-      return this.fail(operation.operationId, admitted, 'admission');
+      return this.fail(current.operationId, admitted, 'admission');
     }
     return this.dispatch(admitted, binding, releaseId);
+  }
+
+  /**
+   * Reads the historical deployment and records the audit ids before any
+   * Releases rollback or approval request. The source snapshot is not written.
+   */
+  private async prepareRollback(
+    operation: OperationRecord,
+    binding: BindingRecord,
+  ): Promise<
+    { ok: true; operation: OperationRecord } | { ok: false; reason: string }
+  > {
+    const rollbackToDeploymentId =
+      textOrNull(operation.externalRefs.rollbackToDeploymentId) ??
+      textOrNull(operation.externalRefs.deploymentId);
+    const releaseAppId = binding.releaseAppId ?? '';
+    const source =
+      rollbackToDeploymentId && releaseAppId
+        ? await this.lifecycle().getDeployment({
+            userId: operation.actorId ?? '',
+            appId: releaseAppId,
+            deploymentId: rollbackToDeploymentId,
+          })
+        : null;
+    const releaseFacts = await this.rollbackReleaseFacts(
+      releaseAppId,
+      source?.releaseId ?? null,
+    );
+    const fromDeploymentId = await this.rollbackFromDeploymentId(
+      operation,
+      binding,
+    );
+    const decision = evaluateRollbackGate({
+      bindingStatus: binding.status,
+      releaseAppId,
+      rollbackToDeploymentId,
+      source: source
+        ? {
+            id: source.id,
+            appId: source.appId,
+            status: source.status,
+            artifactDigest: source.artifactDigest ?? null,
+            recheckedDigest: releaseFacts.recheckedDigest,
+            migrationCompatibility: releaseFacts.migrationCompatibility,
+          }
+        : null,
+      fromDeploymentId,
+      concurrentOperationId: await this.findConflictingOperation(operation),
+    });
+    if (!decision.ok) return decision;
+    const saved = await this.persist(operation.operationId, {
+      externalRefs: {
+        ...operation.externalRefs,
+        deploymentId: decision.rollbackToDeploymentId,
+        rollbackToDeploymentId: decision.rollbackToDeploymentId,
+        fromDeploymentId: decision.fromDeploymentId,
+      },
+    });
+    return { ok: true, operation: saved };
+  }
+
+  private async rollbackReleaseFacts(
+    releaseAppId: string,
+    releaseId: string | null,
+  ): Promise<{
+    recheckedDigest: string | null;
+    migrationCompatibility: MigrationCompatibility;
+  }> {
+    if (!releaseAppId || !releaseId) {
+      return { recheckedDigest: null, migrationCompatibility: 'unknown' };
+    }
+    const evidence = resolve(this.options.evidence);
+    if (!evidence) {
+      return { recheckedDigest: null, migrationCompatibility: 'unknown' };
+    }
+    try {
+      const release = await evidence.release(releaseAppId, releaseId);
+      return {
+        recheckedDigest: release?.checksum ?? null,
+        migrationCompatibility: migrationCompatibilityFromManifest(
+          release?.manifest,
+        ),
+      };
+    } catch {
+      return { recheckedDigest: null, migrationCompatibility: 'unknown' };
+    }
+  }
+
+  private async rollbackFromDeploymentId(
+    operation: OperationRecord,
+    binding: BindingRecord,
+  ): Promise<string | null> {
+    if (binding.currentDeploymentId) return binding.currentDeploymentId;
+    const releaseAppId = binding.releaseAppId;
+    if (!releaseAppId) return null;
+    const current = await this.options.releases.currentDeploymentId?.({
+      userId: operation.actorId ?? '',
+      appId: releaseAppId,
+    });
+    return current ?? null;
+  }
+
+  private async findConflictingOperation(
+    operation: OperationRecord,
+  ): Promise<string | null> {
+    const row = await this.options.database
+      .connection()
+      .query.selectFrom(tables.operations)
+      .select(['operationId'])
+      .where('bindingId', '=', operation.bindingId)
+      .where('operationId', '!=', operation.operationId)
+      .where('state', 'in', [...ACTIVE_OPERATION_STATES])
+      .executeTakeFirst();
+    return row ? text(row.operationId) : null;
   }
 
   private async dispatch(
@@ -1090,6 +1216,8 @@ export class DeploymentExecutor {
       status: text(row.status),
       identityState: text(row.identityState),
       lifecycleRevision: toInt(row.lifecycleRevision),
+      currentDeploymentId: textOrNull(row.currentDeploymentId),
+      currentReleaseId: textOrNull(row.currentReleaseId),
     };
   }
 }

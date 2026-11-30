@@ -171,6 +171,10 @@ export function releasesPortFromReleases(releases: Releases): ReleasesPort {
         throw asDeploymentError(error);
       }
     },
+    async currentDeploymentId(input) {
+      const app = await releases.releases.findApp(input.appId);
+      return app?.currentDeploymentId ?? null;
+    },
   };
 }
 
@@ -258,7 +262,11 @@ function deploymentSnapshot(view: {
   readonly status: ReleaseDeploymentSnapshot['status'];
   readonly requestId: string | null;
   readonly error: string | null;
+  readonly release?: { readonly checksum?: string | null } | null;
+  readonly artifact?: unknown;
 }): ReleaseDeploymentSnapshot {
+  const checksum = view.release?.checksum?.trim() || '';
+  const artifactDigest = checksum || digestOf(view.artifact) || null;
   return {
     id: view.id,
     appId: view.appId,
@@ -266,7 +274,16 @@ function deploymentSnapshot(view: {
     status: view.status,
     requestId: view.requestId,
     error: view.error,
+    ...(artifactDigest ? { artifactDigest } : {}),
   };
+}
+
+function digestOf(artifact: unknown): string {
+  if (!artifact || typeof artifact !== 'object' || !('digest' in artifact)) {
+    return '';
+  }
+  const digest = artifact.digest;
+  return typeof digest === 'string' ? digest.trim() : '';
 }
 
 function requestSnapshot(view: {

@@ -1471,19 +1471,29 @@ function operationRefs(
   input: CreateOperationInput,
 ): Readonly<Record<string, unknown>> {
   const releaseId = input.parameters.releaseId;
-  const deploymentId = input.parameters.deploymentId;
+  const namedRollback = input.parameters.rollbackToDeploymentId;
   const rollbackTarget = input.parameters.targetReleaseExecutionId;
+  const deploymentId = input.parameters.deploymentId;
   const target =
-    typeof rollbackTarget === 'string' && rollbackTarget.trim()
-      ? rollbackTarget.trim()
-      : typeof deploymentId === 'string' && deploymentId.trim()
-        ? deploymentId.trim()
-        : '';
+    typeof namedRollback === 'string' && namedRollback.trim()
+      ? namedRollback.trim()
+      : typeof rollbackTarget === 'string' && rollbackTarget.trim()
+        ? rollbackTarget.trim()
+        : typeof deploymentId === 'string' && deploymentId.trim()
+          ? deploymentId.trim()
+          : '';
   return {
     type: input.type,
     ...(typeof releaseId === 'string' && releaseId.trim()
       ? { releaseId: releaseId.trim() }
       : {}),
-    ...(target ? { deploymentId: target } : {}),
+    ...(target
+      ? {
+          deploymentId: target,
+          ...(input.type === 'rollback'
+            ? { rollbackToDeploymentId: target }
+            : {}),
+        }
+      : {}),
   };
 }

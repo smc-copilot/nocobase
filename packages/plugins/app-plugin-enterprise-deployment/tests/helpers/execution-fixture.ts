@@ -38,6 +38,8 @@ export interface ReleaseCalls {
   stop: string[];
   restart: string[];
   requests: number;
+  /** Last deployment object returned by `getDeployment`, when one was read. */
+  lastSource: ReleaseDeploymentSnapshot | null;
 }
 
 export async function seedExecution(
@@ -217,6 +219,13 @@ export function scriptedReleases(
     /** Stage one even when the environment is not marked protected. */
     readonly requiresApproval?: boolean;
     readonly failDeploy?: boolean;
+    /**
+     * Historical deployment `getDeployment` returns when its id matches.
+     * The same object is returned so a test can see it was not rewritten.
+     */
+    readonly source?: ReleaseDeploymentSnapshot;
+    /** `undefined` answers `dep-current`. `null` means Releases has no current deployment. */
+    readonly currentDeploymentId?: string | null;
   } = {},
 ): { port: ReleasesPort; calls: ReleaseCalls } {
   const calls: ReleaseCalls = {
@@ -226,6 +235,7 @@ export function scriptedReleases(
     stop: [],
     restart: [],
     requests: 0,
+    lastSource: null,
   };
   const runtime = script.runtime ?? { state: 'running', available: true };
   const deployment = (
@@ -281,11 +291,21 @@ export function scriptedReleases(
       calls.restart.push(input.userId);
       return runtime;
     },
-    async getDeployment() {
-      return deployment(
-        script.deployment?.releaseId ?? 'rel-2',
-        script.deployment?.status,
-      );
+    async getDeployment(input) {
+      if (script.source && script.source.id === input.deploymentId) {
+        calls.lastSource = script.source;
+        return script.source;
+      }
+      const snapshot: ReleaseDeploymentSnapshot = {
+        ...deployment(
+          script.deployment?.releaseId ?? 'rel-2',
+          script.deployment?.status ?? 'succeeded',
+        ),
+        id: input.deploymentId,
+        artifactDigest: 'sha256:abc',
+      };
+      calls.lastSource = snapshot;
+      return snapshot;
     },
     async runtimeStatus() {
       return runtime;
@@ -311,6 +331,10 @@ export function scriptedReleases(
     },
     async currentReleaseId() {
       return 'rel-1';
+    },
+    async currentDeploymentId() {
+      if (script.currentDeploymentId === undefined) return 'dep-current';
+      return script.currentDeploymentId;
     },
   };
   return { port, calls };

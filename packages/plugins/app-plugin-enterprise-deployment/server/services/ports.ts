@@ -54,6 +54,11 @@ export interface ReleasesPort {
     readonly requestId: string;
   }): Promise<ReleaseRequestSnapshot | null>;
   currentReleaseId?(input: ReleaseAppCall): Promise<string | null>;
+  /**
+   * The deployment the release application is running, when the port can
+   * read it. Used as `fromDeploymentId` when the binding has no pointer yet.
+   */
+  currentDeploymentId?(input: ReleaseAppCall): Promise<string | null>;
 }
 
 export interface HubAppView {
@@ -206,6 +211,11 @@ export interface ReleaseDeploymentSnapshot {
     | 'failed';
   readonly requestId: string | null;
   readonly error: string | null;
+  /**
+   * Digest of the artifact that deployment ran. Absent when the release
+   * record has no checksum to re-check.
+   */
+  readonly artifactDigest?: string | null;
 }
 
 export interface ReleaseRuntimeSnapshot {
