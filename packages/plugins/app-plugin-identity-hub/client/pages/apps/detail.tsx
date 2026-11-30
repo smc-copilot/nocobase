@@ -24,9 +24,9 @@ import {
 } from '../../components/ui/alert.js';
 import { Button } from '../../components/ui/button.js';
 import {
-  RECORD_STATUSES,
+  DEPLOYMENT_ENVIRONMENTS,
+  type DeploymentEnvironment,
   type HubDeployment,
-  type RecordStatus as Status,
   type RegisteredOidcClient,
 } from '../../identity-hub-client.js';
 import { useTranslation } from '@nocobase/i18n/client';
@@ -63,9 +63,34 @@ export default function AppDetailPage(): ReactElement {
       ),
     [providers.data],
   );
-  const [environment, setEnvironment] = useState('');
+  const [environment, setEnvironment] = useState<DeploymentEnvironment>('dev');
   const [origin, setOrigin] = useState('');
-  const [status, setStatus] = useState<Status>('active');
+  const [currentReleaseId, setCurrentReleaseId] = useState('');
+  const [releaseEligible, setReleaseEligible] = useState('true');
+  const [allowedHosts, setAllowedHosts] = useState('');
+  const [allowedArtifactSources, setAllowedArtifactSources] = useState('');
+  const [identityMode, setIdentityMode] = useState('');
+  const [configProfile, setConfigProfile] = useState('');
+  const fillDeployment = (deployment?: HubDeployment) => {
+    setEnvironment(
+      (DEPLOYMENT_ENVIRONMENTS as readonly string[]).includes(
+        deployment?.environment ?? '',
+      )
+        ? (deployment?.environment as DeploymentEnvironment)
+        : 'dev',
+    );
+    setOrigin(deployment?.publicOrigin ?? '');
+    setCurrentReleaseId(deployment?.currentReleaseId ?? '');
+    setReleaseEligible(
+      deployment?.releaseEligible === false ? 'false' : 'true',
+    );
+    setAllowedHosts((deployment?.allowedHosts ?? []).join('\n'));
+    setAllowedArtifactSources(
+      (deployment?.allowedArtifactSources ?? []).join('\n'),
+    );
+    setIdentityMode(deployment?.identityMode ?? '');
+    setConfigProfile(deployment?.configProfile ?? '');
+  };
   const columns = useMemo<ColumnDef<HubDeployment, unknown>[]>(
     () => [
       { accessorKey: 'environment', header: t('apps.environment') },
@@ -96,9 +121,7 @@ export default function AppDetailPage(): ReactElement {
                     variant='outline'
                     onClick={() => {
                       setEditing(row.original);
-                      setEnvironment(row.original.environment);
-                      setOrigin(row.original.publicOrigin ?? '');
-                      setStatus(row.original.status);
+                      fillDeployment(row.original);
                     }}
                   >
                     {t('common.edit')}
@@ -141,13 +164,63 @@ export default function AppDetailPage(): ReactElement {
                   >
                     {t('apps.rotateKey')}
                   </Button>
+                  {row.original.status === 'active' ? (
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      disabled={busy}
+                      onClick={() => {
+                        setBusy(true);
+                        setError(undefined);
+                        void client
+                          .suspendDeployment(row.original.deploymentId)
+                          .then(() => {
+                            deployments.reload();
+                          })
+                          .catch((cause: unknown) => {
+                            setError(cause);
+                          })
+                          .finally(() => {
+                            setBusy(false);
+                          });
+                      }}
+                    >
+                      {t('apps.suspend')}
+                    </Button>
+                  ) : null}
+                  {row.original.status === 'active' ||
+                  row.original.status === 'suspended' ||
+                  row.original.status === 'retiring' ? (
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      disabled={busy}
+                      onClick={() => {
+                        setBusy(true);
+                        setError(undefined);
+                        void client
+                          .retireDeployment(row.original.deploymentId)
+                          .then(() => {
+                            deployments.reload();
+                          })
+                          .catch((cause: unknown) => {
+                            setError(cause);
+                          })
+                          .finally(() => {
+                            setBusy(false);
+                          });
+                      }}
+                    >
+                      {t('apps.retire')}
+                    </Button>
+                  ) : null}
                 </div>
               ),
             } satisfies ColumnDef<HubDeployment, unknown>,
           ]
         : []),
     ],
-    [brokers, busy, canManage, client, t],
+    [brokers, busy, canManage, client, deployments, t],
   );
   return (
     <PageContainer>
@@ -156,16 +229,64 @@ export default function AppDetailPage(): ReactElement {
         description={app.data?.packageName ?? t('apps.description')}
         actions={
           canManage ? (
-            <Button
-              onClick={() => {
-                setEnvironment('');
-                setOrigin('');
-                setStatus('active');
-                setCreating(true);
-              }}
-            >
-              {t('apps.createDeployment')}
-            </Button>
+            <div className='flex flex-wrap gap-2'>
+              {app.data?.status === 'active' ? (
+                <Button
+                  variant='outline'
+                  disabled={busy}
+                  onClick={() => {
+                    setBusy(true);
+                    setError(undefined);
+                    void client
+                      .suspendApp(appId)
+                      .then(() => {
+                        app.reload();
+                      })
+                      .catch((cause: unknown) => {
+                        setError(cause);
+                      })
+                      .finally(() => {
+                        setBusy(false);
+                      });
+                  }}
+                >
+                  {t('apps.suspend')}
+                </Button>
+              ) : null}
+              {app.data?.status === 'active' ||
+              app.data?.status === 'suspended' ||
+              app.data?.status === 'retiring' ? (
+                <Button
+                  variant='outline'
+                  disabled={busy}
+                  onClick={() => {
+                    setBusy(true);
+                    setError(undefined);
+                    void client
+                      .retireApp(appId)
+                      .then(() => {
+                        app.reload();
+                      })
+                      .catch((cause: unknown) => {
+                        setError(cause);
+                      })
+                      .finally(() => {
+                        setBusy(false);
+                      });
+                  }}
+                >
+                  {t('apps.retire')}
+                </Button>
+              ) : null}
+              <Button
+                onClick={() => {
+                  fillDeployment();
+                  setCreating(true);
+                }}
+              >
+                {t('apps.createDeployment')}
+              </Button>
+            </div>
           ) : null
         }
       />
@@ -199,6 +320,24 @@ export default function AppDetailPage(): ReactElement {
           </AlertDescription>
         </Alert>
       ) : null}
+      {app.data ? (
+        <dl className='grid gap-2 text-sm sm:grid-cols-2'>
+          <div>
+            <dt className='text-muted-foreground'>{t('apps.appKind')}</dt>
+            <dd>{app.data.appKind ?? '—'}</dd>
+          </div>
+          <div>
+            <dt className='text-muted-foreground'>{t('apps.repository')}</dt>
+            <dd>{app.data.repository ?? '—'}</dd>
+          </div>
+          <div>
+            <dt className='text-muted-foreground'>
+              {t('apps.releaseEligible')}
+            </dt>
+            <dd>{app.data.releaseEligible ? 'yes' : 'no'}</dd>
+          </div>
+        </dl>
+      ) : null}
       <h2 className='text-lg font-medium'>{t('apps.deployments')}</h2>
       <ResourceTable
         rows={deployments.data?.items ?? []}
@@ -218,18 +357,20 @@ export default function AppDetailPage(): ReactElement {
         onSubmit={async () => {
           setBusy(true);
           try {
+            const body = {
+              environment,
+              publicOrigin: blankToNull(origin),
+              currentReleaseId: blankToNull(currentReleaseId),
+              releaseEligible: releaseEligible === 'true',
+              allowedHosts: linesOf(allowedHosts),
+              allowedArtifactSources: linesOf(allowedArtifactSources),
+              identityMode: blankToNull(identityMode),
+              configProfile: blankToNull(configProfile),
+            };
             if (editing) {
-              await client.updateDeployment(editing.deploymentId, {
-                environment: environment.trim(),
-                publicOrigin: blankToNull(origin),
-                status,
-              });
+              await client.updateDeployment(editing.deploymentId, body);
             } else {
-              await client.createDeployment(appId, {
-                environment: environment.trim(),
-                publicOrigin: blankToNull(origin),
-                status,
-              });
+              await client.createDeployment(appId, body);
             }
             setCreating(false);
             setEditing(undefined);
@@ -239,12 +380,16 @@ export default function AppDetailPage(): ReactElement {
           }
         }}
       >
-        <TextField
-          id='deployment-env'
+        <ChoiceField
           label={t('apps.environment')}
           value={environment}
-          required
-          onChange={setEnvironment}
+          options={DEPLOYMENT_ENVIRONMENTS.map((item) => ({
+            value: item,
+            label: item,
+          }))}
+          onChange={(next) => {
+            setEnvironment(next as DeploymentEnvironment);
+          }}
         />
         <TextField
           id='deployment-origin'
@@ -252,17 +397,55 @@ export default function AppDetailPage(): ReactElement {
           value={origin}
           onChange={setOrigin}
         />
-        <ChoiceField
-          label={t('common.status')}
-          value={status}
-          options={RECORD_STATUSES.map((item) => ({
-            value: item,
-            label: t(`status.${item}`),
-          }))}
-          onChange={(next) => {
-            setStatus(next as Status);
-          }}
+        <TextField
+          id='deployment-release'
+          label={t('apps.currentRelease')}
+          value={currentReleaseId}
+          onChange={setCurrentReleaseId}
         />
+        <ChoiceField
+          label={t('apps.releaseEligible')}
+          value={releaseEligible}
+          options={[
+            { value: 'true', label: 'yes' },
+            { value: 'false', label: 'no' },
+          ]}
+          onChange={setReleaseEligible}
+        />
+        <TextField
+          id='deployment-identity-mode'
+          label={t('apps.identityMode')}
+          value={identityMode}
+          onChange={setIdentityMode}
+        />
+        <TextField
+          id='deployment-config-profile'
+          label={t('apps.configProfile')}
+          value={configProfile}
+          onChange={setConfigProfile}
+        />
+        <div className='grid gap-1.5'>
+          <Label htmlFor='deployment-hosts'>{t('apps.allowedHosts')}</Label>
+          <Textarea
+            id='deployment-hosts'
+            value={allowedHosts}
+            onChange={(event) => {
+              setAllowedHosts(event.target.value);
+            }}
+          />
+        </div>
+        <div className='grid gap-1.5'>
+          <Label htmlFor='deployment-artifacts'>
+            {t('apps.allowedArtifactSources')}
+          </Label>
+          <Textarea
+            id='deployment-artifacts'
+            value={allowedArtifactSources}
+            onChange={(event) => {
+              setAllowedArtifactSources(event.target.value);
+            }}
+          />
+        </div>
       </FormDialog>
       <FormDialog
         open={Boolean(registering)}

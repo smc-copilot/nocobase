@@ -1,11 +1,15 @@
 import { z } from 'zod';
 
 import {
+  APP_KINDS,
   CONFLICT_STATUSES,
+  DEPLOYMENT_ENVIRONMENTS,
+  MEMBERSHIP_SOURCES,
   MEMBERSHIP_STATUSES,
+  ORGANIZATION_STATUSES,
   PERSON_STATUSES,
   PROVIDER_TYPES,
-  RECORD_STATUSES,
+  REGISTRY_STATUSES,
 } from '../model.js';
 
 const page = z.coerce.number().int().min(1).default(1);
@@ -76,12 +80,14 @@ const manualIdentity = z
 export const CreatePersonSchema: z.ZodType = z
   .object({
     displayName: z.string().min(1),
+    legalName: z.string().nullable().optional(),
     employeeNo: z.string().nullable().optional(),
     username: z.string().nullable().optional(),
     email: z.string().nullable().optional(),
     mobile: z.string().nullable().optional(),
     organizationId: z.string().nullable().optional(),
     departmentId: z.string().nullable().optional(),
+    concurrentDepartmentIds: z.array(z.string().min(1)).optional(),
     status: z.enum(PERSON_STATUSES).optional(),
     sourceAuthority: jsonObject.optional(),
     manualIdentity: manualIdentity.optional(),
@@ -91,15 +97,35 @@ export const CreatePersonSchema: z.ZodType = z
 export const UpdatePersonSchema: z.ZodType = z
   .object({
     displayName: z.string().min(1).optional(),
+    legalName: z.string().nullable().optional(),
     employeeNo: z.string().nullable().optional(),
     username: z.string().nullable().optional(),
     email: z.string().nullable().optional(),
     mobile: z.string().nullable().optional(),
     organizationId: z.string().nullable().optional(),
     departmentId: z.string().nullable().optional(),
+    concurrentDepartmentIds: z.array(z.string().min(1)).optional(),
     sourceAuthority: jsonObject.optional(),
   })
   .meta({ ref: 'IdentityHubUpdatePerson' });
+
+export const MergePersonSchema: z.ZodType = z
+  .strictObject({
+    survivorPersonId: z.string().min(1).optional(),
+    survivor: z.string().min(1).optional(),
+    reason: z.string().max(512).nullable().optional(),
+  })
+  .meta({ ref: 'IdentityHubMergePerson' });
+
+export const PersonAliasSchema: z.ZodType = z
+  .object({
+    aliasPersonId: z.string(),
+    survivorPersonId: z.string(),
+    mergedBy: z.string().nullable(),
+    reason: z.string().nullable(),
+    mergedAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'IdentityHubPersonAlias' });
 
 export const PersonSchema: z.ZodType = z
   .object({
@@ -107,6 +133,7 @@ export const PersonSchema: z.ZodType = z
     employeeNo: z.string().nullable(),
     username: z.string().nullable(),
     displayName: z.string(),
+    legalName: z.string().nullable(),
     email: z.string().nullable(),
     mobile: z.string().nullable(),
     organizationId: z.string().nullable(),
@@ -217,7 +244,10 @@ export const IdentitySchema: z.ZodType = z
     externalId: z.string().nullable(),
     externalUsername: z.string().nullable(),
     identityKey: z.string(),
+    liveIdentityKey: z.string().nullable(),
     status: z.enum(['active', 'disabled', 'pending', 'unlinked']),
+    linkedAt: z.iso.datetime().nullable(),
+    unlinkedAt: z.iso.datetime().nullable(),
     verifiedAt: z.iso.datetime().nullable(),
     lastAuthenticatedAt: z.iso.datetime().nullable(),
     lastSyncedAt: z.iso.datetime().nullable(),
@@ -240,7 +270,10 @@ export const AppBodySchema: z.ZodType = z
     appId: z.string().min(1),
     displayName: z.string().min(1),
     packageName: z.string().nullable().optional(),
-    status: z.enum(RECORD_STATUSES).optional(),
+    appKind: z.enum(APP_KINDS).nullable().optional(),
+    repository: z.string().max(512).nullable().optional(),
+    releaseEligible: z.boolean().optional(),
+    status: z.enum([...REGISTRY_STATUSES, 'disabled']).optional(),
     owner: z.string().nullable().optional(),
     metadata: jsonObject.optional(),
   })
@@ -250,7 +283,10 @@ export const AppPatchSchema: z.ZodType = z
   .object({
     displayName: z.string().min(1).optional(),
     packageName: z.string().nullable().optional(),
-    status: z.enum(RECORD_STATUSES).optional(),
+    appKind: z.enum(APP_KINDS).nullable().optional(),
+    repository: z.string().max(512).nullable().optional(),
+    releaseEligible: z.boolean().optional(),
+    status: z.enum([...REGISTRY_STATUSES, 'disabled']).optional(),
     owner: z.string().nullable().optional(),
     metadata: jsonObject.optional(),
   })
@@ -264,7 +300,10 @@ export const AppSchema: z.ZodType = z
     sourcePath: z.string().nullable(),
     sourceVersion: z.string().nullable(),
     sourceCommit: z.string().nullable(),
-    status: z.enum(RECORD_STATUSES),
+    appKind: z.enum(APP_KINDS).nullable(),
+    repository: z.string().nullable(),
+    releaseEligible: z.boolean(),
+    status: z.enum(REGISTRY_STATUSES),
     owner: z.string().nullable(),
     metadata: jsonObject,
     createdAt: z.iso.datetime(),
@@ -344,31 +383,45 @@ export const AppCatalogSyncResultSchema: z.ZodType = z
 
 const uriList = z.array(z.string()).nullable().optional();
 
+const registryStatusInput = z.enum([...REGISTRY_STATUSES, 'disabled']);
+
 export const DeploymentBodySchema: z.ZodType = z
   .object({
     deploymentId: z.string().min(1).optional(),
-    environment: z.string().min(1),
+    environment: z.enum(DEPLOYMENT_ENVIRONMENTS),
     publicOrigin: z.string().nullable().optional(),
     oidcClientId: z.string().nullable().optional(),
     issuer: z.string().nullable().optional(),
     redirectUris: uriList,
     postLogoutRedirectUris: uriList,
     releaseId: z.string().nullable().optional(),
-    status: z.enum(RECORD_STATUSES).optional(),
+    currentReleaseId: z.string().nullable().optional(),
+    releaseEligible: z.boolean().optional(),
+    allowedHosts: z.array(z.string()).nullable().optional(),
+    allowedArtifactSources: z.array(z.string()).nullable().optional(),
+    identityMode: z.string().max(64).nullable().optional(),
+    configProfile: z.string().max(128).nullable().optional(),
+    status: registryStatusInput.optional(),
     metadata: jsonObject.optional(),
   })
   .meta({ ref: 'IdentityHubDeploymentBody' });
 
 export const DeploymentPatchSchema: z.ZodType = z
   .object({
-    environment: z.string().min(1).optional(),
+    environment: z.enum(DEPLOYMENT_ENVIRONMENTS).optional(),
     publicOrigin: z.string().nullable().optional(),
     oidcClientId: z.string().nullable().optional(),
     issuer: z.string().nullable().optional(),
     redirectUris: uriList,
     postLogoutRedirectUris: uriList,
     releaseId: z.string().nullable().optional(),
-    status: z.enum(RECORD_STATUSES).optional(),
+    currentReleaseId: z.string().nullable().optional(),
+    releaseEligible: z.boolean().optional(),
+    allowedHosts: z.array(z.string()).nullable().optional(),
+    allowedArtifactSources: z.array(z.string()).nullable().optional(),
+    identityMode: z.string().max(64).nullable().optional(),
+    configProfile: z.string().max(128).nullable().optional(),
+    status: registryStatusInput.optional(),
     metadata: jsonObject.optional(),
   })
   .meta({ ref: 'IdentityHubDeploymentPatch' });
@@ -377,14 +430,20 @@ export const DeploymentSchema: z.ZodType = z
   .object({
     deploymentId: z.string(),
     appId: z.string(),
-    environment: z.string(),
+    environment: z.enum(DEPLOYMENT_ENVIRONMENTS),
     publicOrigin: z.string().nullable(),
     oidcClientId: z.string().nullable(),
     issuer: z.string().nullable(),
     redirectUris: z.array(z.string()),
     postLogoutRedirectUris: z.array(z.string()),
     releaseId: z.string().nullable(),
-    status: z.enum(RECORD_STATUSES),
+    currentReleaseId: z.string().nullable(),
+    releaseEligible: z.boolean(),
+    allowedHosts: z.array(z.string()),
+    allowedArtifactSources: z.array(z.string()),
+    identityMode: z.string().nullable(),
+    configProfile: z.string().nullable(),
+    status: z.enum(REGISTRY_STATUSES),
     metadata: jsonObject,
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
@@ -395,7 +454,7 @@ export const GrantMembershipSchema: z.ZodType = z
   .object({
     personId: z.string().min(1),
     status: z.enum(['invited', 'active']).optional(),
-    source: z.string().optional(),
+    source: z.enum(MEMBERSHIP_SOURCES).optional(),
     validFrom: z.iso.datetime().nullable().optional(),
     validTo: z.iso.datetime().nullable().optional(),
     reason: z.string().nullable().optional(),
@@ -408,7 +467,8 @@ export const MembershipSchema: z.ZodType = z
     personId: z.string(),
     deploymentId: z.string(),
     status: z.enum(MEMBERSHIP_STATUSES),
-    source: z.string(),
+    source: z.enum(MEMBERSHIP_SOURCES),
+    actorId: z.string().nullable(),
     validFrom: z.iso.datetime().nullable(),
     validTo: z.iso.datetime().nullable(),
     revision: z.number().int(),
@@ -600,16 +660,18 @@ export const DepartmentListQuerySchema: z.ZodType = z
 export const OrganizationBodySchema: z.ZodType = z
   .object({
     displayName: z.string().min(1),
+    code: z.string().max(64).nullable().optional(),
     parentId: z.string().nullable().optional(),
-    status: z.enum(RECORD_STATUSES).optional(),
+    status: z.enum(ORGANIZATION_STATUSES).optional(),
   })
   .meta({ ref: 'IdentityHubOrganizationBody' });
 
 export const OrganizationPatchSchema: z.ZodType = z
   .object({
     displayName: z.string().min(1).optional(),
+    code: z.string().max(64).nullable().optional(),
     parentId: z.string().nullable().optional(),
-    status: z.enum(RECORD_STATUSES).optional(),
+    status: z.enum(ORGANIZATION_STATUSES).optional(),
   })
   .meta({ ref: 'IdentityHubOrganizationPatch' });
 
@@ -617,8 +679,9 @@ export const OrganizationSchema: z.ZodType = z
   .object({
     organizationId: z.string(),
     displayName: z.string(),
+    code: z.string().nullable(),
     parentId: z.string().nullable(),
-    status: z.enum(RECORD_STATUSES),
+    status: z.enum(ORGANIZATION_STATUSES),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
   })
@@ -628,8 +691,10 @@ export const DepartmentBodySchema: z.ZodType = z
   .object({
     organizationId: z.string().min(1),
     displayName: z.string().min(1),
+    code: z.string().max(64).nullable().optional(),
+    ownerPersonId: z.string().nullable().optional(),
     parentId: z.string().nullable().optional(),
-    status: z.enum(RECORD_STATUSES).optional(),
+    status: z.enum(ORGANIZATION_STATUSES).optional(),
   })
   .meta({ ref: 'IdentityHubDepartmentBody' });
 
@@ -637,8 +702,10 @@ export const DepartmentPatchSchema: z.ZodType = z
   .object({
     organizationId: z.string().min(1).optional(),
     displayName: z.string().min(1).optional(),
+    code: z.string().max(64).nullable().optional(),
+    ownerPersonId: z.string().nullable().optional(),
     parentId: z.string().nullable().optional(),
-    status: z.enum(RECORD_STATUSES).optional(),
+    status: z.enum(ORGANIZATION_STATUSES).optional(),
   })
   .meta({ ref: 'IdentityHubDepartmentPatch' });
 
@@ -647,8 +714,10 @@ export const DepartmentSchema: z.ZodType = z
     departmentId: z.string(),
     organizationId: z.string(),
     displayName: z.string(),
+    code: z.string().nullable(),
+    ownerPersonId: z.string().nullable(),
     parentId: z.string().nullable(),
-    status: z.enum(RECORD_STATUSES),
+    status: z.enum(ORGANIZATION_STATUSES),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
   })
@@ -673,7 +742,7 @@ export const BatchMembershipSchema: z.ZodType = z
   .object({
     personIds: z.array(z.string().min(1)).min(1).max(100),
     status: z.enum(['invited', 'active']).optional(),
-    source: z.string().optional(),
+    source: z.enum(MEMBERSHIP_SOURCES).optional(),
     validFrom: z.iso.datetime().nullable().optional(),
     validTo: z.iso.datetime().nullable().optional(),
     reason: z.string().nullable().optional(),

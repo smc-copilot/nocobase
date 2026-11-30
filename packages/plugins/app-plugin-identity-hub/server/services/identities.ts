@@ -46,7 +46,10 @@ export interface IdentityView {
   readonly externalId: string | null;
   readonly externalUsername: string | null;
   readonly identityKey: string;
+  readonly liveIdentityKey: string | null;
   readonly status: IdentityStatus;
+  readonly linkedAt: string | null;
+  readonly unlinkedAt: string | null;
   readonly verifiedAt: string | null;
   readonly lastAuthenticatedAt: string | null;
   readonly lastSyncedAt: string | null;
@@ -116,7 +119,7 @@ export class IdentityLinkService {
           identityKey,
           connection,
         );
-        if (existing && existing.status !== 'unlinked') {
+        if (existing) {
           throw hubError(
             'ALREADY_EXISTS',
             'IDENTITY_HUB_IDENTITY_ALREADY_LINKED',
@@ -124,44 +127,30 @@ export class IdentityLinkService {
             { identityId: existing.identityId, personId: existing.personId },
           );
         }
-        const identityId = existing?.identityId ?? this.runtime.id();
-        if (existing) {
-          await connection.query
-            .updateTable(tables.identities)
-            .set({
-              personId: person.personId,
-              providerType: provider.providerType,
-              issuer: blankToNull(input.issuer),
-              subject,
-              externalId: blankToNull(input.externalId),
-              externalUsername: blankToNull(input.externalUsername),
-              status: 'active',
-              updatedAt: now,
-            })
-            .where('identityId', '=', identityId)
-            .execute();
-        } else {
-          await connection.query
-            .insertInto(tables.identities)
-            .values({
-              identityId,
-              personId: person.personId,
-              providerId: provider.providerId,
-              providerType: provider.providerType,
-              issuer: blankToNull(input.issuer),
-              subject,
-              externalId: blankToNull(input.externalId),
-              externalUsername: blankToNull(input.externalUsername),
-              identityKey,
-              status: 'active',
-              verifiedAt: null,
-              lastAuthenticatedAt: null,
-              lastSyncedAt: null,
-              createdAt: now,
-              updatedAt: now,
-            })
-            .execute();
-        }
+        const identityId = this.runtime.id();
+        await connection.query
+          .insertInto(tables.identities)
+          .values({
+            identityId,
+            personId: person.personId,
+            providerId: provider.providerId,
+            providerType: provider.providerType,
+            issuer: blankToNull(input.issuer),
+            subject,
+            externalId: blankToNull(input.externalId),
+            externalUsername: blankToNull(input.externalUsername),
+            identityKey,
+            liveIdentityKey: identityKey,
+            status: 'active',
+            linkedAt: now,
+            unlinkedAt: null,
+            verifiedAt: null,
+            lastAuthenticatedAt: null,
+            lastSyncedAt: null,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .execute();
         const stored = await this.require(identityId, connection);
         await this.audit.append(
           {
@@ -225,11 +214,7 @@ export class IdentityLinkService {
           identityKey,
           connection,
         );
-        if (
-          existing &&
-          existing.status !== 'unlinked' &&
-          existing.personId !== person.personId
-        ) {
+        if (existing && existing.personId !== person.personId) {
           throw hubError(
             'ALREADY_EXISTS',
             'IDENTITY_HUB_IDENTITY_ALREADY_LINKED',
@@ -245,6 +230,7 @@ export class IdentityLinkService {
           subject,
           externalId: blankToNull(verified.externalId ?? identityKey),
           externalUsername: blankToNull(verified.externalUsername),
+          liveIdentityKey: identityKey,
           status: 'active' as const,
           lastSyncedAt: now,
           updatedAt: now,
@@ -263,6 +249,8 @@ export class IdentityLinkService {
               identityId,
               providerId: provider.providerId,
               identityKey,
+              linkedAt: now,
+              unlinkedAt: null,
               verifiedAt: now,
               lastAuthenticatedAt: null,
               createdAt: now,
@@ -314,7 +302,12 @@ export class IdentityLinkService {
       const now = this.runtime.now();
       await connection.query
         .updateTable(tables.identities)
-        .set({ status: 'unlinked', updatedAt: now })
+        .set({
+          status: 'unlinked',
+          liveIdentityKey: null,
+          unlinkedAt: now,
+          updatedAt: now,
+        })
         .where('identityId', '=', current.identityId)
         .execute();
       await this.audit.append(
@@ -444,7 +437,7 @@ export class IdentityLinkService {
       .selectFrom(tables.identities)
       .selectAll()
       .where('providerId', '=', providerId)
-      .where('identityKey', '=', identityKey)
+      .where('liveIdentityKey', '=', identityKey)
       .executeTakeFirst();
     return row ? toIdentity(row) : undefined;
   }
@@ -519,9 +512,12 @@ function toIdentity(row: Record<string, unknown>): IdentityView {
     externalId: strOrNull(row.externalId),
     externalUsername: strOrNull(row.externalUsername),
     identityKey: str(row.identityKey),
+    liveIdentityKey: strOrNull(row.liveIdentityKey),
     status: identityStatuses.has(status as IdentityStatus)
       ? (status as IdentityStatus)
       : 'pending',
+    linkedAt: isoOrNull(toDateOrNull(row.linkedAt)),
+    unlinkedAt: isoOrNull(toDateOrNull(row.unlinkedAt)),
     verifiedAt: isoOrNull(toDateOrNull(row.verifiedAt)),
     lastAuthenticatedAt: isoOrNull(toDateOrNull(row.lastAuthenticatedAt)),
     lastSyncedAt: isoOrNull(toDateOrNull(row.lastSyncedAt)),

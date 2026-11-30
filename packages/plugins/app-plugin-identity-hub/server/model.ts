@@ -40,6 +40,75 @@ export const RECORD_STATUSES = ['active', 'disabled'] as const;
 
 export type RecordStatus = (typeof RECORD_STATUSES)[number];
 
+/** Organization and department lifecycle. Archived rows stay; nothing is deleted. */
+export const ORGANIZATION_STATUSES = [
+  'active',
+  'disabled',
+  'archived',
+] as const;
+
+export type OrganizationStatus = (typeof ORGANIZATION_STATUSES)[number];
+
+export const ORGANIZATION_TRANSITIONS: Record<
+  OrganizationStatus,
+  readonly OrganizationStatus[]
+> = {
+  active: ['disabled', 'archived'],
+  disabled: ['active', 'archived'],
+  archived: [],
+};
+
+/** Registry lifecycle for applications and deployments. */
+export const REGISTRY_STATUSES = [
+  'draft',
+  'validating',
+  'active',
+  'rejected',
+  'suspended',
+  'retiring',
+  'retired',
+] as const;
+
+export type RegistryStatus = (typeof REGISTRY_STATUSES)[number];
+
+export const REGISTRY_TRANSITIONS: Record<
+  RegistryStatus,
+  readonly RegistryStatus[]
+> = {
+  draft: ['validating', 'rejected'],
+  validating: ['active', 'rejected', 'draft'],
+  active: ['suspended', 'retiring'],
+  rejected: ['draft'],
+  suspended: ['active', 'retiring'],
+  retiring: ['retired'],
+  retired: [],
+};
+
+export const DEPLOYMENT_ENVIRONMENTS = [
+  'dev',
+  'test',
+  'staging',
+  'prod',
+] as const;
+
+export type DeploymentEnvironment = (typeof DEPLOYMENT_ENVIRONMENTS)[number];
+
+export const MEMBERSHIP_SOURCES = [
+  'manual',
+  'group-rule',
+  'migration',
+] as const;
+
+export type MembershipSource = (typeof MEMBERSHIP_SOURCES)[number];
+
+export const DEPARTMENT_KINDS = ['primary', 'concurrent'] as const;
+
+export type DepartmentKind = (typeof DEPARTMENT_KINDS)[number];
+
+export const APP_KINDS = ['system', 'business', 'demo'] as const;
+
+export type AppKind = (typeof APP_KINDS)[number];
+
 export const CONFLICT_STATUSES = ['open', 'resolved', 'rejected'] as const;
 
 export type ConflictStatus = (typeof CONFLICT_STATUSES)[number];
@@ -75,6 +144,66 @@ export function isMembershipStatus(value: string): value is MembershipStatus {
 
 export function isRecordStatus(value: string): value is RecordStatus {
   return (RECORD_STATUSES as readonly string[]).includes(value);
+}
+
+export function isOrganizationStatus(
+  value: string,
+): value is OrganizationStatus {
+  return (ORGANIZATION_STATUSES as readonly string[]).includes(value);
+}
+
+export function isRegistryStatus(value: string): value is RegistryStatus {
+  return (REGISTRY_STATUSES as readonly string[]).includes(value);
+}
+
+/** `disabled` is the pre-registry word for `suspended`. */
+export function normalizeRegistryStatus(
+  value: string,
+): RegistryStatus | undefined {
+  if (value === 'disabled') return 'suspended';
+  return isRegistryStatus(value) ? value : undefined;
+}
+
+export function canTransitionOrganization(
+  from: OrganizationStatus,
+  to: OrganizationStatus,
+): boolean {
+  return from === to || ORGANIZATION_TRANSITIONS[from].includes(to);
+}
+
+export function canTransitionRegistry(
+  from: RegistryStatus,
+  to: RegistryStatus,
+): boolean {
+  return from === to || REGISTRY_TRANSITIONS[from].includes(to);
+}
+
+export function isDeploymentEnvironment(
+  value: string,
+): value is DeploymentEnvironment {
+  return (DEPLOYMENT_ENVIRONMENTS as readonly string[]).includes(value);
+}
+
+/** Stored `production` rows are read as `prod`. Writes do not accept the legacy word. */
+export function readDeploymentEnvironment(value: string): string {
+  return value === 'production' ? 'prod' : value;
+}
+
+export function isMembershipSource(value: string): value is MembershipSource {
+  return (MEMBERSHIP_SOURCES as readonly string[]).includes(value);
+}
+
+export function isAppKind(value: string): value is AppKind {
+  return (APP_KINDS as readonly string[]).includes(value);
+}
+
+/** Unique within one organization. Null when either side is missing, and nulls do not conflict. */
+export function employeeNoScopeKey(
+  organizationId: string | null,
+  employeeNo: string | null,
+): string | null {
+  if (!organizationId || !employeeNo) return null;
+  return `${organizationId}|${employeeNo}`;
 }
 
 export function isConflictStatus(value: string): value is ConflictStatus {

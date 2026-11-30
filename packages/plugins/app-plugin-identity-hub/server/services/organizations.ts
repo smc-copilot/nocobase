@@ -1,24 +1,36 @@
 import type { DatabaseConnection } from '@nocobase/db';
 
-import type { ActorContext, Page, PageQuery, RecordStatus } from '../model.js';
-import { isRecordStatus, pageWindow } from '../model.js';
+import type {
+  ActorContext,
+  DepartmentKind,
+  OrganizationStatus,
+  Page,
+  PageQuery,
+} from '../model.js';
+import { isOrganizationStatus, pageWindow } from '../model.js';
 import { hubError } from '../errors.js';
 import { blankToNull, iso, str, toDate } from '../rows.js';
+import {
+  initialOrganizationStatus,
+  nextOrganizationStatus,
+} from '../status-machine.js';
 import type { HubRuntime } from '../runtime.js';
 import { tables } from '../tables.js';
 import type { IdentityAuditLog } from './audit.js';
 
 export interface OrganizationInput {
   readonly displayName: string;
+  readonly code?: string | null;
   readonly parentId?: string | null;
-  readonly status?: RecordStatus;
+  readonly status?: OrganizationStatus;
 }
 
 export interface OrganizationView {
   readonly organizationId: string;
   readonly displayName: string;
+  readonly code: string | null;
   readonly parentId: string | null;
-  readonly status: RecordStatus;
+  readonly status: OrganizationStatus;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -26,18 +38,29 @@ export interface OrganizationView {
 export interface DepartmentInput {
   readonly organizationId: string;
   readonly displayName: string;
+  readonly code?: string | null;
+  readonly ownerPersonId?: string | null;
   readonly parentId?: string | null;
-  readonly status?: RecordStatus;
+  readonly status?: OrganizationStatus;
 }
 
 export interface DepartmentView {
   readonly departmentId: string;
   readonly organizationId: string;
   readonly displayName: string;
+  readonly code: string | null;
+  readonly ownerPersonId: string | null;
   readonly parentId: string | null;
-  readonly status: RecordStatus;
+  readonly status: OrganizationStatus;
   readonly createdAt: string;
   readonly updatedAt: string;
+}
+
+export interface PersonDepartmentView {
+  readonly id: string;
+  readonly personId: string;
+  readonly departmentId: string;
+  readonly kind: DepartmentKind;
 }
 
 /**
@@ -70,7 +93,8 @@ export class OrganizationService {
   ): Promise<OrganizationView> {
     const parentId = blankToNull(input.parentId);
     await this.assertOrganizationParent(null, parentId);
-    const status = input.status ?? 'active';
+    const status = initialOrganizationStatus(input.status);
+    const code = this.boundedCode(input.code);
     return this.runtime.transaction(async (connection) => {
       const now = this.runtime.now();
       const organizationId = this.runtime.id();
@@ -79,6 +103,7 @@ export class OrganizationService {
         .values({
           organizationId,
           displayName: input.displayName.trim(),
+          code,
           parentId,
           status,
           createdAt: now,
@@ -120,12 +145,18 @@ export class OrganizationService {
         ? current.parentId
         : blankToNull(input.parentId);
     await this.assertOrganizationParent(organizationId, parentId);
-    const status = input.status ?? current.status;
+    const status =
+      input.status === undefined
+        ? current.status
+        : nextOrganizationStatus(current.status, input.status);
+    const code =
+      input.code === undefined ? current.code : this.boundedCode(input.code);
     return this.runtime.transaction(async (connection) => {
       await connection.query
         .updateTable(tables.organizations)
         .set({
           displayName: input.displayName?.trim() || current.displayName,
+          code,
           parentId,
           status,
           updatedAt: this.runtime.now(),
@@ -187,6 +218,17 @@ export class OrganizationService {
     return toOrganization(row);
   }
 
+  public archiveOrganization(
+    organizationId: string,
+    actor?: ActorContext,
+  ): Promise<OrganizationView> {
+    return this.updateOrganization(
+      organizationId,
+      { status: 'archived' },
+      actor,
+    );
+  }
+
   public async createDepartment(
     input: DepartmentInput,
     actor?: ActorContext,
@@ -194,7 +236,10 @@ export class OrganizationService {
     await this.getOrganization(input.organizationId);
     const parentId = blankToNull(input.parentId);
     await this.assertDepartmentParent(null, input.organizationId, parentId);
-    const status = input.status ?? 'active';
+    const status = initialOrganizationStatus(input.status);
+    const code = this.boundedCode(input.code);
+    const ownerPersonId = blankToNull(input.ownerPersonId);
+    await this.assertOwner(ownerPersonId);
     return this.runtime.transaction(async (connection) => {
       const now = this.runtime.now();
       const departmentId = this.runtime.id();
@@ -204,6 +249,8 @@ export class OrganizationService {
           departmentId,
           organizationId: input.organizationId,
           displayName: input.displayName.trim(),
+          code,
+          ownerPersonId,
           parentId,
           status,
           createdAt: now,
@@ -246,13 +293,25 @@ export class OrganizationService {
         ? current.parentId
         : blankToNull(input.parentId);
     await this.assertDepartmentParent(departmentId, organizationId, parentId);
-    const status = input.status ?? current.status;
+    const status =
+      input.status === undefined
+        ? current.status
+        : nextOrganizationStatus(current.status, input.status);
+    const code =
+      input.code === undefined ? current.code : this.boundedCode(input.code);
+    const ownerPersonId =
+      input.ownerPersonId === undefined
+        ? current.ownerPersonId
+        : blankToNull(input.ownerPersonId);
+    await this.assertOwner(ownerPersonId);
     return this.runtime.transaction(async (connection) => {
       await connection.query
         .updateTable(tables.departments)
         .set({
           organizationId,
           displayName: input.displayName?.trim() || current.displayName,
+          code,
+          ownerPersonId,
           parentId,
           status,
           updatedAt: this.runtime.now(),
@@ -331,6 +390,115 @@ export class OrganizationService {
     return toDepartment(row);
   }
 
+  public archiveDepartment(
+    departmentId: string,
+    actor?: ActorContext,
+  ): Promise<DepartmentView> {
+    return this.updateDepartment(departmentId, { status: 'archived' }, actor);
+  }
+
+  /**
+   * Keeps `persons.departmentId` as the primary department and mirrors it,
+   * plus any concurrent departments, in `identityHubPersonDepartments`.
+   * Passing `concurrentDepartmentIds` replaces the concurrent set. Omitting
+   * it leaves existing concurrent rows in place.
+   */
+  public async syncPersonDepartments(
+    connection: DatabaseConnection,
+    input: {
+      readonly personId: string;
+      readonly organizationId: string | null;
+      readonly primaryDepartmentId: string | null;
+      readonly concurrentDepartmentIds?: readonly string[] | null;
+    },
+  ): Promise<void> {
+    const existing = await connection.query
+      .selectFrom(tables.personDepartments)
+      .selectAll()
+      .where('personId', '=', input.personId)
+      .execute();
+    const rows = existing.map((row) => row as Record<string, unknown>);
+    const desired = new Map<string, DepartmentKind>();
+    if (input.primaryDepartmentId) {
+      desired.set(input.primaryDepartmentId, 'primary');
+    }
+    if (input.concurrentDepartmentIds) {
+      for (const value of input.concurrentDepartmentIds) {
+        const departmentId = value.trim();
+        if (!departmentId || departmentId === input.primaryDepartmentId) {
+          continue;
+        }
+        if (!desired.has(departmentId)) desired.set(departmentId, 'concurrent');
+      }
+    } else {
+      for (const row of rows) {
+        const departmentId = str(row.departmentId);
+        if (str(row.kind) !== 'concurrent') continue;
+        if (departmentId === input.primaryDepartmentId) continue;
+        desired.set(departmentId, 'concurrent');
+      }
+    }
+    const known = new Set(rows.map((row) => str(row.departmentId)));
+    for (const departmentId of desired.keys()) {
+      if (known.has(departmentId)) continue;
+      await this.assertDepartmentForPerson(departmentId, input.organizationId);
+    }
+    const now = this.runtime.now();
+    for (const row of rows) {
+      const departmentId = str(row.departmentId);
+      const kind = desired.get(departmentId);
+      if (!kind) {
+        await connection.query
+          .deleteFrom(tables.personDepartments)
+          .where('id', '=', str(row.id))
+          .execute();
+        continue;
+      }
+      if (str(row.kind) !== kind) {
+        await connection.query
+          .updateTable(tables.personDepartments)
+          .set({ kind, updatedAt: now })
+          .where('id', '=', str(row.id))
+          .execute();
+      }
+    }
+    for (const [departmentId, kind] of desired) {
+      if (known.has(departmentId)) continue;
+      await connection.query
+        .insertInto(tables.personDepartments)
+        .values({
+          id: this.runtime.id(),
+          personId: input.personId,
+          departmentId,
+          kind,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .execute();
+    }
+  }
+
+  public async listPersonDepartments(
+    personId: string,
+  ): Promise<readonly PersonDepartmentView[]> {
+    const rows = await this.runtime.database
+      .connection()
+      .query.selectFrom(tables.personDepartments)
+      .selectAll()
+      .where('personId', '=', personId)
+      .execute();
+    return rows.map((row) => {
+      const record = row as Record<string, unknown>;
+      const kind = str(record.kind);
+      return {
+        id: str(record.id),
+        personId: str(record.personId),
+        departmentId: str(record.departmentId),
+        kind: kind === 'concurrent' ? 'concurrent' : 'primary',
+      };
+    });
+  }
+
   /**
    * Rejects a new person assignment to an inactive organization or department.
    * An unchanged reference is allowed, including after the record was disabled.
@@ -370,6 +538,56 @@ export class OrganizationService {
           'The department does not belong to the person organization.',
         );
       }
+    }
+  }
+
+  private boundedCode(value: string | null | undefined): string | null {
+    const code = blankToNull(value);
+    if (code && code.length > 64) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_CODE_TOO_LONG',
+        'A code must be at most 64 characters.',
+      );
+    }
+    return code;
+  }
+
+  private async assertOwner(ownerPersonId: string | null): Promise<void> {
+    if (!ownerPersonId) return;
+    const row = await this.runtime.database
+      .connection()
+      .query.selectFrom(tables.persons)
+      .select(['personId'])
+      .where('personId', '=', ownerPersonId)
+      .executeTakeFirst();
+    if (!row) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_OWNER_NOT_FOUND',
+        'The department owner was not found.',
+      );
+    }
+  }
+
+  private async assertDepartmentForPerson(
+    departmentId: string,
+    organizationId: string | null,
+  ): Promise<void> {
+    const department = await this.getDepartment(departmentId);
+    if (department.organizationId !== organizationId) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_DEPARTMENT_ORGANIZATION_MISMATCH',
+        'The department does not belong to the person organization.',
+      );
+    }
+    if (department.status !== 'active') {
+      throw hubError(
+        'FAILED_PRECONDITION',
+        'IDENTITY_HUB_DEPARTMENT_INACTIVE',
+        'A person cannot be assigned to an inactive department.',
+      );
     }
   }
 
@@ -474,8 +692,9 @@ function toOrganization(row: Record<string, unknown>): OrganizationView {
   return {
     organizationId: str(row.organizationId),
     displayName: str(row.displayName),
+    code: row.code == null ? null : str(row.code) || null,
     parentId: row.parentId == null ? null : str(row.parentId),
-    status: isRecordStatus(status) ? status : 'active',
+    status: isOrganizationStatus(status) ? status : 'active',
     createdAt: iso(toDate(row.createdAt)),
     updatedAt: iso(toDate(row.updatedAt)),
   };
@@ -487,8 +706,11 @@ function toDepartment(row: Record<string, unknown>): DepartmentView {
     departmentId: str(row.departmentId),
     organizationId: str(row.organizationId),
     displayName: str(row.displayName),
+    code: row.code == null ? null : str(row.code) || null,
+    ownerPersonId:
+      row.ownerPersonId == null ? null : str(row.ownerPersonId) || null,
     parentId: row.parentId == null ? null : str(row.parentId),
-    status: isRecordStatus(status) ? status : 'active',
+    status: isOrganizationStatus(status) ? status : 'active',
     createdAt: iso(toDate(row.createdAt)),
     updatedAt: iso(toDate(row.updatedAt)),
   };

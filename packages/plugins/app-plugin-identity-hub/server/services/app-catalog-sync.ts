@@ -167,7 +167,10 @@ export class AppCatalogSyncService {
               appId: item.appId,
               displayName: item.displayName,
               packageName: item.packageName,
-              status: 'disabled',
+              status: 'suspended',
+              appKind: item.classification?.appKind ?? null,
+              releaseEligible: item.classification?.releaseEligible ?? true,
+              repository: null,
               owner: null,
               metadata: writeJson(
                 item.classification
@@ -204,6 +207,8 @@ export class AppCatalogSyncService {
               sourceCommit: item.sourceCommit,
               ...(item.classification
                 ? {
+                    appKind: item.classification.appKind,
+                    releaseEligible: item.classification.releaseEligible,
                     metadata: writeJson(
                       mergeClassification(
                         current?.metadata ?? null,

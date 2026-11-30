@@ -18,9 +18,11 @@ import {
 } from '../../components/resource-table.js';
 import { Button } from '../../components/ui/button.js';
 import {
-  RECORD_STATUSES,
+  APP_KINDS,
+  REGISTRY_STATUSES,
+  type AppKind,
   type HubApp,
-  type RecordStatus as Status,
+  type RegistryStatus as Status,
 } from '../../identity-hub-client.js';
 import { useTranslation } from '@nocobase/i18n/client';
 import type { ColumnDef } from '@tanstack/react-table';
@@ -40,6 +42,9 @@ export default function AppsPage(): ReactElement {
   const [displayName, setDisplayName] = useState('');
   const [packageName, setPackageName] = useState('');
   const [owner, setOwner] = useState('');
+  const [appKind, setAppKind] = useState('');
+  const [repository, setRepository] = useState('');
+  const [releaseEligible, setReleaseEligible] = useState('true');
   const [status, setStatus] = useState<Status>('active');
   const resource = useHubResource(`apps:${page}`, (hub) =>
     hub.listApps({ page, pageSize: PAGE_SIZE }),
@@ -64,6 +69,21 @@ export default function AppsPage(): ReactElement {
         cell: ({ row }) => row.original.packageName ?? '—',
       },
       {
+        id: 'kind',
+        header: t('apps.appKind'),
+        cell: ({ row }) => row.original.appKind ?? '—',
+      },
+      {
+        id: 'repository',
+        header: t('apps.repository'),
+        cell: ({ row }) => row.original.repository ?? '—',
+      },
+      {
+        id: 'release',
+        header: t('apps.releaseEligible'),
+        cell: ({ row }) => (row.original.releaseEligible ? 'yes' : 'no'),
+      },
+      {
         id: 'status',
         header: t('common.status'),
         cell: ({ row }) => (
@@ -73,8 +93,62 @@ export default function AppsPage(): ReactElement {
           />
         ),
       },
+      ...(canManage
+        ? [
+            {
+              id: 'actions',
+              header: t('common.actions'),
+              cell: ({ row }: { row: { original: HubApp } }) => (
+                <div className='flex flex-wrap gap-1'>
+                  {row.original.status === 'active' ? (
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      disabled={busy}
+                      onClick={() => {
+                        setBusy(true);
+                        void client
+                          .suspendApp(row.original.appId)
+                          .then(() => {
+                            resource.reload();
+                          })
+                          .finally(() => {
+                            setBusy(false);
+                          });
+                      }}
+                    >
+                      {t('apps.suspend')}
+                    </Button>
+                  ) : null}
+                  {row.original.status === 'active' ||
+                  row.original.status === 'suspended' ||
+                  row.original.status === 'retiring' ? (
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      disabled={busy}
+                      onClick={() => {
+                        setBusy(true);
+                        void client
+                          .retireApp(row.original.appId)
+                          .then(() => {
+                            resource.reload();
+                          })
+                          .finally(() => {
+                            setBusy(false);
+                          });
+                      }}
+                    >
+                      {t('apps.retire')}
+                    </Button>
+                  ) : null}
+                </div>
+              ),
+            } satisfies ColumnDef<HubApp, unknown>,
+          ]
+        : []),
     ],
-    [t],
+    [busy, canManage, client, resource, t],
   );
   return (
     <PageContainer>
@@ -134,6 +208,9 @@ export default function AppsPage(): ReactElement {
               displayName: displayName.trim(),
               packageName: blankToNull(packageName),
               owner: blankToNull(owner),
+              appKind: appKind ? (appKind as AppKind) : null,
+              repository: blankToNull(repository),
+              releaseEligible: releaseEligible === 'true',
               status,
             });
             setCreating(false);
@@ -174,9 +251,33 @@ export default function AppsPage(): ReactElement {
           onChange={setOwner}
         />
         <ChoiceField
+          label={t('apps.appKind')}
+          value={appKind}
+          options={[
+            { value: '', label: '—' },
+            ...APP_KINDS.map((item) => ({ value: item, label: item })),
+          ]}
+          onChange={setAppKind}
+        />
+        <TextField
+          id='app-repository'
+          label={t('apps.repository')}
+          value={repository}
+          onChange={setRepository}
+        />
+        <ChoiceField
+          label={t('apps.releaseEligible')}
+          value={releaseEligible}
+          options={[
+            { value: 'true', label: 'yes' },
+            { value: 'false', label: 'no' },
+          ]}
+          onChange={setReleaseEligible}
+        />
+        <ChoiceField
           label={t('common.status')}
           value={status}
-          options={RECORD_STATUSES.map((item) => ({
+          options={REGISTRY_STATUSES.map((item) => ({
             value: item,
             label: t(`status.${item}`),
           }))}

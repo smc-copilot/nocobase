@@ -129,14 +129,14 @@ test('keeps memberships on two deployments of one application independent', asyn
   });
   const prodDeployment = await services.deployments.create({
     appId: 'meeting',
-    environment: 'production',
+    environment: 'prod',
     oidcClientId: 'meeting-prod',
   });
   expect(testDeployment.deploymentId).toBe('meeting-test');
   expect(prodDeployment).toMatchObject({
-    deploymentId: 'meeting-production',
+    deploymentId: 'meeting-prod',
     appId: 'meeting',
-    environment: 'production',
+    environment: 'prod',
     oidcClientId: 'meeting-prod',
   });
   expect((await services.deployments.list('meeting')).total).toBe(2);
@@ -179,17 +179,17 @@ test('refuses a membership grant for a disabled person', async ({
   await services.apps.register({ appId: 'portal', displayName: 'Portal' });
   await services.deployments.create({
     appId: 'portal',
-    environment: 'production',
+    environment: 'prod',
   });
   await services.persons.disable(person.personId);
   await expect(
     services.memberships.grant({
       personId: person.personId,
-      deploymentId: 'portal-production',
+      deploymentId: 'portal-prod',
     }),
   ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_PERSON_NOT_ACTIVE' });
   expect(
-    await services.memberships.find(person.personId, 'portal-production'),
+    await services.memberships.find(person.personId, 'portal-prod'),
   ).toBeUndefined();
 });
 
@@ -201,13 +201,13 @@ test('refuses a membership grant for an inactive deployment', async ({
   await services.apps.register({ appId: 'portal', displayName: 'Portal' });
   await services.deployments.create({
     appId: 'portal',
-    environment: 'production',
+    environment: 'prod',
     status: 'disabled',
   });
   await expect(
     services.memberships.grant({
       personId: person.personId,
-      deploymentId: 'portal-production',
+      deploymentId: 'portal-prod',
     }),
   ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_DEPLOYMENT_NOT_ACTIVE' });
 });
@@ -216,12 +216,20 @@ test('queues a duplicate employee number instead of merging the person', async (
   database,
 }) => {
   const services = hub(database);
+  const organization = await services.organizations.createOrganization({
+    displayName: 'Acme',
+  });
   const first = await services.persons.create({
     displayName: 'Ada',
     employeeNo: 'E-1',
+    organizationId: organization.organizationId,
   });
   await expect(
-    services.persons.create({ displayName: 'Ada Two', employeeNo: 'E-1' }),
+    services.persons.create({
+      displayName: 'Ada Two',
+      employeeNo: 'E-1',
+      organizationId: organization.organizationId,
+    }),
   ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_DUPLICATE_EMPLOYEE_NO' });
   const conflicts = await services.conflicts.list({ status: 'open' });
   expect(conflicts.items).toHaveLength(1);
@@ -342,10 +350,14 @@ test('writes an audit event and an outbox message for every mutation', async ({
       secretRef: 'vault://manual',
     }),
   );
+  const organization = await expectWrite(() =>
+    services.organizations.createOrganization({ displayName: 'Acme' }),
+  );
   const person = await expectWrite(() =>
     services.persons.create({
       displayName: 'Ada',
       employeeNo: 'E-9',
+      organizationId: organization.organizationId,
       manualIdentity: { providerId: 'manual', subject: 'ada' },
     }),
   );
@@ -391,9 +403,6 @@ test('writes an audit event and an outbox message for every mutation', async ({
       (identity) => identity.identityId === linked.identityId,
     )?.status,
   ).toBe('unlinked');
-  const organization = await expectWrite(() =>
-    services.organizations.createOrganization({ displayName: 'Acme' }),
-  );
   await expectWrite(() =>
     services.organizations.createDepartment({
       organizationId: organization.organizationId,
@@ -406,24 +415,28 @@ test('writes an audit event and an outbox message for every mutation', async ({
   await expectWrite(() =>
     services.deployments.create({
       appId: 'portal',
-      environment: 'production',
+      environment: 'prod',
     }),
   );
   await expectWrite(() =>
     services.memberships.grant({
       personId: person.personId,
-      deploymentId: 'portal-production',
+      deploymentId: 'portal-prod',
     }),
   );
   await expectWrite(() =>
     services.memberships.revoke({
       personId: person.personId,
-      deploymentId: 'portal-production',
+      deploymentId: 'portal-prod',
     }),
   );
   const auditsBeforeConflict = await written(services);
   await expect(
-    services.persons.create({ displayName: 'Other', employeeNo: 'E-9' }),
+    services.persons.create({
+      displayName: 'Other',
+      employeeNo: 'E-9',
+      organizationId: organization.organizationId,
+    }),
   ).rejects.toMatchObject({ reason: 'IDENTITY_HUB_DUPLICATE_EMPLOYEE_NO' });
   expect(await written(services)).toBe(auditsBeforeConflict + 1);
   const conflict = (await services.conflicts.list({ status: 'open' })).items[0];
@@ -544,11 +557,11 @@ test('pauses a membership and grants a batch with partial success', async ({
   await services.apps.register({ appId: 'portal', displayName: 'Portal' });
   await services.deployments.create({
     appId: 'portal',
-    environment: 'production',
+    environment: 'prod',
   });
   const granted = await services.memberships.grant({
     personId: active.personId,
-    deploymentId: 'portal-production',
+    deploymentId: 'portal-prod',
     validFrom: '2026-01-01T00:00:00.000Z',
     validTo: '2026-12-31T00:00:00.000Z',
   });
@@ -558,7 +571,7 @@ test('pauses a membership and grants a batch with partial success', async ({
     validTo: '2026-12-31T00:00:00.000Z',
   });
   const paused = await services.memberships.pause({
-    deploymentId: 'portal-production',
+    deploymentId: 'portal-prod',
     personId: active.personId,
     reason: 'leave',
   });
@@ -568,7 +581,7 @@ test('pauses a membership and grants a batch with partial success', async ({
     reason: 'leave',
   });
   const results = await services.memberships.grantMany({
-    deploymentId: 'portal-production',
+    deploymentId: 'portal-prod',
     personIds: [active.personId, disabled.personId],
   });
   expect(results).toHaveLength(2);
@@ -608,7 +621,7 @@ test('resolves an active membership and rejects disabled, revoked, expired, and 
   await services.apps.register({ appId: 'meeting', displayName: 'Meeting' });
   const deployment = await services.deployments.create({
     appId: 'meeting',
-    environment: 'production',
+    environment: 'prod',
   });
   const minted = await services.deployments.rotateApiKey(
     deployment.deploymentId,

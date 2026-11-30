@@ -86,6 +86,7 @@ export default function PersonsPage(): ReactElement {
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
   const [displayName, setDisplayName] = useState('');
+  const [legalName, setLegalName] = useState('');
   const [createEmployeeNo, setCreateEmployeeNo] = useState('');
   const [username, setUsername] = useState('');
   const [createEmail, setCreateEmail] = useState('');
@@ -276,6 +277,7 @@ export default function PersonsPage(): ReactElement {
           try {
             await client.createPerson({
               displayName: displayName.trim(),
+              legalName: blankToNull(legalName),
               employeeNo: blankToNull(createEmployeeNo),
               username: blankToNull(username),
               email: blankToNull(createEmail),
@@ -283,6 +285,7 @@ export default function PersonsPage(): ReactElement {
             });
             setCreating(false);
             setDisplayName('');
+            setLegalName('');
             setCreateEmployeeNo('');
             setUsername('');
             setCreateEmail('');
@@ -299,6 +302,12 @@ export default function PersonsPage(): ReactElement {
           value={displayName}
           required
           onChange={setDisplayName}
+        />
+        <TextField
+          id='create-legal-name'
+          label={t('persons.legalName')}
+          value={legalName}
+          onChange={setLegalName}
         />
         <TextField
           id='create-employee'

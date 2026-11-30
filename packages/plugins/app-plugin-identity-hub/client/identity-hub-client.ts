@@ -15,6 +15,32 @@ export const PROVIDER_TYPES = [
   'oa-ltpa',
 ] as const;
 export const RECORD_STATUSES = ['active', 'disabled'] as const;
+export const ORGANIZATION_STATUSES = [
+  'active',
+  'disabled',
+  'archived',
+] as const;
+export const REGISTRY_STATUSES = [
+  'draft',
+  'validating',
+  'active',
+  'rejected',
+  'suspended',
+  'retiring',
+  'retired',
+] as const;
+export const DEPLOYMENT_ENVIRONMENTS = [
+  'dev',
+  'test',
+  'staging',
+  'prod',
+] as const;
+export const APP_KINDS = ['system', 'business', 'demo'] as const;
+export const MEMBERSHIP_SOURCES = [
+  'manual',
+  'group-rule',
+  'migration',
+] as const;
 export const MEMBERSHIP_STATUSES = [
   'invited',
   'active',
@@ -26,6 +52,11 @@ export const CONFLICT_STATUSES = ['open', 'resolved', 'rejected'] as const;
 export type PersonStatus = (typeof PERSON_STATUSES)[number];
 export type ProviderType = (typeof PROVIDER_TYPES)[number];
 export type RecordStatus = (typeof RECORD_STATUSES)[number];
+export type OrganizationStatus = (typeof ORGANIZATION_STATUSES)[number];
+export type RegistryStatus = (typeof REGISTRY_STATUSES)[number];
+export type DeploymentEnvironment = (typeof DEPLOYMENT_ENVIRONMENTS)[number];
+export type AppKind = (typeof APP_KINDS)[number];
+export type MembershipSource = (typeof MEMBERSHIP_SOURCES)[number];
 export type MembershipStatus = (typeof MEMBERSHIP_STATUSES)[number];
 export type ConflictStatus = (typeof CONFLICT_STATUSES)[number];
 
@@ -46,6 +77,7 @@ export interface HubPerson {
   readonly employeeNo: string | null;
   readonly username: string | null;
   readonly displayName: string;
+  readonly legalName: string | null;
   readonly email: string | null;
   readonly mobile: string | null;
   readonly organizationId: string | null;
@@ -60,6 +92,7 @@ export interface HubPerson {
 
 export interface CreatePersonInput {
   readonly displayName: string;
+  readonly legalName?: string | null;
   readonly employeeNo?: string | null;
   readonly username?: string | null;
   readonly email?: string | null;
@@ -95,6 +128,7 @@ export interface HubMembership {
   readonly deploymentId: string;
   readonly status: MembershipStatus;
   readonly source: string;
+  readonly actorId: string | null;
   readonly validFrom: string | null;
   readonly validTo: string | null;
   readonly revision: number;
@@ -172,7 +206,10 @@ export interface HubApp {
   readonly sourcePath: string | null;
   readonly sourceVersion: string | null;
   readonly sourceCommit: string | null;
-  readonly status: RecordStatus;
+  readonly appKind: AppKind | null;
+  readonly repository: string | null;
+  readonly releaseEligible: boolean;
+  readonly status: RegistryStatus;
   readonly owner: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -182,7 +219,10 @@ export interface AppBody {
   readonly appId: string;
   readonly displayName: string;
   readonly packageName?: string | null;
-  readonly status?: RecordStatus;
+  readonly appKind?: AppKind | null;
+  readonly repository?: string | null;
+  readonly releaseEligible?: boolean;
+  readonly status?: RegistryStatus;
   readonly owner?: string | null;
 }
 
@@ -196,7 +236,13 @@ export interface HubDeployment {
   readonly redirectUris: readonly string[];
   readonly postLogoutRedirectUris: readonly string[];
   readonly releaseId: string | null;
-  readonly status: RecordStatus;
+  readonly currentReleaseId: string | null;
+  readonly releaseEligible: boolean;
+  readonly allowedHosts: readonly string[];
+  readonly allowedArtifactSources: readonly string[];
+  readonly identityMode: string | null;
+  readonly configProfile: string | null;
+  readonly status: RegistryStatus;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -207,7 +253,14 @@ export interface DeploymentBody {
   readonly publicOrigin?: string | null;
   readonly oidcClientId?: string | null;
   readonly issuer?: string | null;
-  readonly status?: RecordStatus;
+  readonly releaseId?: string | null;
+  readonly currentReleaseId?: string | null;
+  readonly releaseEligible?: boolean;
+  readonly allowedHosts?: readonly string[] | null;
+  readonly allowedArtifactSources?: readonly string[] | null;
+  readonly identityMode?: string | null;
+  readonly configProfile?: string | null;
+  readonly status?: RegistryStatus;
 }
 
 export interface DeploymentApiKey {
@@ -242,7 +295,7 @@ export interface RegisteredOidcClient {
 export interface GrantMembershipInput {
   readonly personId: string;
   readonly status?: 'invited' | 'active';
-  readonly source?: string;
+  readonly source?: MembershipSource;
   readonly reason?: string | null;
   readonly validFrom?: string | null;
   readonly validTo?: string | null;
@@ -251,24 +304,28 @@ export interface GrantMembershipInput {
 export interface HubOrganization {
   readonly organizationId: string;
   readonly displayName: string;
+  readonly code: string | null;
   readonly parentId: string | null;
-  readonly status: RecordStatus;
+  readonly status: OrganizationStatus;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
 
 export interface OrganizationBody {
   readonly displayName: string;
+  readonly code?: string | null;
   readonly parentId?: string | null;
-  readonly status?: RecordStatus;
+  readonly status?: OrganizationStatus;
 }
 
 export interface HubDepartment {
   readonly departmentId: string;
   readonly organizationId: string;
   readonly displayName: string;
+  readonly code: string | null;
+  readonly ownerPersonId: string | null;
   readonly parentId: string | null;
-  readonly status: RecordStatus;
+  readonly status: OrganizationStatus;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -276,8 +333,10 @@ export interface HubDepartment {
 export interface DepartmentBody {
   readonly organizationId: string;
   readonly displayName: string;
+  readonly code?: string | null;
+  readonly ownerPersonId?: string | null;
   readonly parentId?: string | null;
-  readonly status?: RecordStatus;
+  readonly status?: OrganizationStatus;
 }
 
 export interface HubConflict {
@@ -362,6 +421,27 @@ export class IdentityHubClient {
     );
   }
 
+  mergePerson(
+    personId: string,
+    input: {
+      readonly survivorPersonId?: string;
+      readonly survivor?: string;
+      readonly reason?: string | null;
+    },
+  ): Promise<{
+    readonly aliasPersonId: string;
+    readonly survivorPersonId: string;
+    readonly mergedBy: string | null;
+    readonly reason: string | null;
+    readonly mergedAt: string;
+  }> {
+    return this.send(
+      `identityHub/persons/${segment(personId)}/merge`,
+      'POST',
+      input,
+    );
+  }
+
   linkIdentity(input: LinkIdentityInput): Promise<PersonIdentity> {
     return this.send('identityHub/identities/link', 'POST', input);
   }
@@ -422,6 +502,14 @@ export class IdentityHubClient {
     return this.send(`identityHub/apps/${segment(appId)}`, 'PATCH', input);
   }
 
+  suspendApp(appId: string): Promise<HubApp> {
+    return this.send(`identityHub/apps/${segment(appId)}/suspend`, 'POST');
+  }
+
+  retireApp(appId: string): Promise<HubApp> {
+    return this.send(`identityHub/apps/${segment(appId)}/retire`, 'POST');
+  }
+
   listDeployments(
     appId: string,
     input: PageQuery = {},
@@ -448,6 +536,20 @@ export class IdentityHubClient {
       `identityHub/deployments/${segment(deploymentId)}`,
       'PATCH',
       input,
+    );
+  }
+
+  suspendDeployment(deploymentId: string): Promise<HubDeployment> {
+    return this.send(
+      `identityHub/deployments/${segment(deploymentId)}/suspend`,
+      'POST',
+    );
+  }
+
+  retireDeployment(deploymentId: string): Promise<HubDeployment> {
+    return this.send(
+      `identityHub/deployments/${segment(deploymentId)}/retire`,
+      'POST',
     );
   }
 
@@ -564,6 +666,13 @@ export class IdentityHubClient {
     );
   }
 
+  archiveOrganization(organizationId: string): Promise<HubOrganization> {
+    return this.send(
+      `identityHub/organizations/${segment(organizationId)}/archive`,
+      'POST',
+    );
+  }
+
   listDepartments(
     input: PageQuery & { readonly organizationId?: string } = {},
   ): Promise<Page<HubDepartment>> {
@@ -582,6 +691,13 @@ export class IdentityHubClient {
       `identityHub/departments/${segment(departmentId)}`,
       'PATCH',
       input,
+    );
+  }
+
+  archiveDepartment(departmentId: string): Promise<HubDepartment> {
+    return this.send(
+      `identityHub/departments/${segment(departmentId)}/archive`,
+      'POST',
     );
   }
 

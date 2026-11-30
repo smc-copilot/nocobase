@@ -5,7 +5,12 @@ import {
 
 import { hubError } from '../errors.js';
 import type { ActorContext, Page, PageQuery, PersonStatus } from '../model.js';
-import { buildIdentityKey, isPersonStatus, pageWindow } from '../model.js';
+import {
+  buildIdentityKey,
+  employeeNoScopeKey,
+  isPersonStatus,
+  pageWindow,
+} from '../model.js';
 import {
   blankToNull,
   iso,
@@ -34,12 +39,14 @@ export interface ManualIdentityInput {
 
 export interface CreatePersonInput {
   readonly displayName: string;
+  readonly legalName?: string | null;
   readonly employeeNo?: string | null;
   readonly username?: string | null;
   readonly email?: string | null;
   readonly mobile?: string | null;
   readonly organizationId?: string | null;
   readonly departmentId?: string | null;
+  readonly concurrentDepartmentIds?: readonly string[] | null;
   readonly status?: PersonStatus;
   readonly sourceAuthority?: Record<string, unknown> | null;
   readonly manualIdentity?: ManualIdentityInput;
@@ -47,13 +54,29 @@ export interface CreatePersonInput {
 
 export interface UpdatePersonInput {
   readonly displayName?: string;
+  readonly legalName?: string | null;
   readonly employeeNo?: string | null;
   readonly username?: string | null;
   readonly email?: string | null;
   readonly mobile?: string | null;
   readonly organizationId?: string | null;
   readonly departmentId?: string | null;
+  readonly concurrentDepartmentIds?: readonly string[] | null;
   readonly sourceAuthority?: Record<string, unknown> | null;
+}
+
+export interface MergePersonInput {
+  readonly survivorPersonId?: string | null;
+  readonly survivor?: string | null;
+  readonly reason?: string | null;
+}
+
+export interface PersonAliasView {
+  readonly aliasPersonId: string;
+  readonly survivorPersonId: string;
+  readonly mergedBy: string | null;
+  readonly reason: string | null;
+  readonly mergedAt: string;
 }
 
 export interface PersonView {
@@ -61,6 +84,7 @@ export interface PersonView {
   readonly employeeNo: string | null;
   readonly username: string | null;
   readonly displayName: string;
+  readonly legalName: string | null;
   readonly email: string | null;
   readonly mobile: string | null;
   readonly organizationId: string | null;
@@ -77,8 +101,10 @@ export interface PersonView {
 interface PersonRow {
   readonly personId: string;
   readonly employeeNo: string | null;
+  readonly employeeNoScopeKey: string | null;
   readonly username: string | null;
   readonly displayName: string;
+  readonly legalName: string | null;
   readonly email: string | null;
   readonly mobile: string | null;
   readonly organizationId: string | null;
@@ -112,14 +138,22 @@ export class PersonService {
         'A person needs a display name.',
       );
     }
-    if (employeeNo) {
-      const existing = await this.findByEmployeeNo(employeeNo);
-      if (existing) {
-        await this.openEmployeeConflict(existing, input, employeeNo, actor);
-      }
-    }
+    const legalName = blankToNull(input.legalName);
     const organizationId = blankToNull(input.organizationId);
     const departmentId = blankToNull(input.departmentId);
+    const scopeKey = this.scopeKey(organizationId, employeeNo);
+    if (scopeKey) {
+      const existing = await this.findByScopeKey(scopeKey);
+      if (existing) {
+        await this.openEmployeeConflict(
+          existing,
+          input,
+          employeeNo,
+          organizationId,
+          actor,
+        );
+      }
+    }
     await this.organizations.assertAssignment({
       organizationId,
       departmentId,
@@ -150,8 +184,10 @@ export class PersonService {
           .values({
             personId,
             employeeNo,
+            employeeNoScopeKey: scopeKey,
             username: blankToNull(input.username),
             displayName,
+            legalName,
             email: blankToNull(input.email),
             mobile: blankToNull(input.mobile),
             organizationId,
@@ -164,6 +200,12 @@ export class PersonService {
             updatedAt: now,
           })
           .execute();
+        await this.organizations.syncPersonDepartments(connection, {
+          personId,
+          organizationId,
+          primaryDepartmentId: departmentId,
+          concurrentDepartmentIds: input.concurrentDepartmentIds,
+        });
         if (input.manualIdentity) {
           manualIdentityId = await this.insertManualIdentity(
             connection,
@@ -192,10 +234,16 @@ export class PersonService {
         return toPersonView(stored, manualIdentityId);
       });
     } catch (error) {
-      if (employeeNo && isUniqueConstraintViolation(error)) {
-        const existing = await this.findByEmployeeNo(employeeNo);
+      if (scopeKey && isUniqueConstraintViolation(error)) {
+        const existing = await this.findByScopeKey(scopeKey);
         if (existing) {
-          await this.openEmployeeConflict(existing, input, employeeNo, actor);
+          await this.openEmployeeConflict(
+            existing,
+            input,
+            employeeNo,
+            organizationId,
+            actor,
+          );
         }
         throw hubError(
           'ALREADY_EXISTS',
@@ -253,21 +301,27 @@ export class PersonService {
       input.employeeNo === undefined
         ? current.employeeNo
         : blankToNull(input.employeeNo);
-    if (employeeNo && employeeNo !== current.employeeNo) {
-      const existing = await this.findByEmployeeNo(employeeNo);
+    const legalName =
+      input.legalName === undefined
+        ? current.legalName
+        : blankToNull(input.legalName);
+    const organizationId =
+      input.organizationId === undefined
+        ? current.organizationId
+        : blankToNull(input.organizationId);
+    const scopeKey = this.scopeKey(organizationId, employeeNo);
+    if (scopeKey && scopeKey !== current.employeeNoScopeKey) {
+      const existing = await this.findByScopeKey(scopeKey);
       if (existing && existing.personId !== personId) {
         await this.openEmployeeConflict(
           existing,
           { displayName: input.displayName ?? current.displayName },
           employeeNo,
+          organizationId,
           actor,
         );
       }
     }
-    const organizationId =
-      input.organizationId === undefined
-        ? current.organizationId
-        : blankToNull(input.organizationId);
     const departmentId =
       input.departmentId === undefined
         ? current.departmentId
@@ -278,50 +332,178 @@ export class PersonService {
       previousOrganizationId: current.organizationId,
       previousDepartmentId: current.departmentId,
     });
+    try {
+      return await this.runtime.transaction(async (connection) => {
+        const now = this.runtime.now();
+        await connection.query
+          .updateTable(tables.persons)
+          .set({
+            employeeNo,
+            employeeNoScopeKey: scopeKey,
+            username:
+              input.username === undefined
+                ? current.username
+                : blankToNull(input.username),
+            displayName: input.displayName?.trim() || current.displayName,
+            legalName,
+            email:
+              input.email === undefined
+                ? current.email
+                : blankToNull(input.email),
+            mobile:
+              input.mobile === undefined
+                ? current.mobile
+                : blankToNull(input.mobile),
+            organizationId,
+            departmentId,
+            sourceAuthority:
+              input.sourceAuthority === undefined
+                ? writeJson(current.sourceAuthority)
+                : writeJson(input.sourceAuthority),
+            version: current.version + 1,
+            updatedAt: now,
+          })
+          .where('personId', '=', personId)
+          .execute();
+        await this.organizations.syncPersonDepartments(connection, {
+          personId,
+          organizationId,
+          primaryDepartmentId: departmentId,
+          concurrentDepartmentIds: input.concurrentDepartmentIds,
+        });
+        const stored = await this.requireRow(personId, connection);
+        await this.audit.append(
+          {
+            action: 'person.updated',
+            actorId: actor?.actorId,
+            personId,
+            requestId: actor?.requestId,
+            entityType: 'person',
+            entityId: personId,
+            details: { version: stored.version },
+          },
+          connection,
+        );
+        return toPersonView(stored, null);
+      });
+    } catch (error) {
+      if (scopeKey && isUniqueConstraintViolation(error)) {
+        const existing = await this.findByScopeKey(scopeKey);
+        if (existing && existing.personId !== personId) {
+          await this.openEmployeeConflict(
+            existing,
+            { displayName: input.displayName ?? current.displayName },
+            employeeNo,
+            organizationId,
+            actor,
+          );
+        }
+        throw hubError(
+          'ALREADY_EXISTS',
+          'IDENTITY_HUB_UNIQUE_CONFLICT',
+          'A unique identity hub constraint was already taken.',
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Records the path person as an alias of the survivor. Email is never a
+   * match key: the caller names both person ids.
+   */
+  public async merge(
+    aliasPersonId: string,
+    input: MergePersonInput,
+    actor?: ActorContext,
+  ): Promise<PersonAliasView> {
+    const survivorPersonId = blankToNull(
+      input.survivorPersonId ?? input.survivor,
+    );
+    if (!survivorPersonId) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_SURVIVOR_REQUIRED',
+        'A merge needs a survivor person id.',
+      );
+    }
+    if (survivorPersonId === aliasPersonId) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_MERGE_SELF',
+        'A person cannot be merged into themselves.',
+      );
+    }
+    const alias = await this.requireRow(aliasPersonId);
+    const survivor = await this.findRow(survivorPersonId);
+    if (!survivor) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_SURVIVOR_NOT_FOUND',
+        'The survivor person was not found.',
+      );
+    }
+    const existing = await this.runtime.database
+      .connection()
+      .query.selectFrom(tables.personAliases)
+      .selectAll()
+      .where('aliasPersonId', '=', alias.personId)
+      .executeTakeFirst();
+    if (existing) {
+      throw hubError(
+        'ALREADY_EXISTS',
+        'IDENTITY_HUB_PERSON_ALREADY_MERGED',
+        'This person is already recorded as an alias.',
+      );
+    }
     return this.runtime.transaction(async (connection) => {
       const now = this.runtime.now();
+      const reason = blankToNull(input.reason);
       await connection.query
-        .updateTable(tables.persons)
-        .set({
-          employeeNo,
-          username:
-            input.username === undefined
-              ? current.username
-              : blankToNull(input.username),
-          displayName: input.displayName?.trim() || current.displayName,
-          email:
-            input.email === undefined
-              ? current.email
-              : blankToNull(input.email),
-          mobile:
-            input.mobile === undefined
-              ? current.mobile
-              : blankToNull(input.mobile),
-          organizationId,
-          departmentId,
-          sourceAuthority:
-            input.sourceAuthority === undefined
-              ? writeJson(current.sourceAuthority)
-              : writeJson(input.sourceAuthority),
-          version: current.version + 1,
-          updatedAt: now,
+        .insertInto(tables.personAliases)
+        .values({
+          aliasPersonId: alias.personId,
+          survivorPersonId: survivor.personId,
+          mergedBy: actor?.actorId ?? null,
+          reason,
+          mergedAt: now,
+          createdAt: now,
         })
-        .where('personId', '=', personId)
         .execute();
-      const stored = await this.requireRow(personId, connection);
+      if (alias.status !== 'archived') {
+        await connection.query
+          .updateTable(tables.persons)
+          .set({
+            status: 'archived',
+            version: alias.version + 1,
+            updatedAt: now,
+          })
+          .where('personId', '=', alias.personId)
+          .execute();
+      }
       await this.audit.append(
         {
-          action: 'person.updated',
+          action: 'person.merged',
           actorId: actor?.actorId,
-          personId,
+          personId: survivor.personId,
           requestId: actor?.requestId,
           entityType: 'person',
-          entityId: personId,
-          details: { version: stored.version },
+          entityId: alias.personId,
+          details: {
+            aliasPersonId: alias.personId,
+            survivorPersonId: survivor.personId,
+            reason,
+          },
         },
         connection,
       );
-      return toPersonView(stored, null);
+      return {
+        aliasPersonId: alias.personId,
+        survivorPersonId: survivor.personId,
+        mergedBy: actor?.actorId ?? null,
+        reason,
+        mergedAt: iso(now),
+      };
     });
   }
 
@@ -335,6 +517,18 @@ export class PersonService {
 
   public archive(personId: string, actor?: ActorContext): Promise<PersonView> {
     return this.transition(personId, 'archived', 'person.archived', actor);
+  }
+
+  public async findByScopeKey(
+    scopeKey: string,
+    connection?: DatabaseConnection,
+  ): Promise<PersonRow | undefined> {
+    const row = await (connection ?? this.runtime.database.connection()).query
+      .selectFrom(tables.persons)
+      .selectAll()
+      .where('employeeNoScopeKey', '=', scopeKey)
+      .executeTakeFirst();
+    return row ? toPersonRow(row) : undefined;
   }
 
   public async findByEmployeeNo(
@@ -405,10 +599,26 @@ export class PersonService {
     });
   }
 
+  private scopeKey(
+    organizationId: string | null,
+    employeeNo: string | null,
+  ): string | null {
+    const scopeKey = employeeNoScopeKey(organizationId, employeeNo);
+    if (scopeKey && scopeKey.length > 160) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_EMPLOYEE_NO_SCOPE_TOO_LONG',
+        'The organization and employee number together exceed 160 characters.',
+      );
+    }
+    return scopeKey;
+  }
+
   private async openEmployeeConflict(
     existing: PersonRow,
     input: { readonly displayName?: string },
-    employeeNo: string,
+    employeeNo: string | null,
+    organizationId: string | null,
     actor?: ActorContext,
   ): Promise<never> {
     const conflict = await this.conflicts.enqueue(
@@ -417,6 +627,8 @@ export class PersonService {
         personId: existing.personId,
         payload: {
           employeeNo,
+          organizationId,
+          employeeNoScopeKey: employeeNoScopeKey(organizationId, employeeNo),
           displayName: input.displayName ?? existing.displayName,
           existingPersonId: existing.personId,
         },
@@ -484,7 +696,10 @@ export class PersonService {
         externalId: blankToNull(input.externalId),
         externalUsername: blankToNull(input.externalUsername),
         identityKey: buildIdentityKey(input),
+        liveIdentityKey: buildIdentityKey(input),
         status: 'active',
+        linkedAt: now,
+        unlinkedAt: null,
         verifiedAt: now,
         lastAuthenticatedAt: null,
         lastSyncedAt: null,
@@ -514,6 +729,16 @@ export class PersonService {
     return toPersonRow(row);
   }
 
+  private async findRow(personId: string): Promise<PersonRow | undefined> {
+    const row = await this.runtime.database
+      .connection()
+      .query.selectFrom(tables.persons)
+      .selectAll()
+      .where('personId', '=', personId)
+      .executeTakeFirst();
+    return row ? toPersonRow(row) : undefined;
+  }
+
   private assertMutable(person: PersonRow): void {
     if (person.status === 'archived') {
       throw hubError(
@@ -534,8 +759,10 @@ function toPersonRow(row: Record<string, unknown>): PersonRow {
   return {
     personId: str(row.personId),
     employeeNo: strOrNull(row.employeeNo),
+    employeeNoScopeKey: strOrNull(row.employeeNoScopeKey),
     username: strOrNull(row.username),
     displayName: str(row.displayName),
+    legalName: strOrNull(row.legalName),
     email: strOrNull(row.email),
     mobile: strOrNull(row.mobile),
     organizationId: strOrNull(row.organizationId),
@@ -561,6 +788,7 @@ function toPersonView(
     employeeNo: row.employeeNo,
     username: row.username,
     displayName: row.displayName,
+    legalName: row.legalName,
     email: row.email,
     mobile: row.mobile,
     organizationId: row.organizationId,

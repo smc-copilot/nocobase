@@ -36,7 +36,11 @@ export default function PersonBasicsPage(): ReactElement {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const [displayName, setDisplayName] = useState(person.displayName);
+  const [legalName, setLegalName] = useState(person.legalName ?? '');
   const [employeeNo, setEmployeeNo] = useState(person.employeeNo ?? '');
+  const [merging, setMerging] = useState(false);
+  const [survivor, setSurvivor] = useState('');
+  const [mergeReason, setMergeReason] = useState('');
   const [username, setUsername] = useState(person.username ?? '');
   const [email, setEmail] = useState(person.email ?? '');
   const [mobile, setMobile] = useState(person.mobile ?? '');
@@ -62,6 +66,7 @@ export default function PersonBasicsPage(): ReactElement {
             variant='outline'
             onClick={() => {
               setDisplayName(person.displayName);
+              setLegalName(person.legalName ?? '');
               setEmployeeNo(person.employeeNo ?? '');
               setUsername(person.username ?? '');
               setEmail(person.email ?? '');
@@ -107,11 +112,25 @@ export default function PersonBasicsPage(): ReactElement {
             {t('persons.archive')}
           </Button>
         ) : null}
+        {canManage && person.status !== 'archived' ? (
+          <Button
+            variant='outline'
+            disabled={busy}
+            onClick={() => {
+              setSurvivor('');
+              setMergeReason('');
+              setMerging(true);
+            }}
+          >
+            {t('persons.merge')}
+          </Button>
+        ) : null}
       </div>
       <ErrorText error={error} />
       <dl>
         <Row label={t('common.id')} value={person.personId} />
         <Row label={t('persons.displayName')} value={person.displayName} />
+        <Row label={t('persons.legalName')} value={person.legalName} />
         <Row label={t('persons.employeeNo')} value={person.employeeNo} />
         <Row label={t('persons.username')} value={person.username} />
         <Row label={t('common.email')} value={person.email} />
@@ -133,6 +152,7 @@ export default function PersonBasicsPage(): ReactElement {
           try {
             await client.updatePerson(person.personId, {
               displayName: displayName.trim(),
+              legalName: blankToNull(legalName),
               employeeNo: blankToNull(employeeNo),
               username: blankToNull(username),
               email: blankToNull(email),
@@ -151,6 +171,12 @@ export default function PersonBasicsPage(): ReactElement {
           value={displayName}
           required
           onChange={setDisplayName}
+        />
+        <TextField
+          id='edit-legal-name'
+          label={t('persons.legalName')}
+          value={legalName}
+          onChange={setLegalName}
         />
         <TextField
           id='edit-employee'
@@ -175,6 +201,43 @@ export default function PersonBasicsPage(): ReactElement {
           label={t('persons.mobile')}
           value={mobile}
           onChange={setMobile}
+        />
+      </FormDialog>
+      <FormDialog
+        open={merging}
+        title={t('persons.merge')}
+        submitLabel={t('persons.merge')}
+        cancelLabel={t('common.cancel')}
+        busy={busy}
+        onClose={() => {
+          setMerging(false);
+        }}
+        onSubmit={async () => {
+          setBusy(true);
+          try {
+            await client.mergePerson(person.personId, {
+              survivorPersonId: survivor.trim(),
+              reason: blankToNull(mergeReason),
+            });
+            setMerging(false);
+            reload();
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <TextField
+          id='merge-survivor'
+          label={t('persons.survivor')}
+          value={survivor}
+          required
+          onChange={setSurvivor}
+        />
+        <TextField
+          id='merge-reason'
+          label={t('persons.mergeReason')}
+          value={mergeReason}
+          onChange={setMergeReason}
         />
       </FormDialog>
     </section>

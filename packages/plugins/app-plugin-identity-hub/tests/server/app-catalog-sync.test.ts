@@ -49,7 +49,7 @@ function hub(database: DatabaseManager): IdentityHubServices {
   );
 }
 
-test('creates a catalog app disabled and leaves a second sync unchanged', async ({
+test('creates a catalog app suspended and leaves a second sync unchanged', async ({
   database,
 }) => {
   const services = hub(database);
@@ -83,7 +83,7 @@ test('creates a catalog app disabled and leaves a second sync unchanged', async 
     sourcePath: 'packages/apps/app-meeting',
     sourceVersion: '0.1.0',
     sourceCommit: COMMIT,
-    status: 'disabled',
+    status: 'suspended',
     owner: null,
   });
   const again = await services.catalogSync.sync({
@@ -109,7 +109,7 @@ test('updates source fields without granting access or changing the release', as
   await services.apps.update('meeting', { status: 'active', owner: 'ada' });
   const deployment = await services.deployments.create({
     appId: 'meeting',
-    environment: 'production',
+    environment: 'prod',
     releaseId: 'rel-1',
   });
   const person = await services.persons.create({ displayName: 'Grace' });
@@ -250,7 +250,9 @@ test('stores classification on metadata and updates it without changing access',
     releaseEligible: true,
     deploymentProfile: 'meeting',
   });
-  expect(app.status).toBe('disabled');
+  expect(app.status).toBe('suspended');
+  expect(app.appKind).toBe('business');
+  expect(app.releaseEligible).toBe(true);
   await services.apps.update('meeting', {
     status: 'active',
     metadata: { tier: 'gold', note: 'keep' },

@@ -89,6 +89,7 @@ import {
   LinkPreviewResultSchema,
   LinkPreviewSchema,
   LinkSchema,
+  MergePersonSchema,
   MembershipBatchResultSchema,
   MembershipParamsSchema,
   MembershipSchema,
@@ -99,6 +100,7 @@ import {
   PageMetaSchema,
   PageQuerySchema,
   PauseMembershipSchema,
+  PersonAliasSchema,
   PersonDetailSchema,
   PersonListQuerySchema,
   PersonParamsSchema,
@@ -479,6 +481,35 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
     }
 
     router.post(
+      '/identityHub/persons/:personId/merge',
+      personsManage,
+      describeRoute({
+        tags,
+        summary: 'Merge a person into a survivor',
+        operationId: 'identityHubMergePerson',
+        description:
+          'Requires manage on identityHub.persons. The path person is recorded as an alias of survivorPersonId, or of survivor when that field is sent instead. Email is never used to choose the survivor. The alias row is written to identityHubPersonAliases, the alias person is archived when it is not already archived, and the action is audited.',
+        responses: {
+          200: dataResponse(PersonAliasSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+          409: apiErrorResponse(409),
+        },
+      }),
+      apiValidator('param', PersonParamsSchema),
+      apiValidator('json', MergePersonSchema),
+      async (context) =>
+        context.json({
+          data: await persons().merge(
+            readParam<{ personId: string }>(context).personId,
+            readJson(context),
+            actorOf(context),
+          ),
+        }),
+    );
+
+    router.post(
       '/identityHub/persons/:personId/broker-accounts',
       personsManage,
       describeRoute({
@@ -770,7 +801,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         summary: 'Unlink an identity',
         operationId: 'identityHubUnlinkIdentity',
         description:
-          'Requires manage on identityHub.identities. The row is kept with status unlinked.',
+          'Requires manage on identityHub.identities. The row is kept with status unlinked, liveIdentityKey cleared, and unlinkedAt set. A later link creates a new identity id.',
         responses: {
           200: dataResponse(IdentitySchema),
           ...apiErrorResponses,
@@ -792,7 +823,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         summary: 'Sync applications from a catalog snapshot',
         operationId: 'identityHubSyncAppCatalog',
         description:
-          'Requires manage on identityHub.apps. Creates missing applications as disabled and updates source fields when the package name matches. appKind, releaseEligible, and deploymentProfile are stored together on application metadata. A package-name conflict answers 409 and writes nothing. Sync does not grant memberships and does not change a deployment release.',
+          'Requires manage on identityHub.apps. Creates missing applications as suspended and updates source fields when the package name matches. appKind, releaseEligible, and deploymentProfile are stored together on application metadata and, for appKind and releaseEligible, on the application columns. A package-name conflict answers 409 and writes nothing. Sync does not grant memberships and does not change a deployment release.',
         responses: {
           200: dataResponse(AppCatalogSyncResultSchema),
           ...apiErrorResponses,
@@ -894,10 +925,12 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         tags,
         summary: 'Update an application',
         operationId: 'identityHubUpdateApp',
-        description: 'Requires manage on identityHub.apps.',
+        description:
+          'Requires manage on identityHub.apps. A status change must follow the registry state machine. An illegal change answers 400 IDENTITY_HUB_INVALID_TRANSITION. The legacy status disabled is accepted as suspended.',
         responses: {
           200: dataResponse(AppSchema),
           ...apiErrorResponses,
+          400: apiErrorResponse(400),
           404: apiErrorResponse(404),
         },
       }),
@@ -912,6 +945,48 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
           ),
         }),
     );
+
+    for (const [verb, method, summary, operationId, description] of [
+      [
+        'suspend',
+        'suspend',
+        'Suspend an application',
+        'identityHubSuspendApp',
+        'Requires manage on identityHub.apps. Moves an active application to suspended. An illegal change answers 400 IDENTITY_HUB_INVALID_TRANSITION.',
+      ],
+      [
+        'retire',
+        'retire',
+        'Retire an application',
+        'identityHubRetireApp',
+        'Requires manage on identityHub.apps. Moves an active or suspended application to retiring, and a retiring application to retired. An illegal change answers 400 IDENTITY_HUB_INVALID_TRANSITION.',
+      ],
+    ] as const) {
+      router.post(
+        `/identityHub/apps/:appId/${verb}`,
+        appsManage,
+        describeRoute({
+          tags,
+          summary,
+          operationId,
+          description,
+          responses: {
+            200: dataResponse(AppSchema),
+            ...apiErrorResponses,
+            400: apiErrorResponse(400),
+            404: apiErrorResponse(404),
+          },
+        }),
+        apiValidator('param', AppParamsSchema),
+        async (context) =>
+          context.json({
+            data: await apps()[method](
+              readParam<{ appId: string }>(context).appId,
+              actorOf(context),
+            ),
+          }),
+      );
+    }
 
     router.get(
       '/identityHub/apps/:appId/deployments',
@@ -948,7 +1023,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         summary: 'Create an application deployment',
         operationId: 'identityHubCreateDeployment',
         description:
-          'Requires manage on identityHub.apps. One deployment is allowed for each environment of an application. The deployment id defaults to `{appId}-{environment}`.',
+          'Requires manage on identityHub.apps. One deployment is allowed for each environment of an application. environment is dev, test, staging, or prod. The deployment id defaults to `{appId}-{environment}`.',
         responses: {
           200: dataResponse(DeploymentSchema),
           ...apiErrorResponses,
@@ -999,10 +1074,12 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         tags,
         summary: 'Update an application deployment',
         operationId: 'identityHubUpdateDeployment',
-        description: 'Requires manage on identityHub.apps.',
+        description:
+          'Requires manage on identityHub.apps. environment is dev, test, staging, or prod. A status change must follow the registry state machine. An illegal change answers 400 IDENTITY_HUB_INVALID_TRANSITION.',
         responses: {
           200: dataResponse(DeploymentSchema),
           ...apiErrorResponses,
+          400: apiErrorResponse(400),
           404: apiErrorResponse(404),
           409: apiErrorResponse(409),
         },
@@ -1018,6 +1095,48 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
           ),
         }),
     );
+
+    for (const [verb, method, summary, operationId, description] of [
+      [
+        'suspend',
+        'suspend',
+        'Suspend a deployment',
+        'identityHubSuspendDeployment',
+        'Requires manage on identityHub.apps. Moves an active deployment to suspended. An illegal change answers 400 IDENTITY_HUB_INVALID_TRANSITION.',
+      ],
+      [
+        'retire',
+        'retire',
+        'Retire a deployment',
+        'identityHubRetireDeployment',
+        'Requires manage on identityHub.apps. Moves an active or suspended deployment to retiring, and a retiring deployment to retired. An illegal change answers 400 IDENTITY_HUB_INVALID_TRANSITION. The deployment row is kept.',
+      ],
+    ] as const) {
+      router.post(
+        `/identityHub/deployments/:deploymentId/${verb}`,
+        appsManage,
+        describeRoute({
+          tags,
+          summary,
+          operationId,
+          description,
+          responses: {
+            200: dataResponse(DeploymentSchema),
+            ...apiErrorResponses,
+            400: apiErrorResponse(400),
+            404: apiErrorResponse(404),
+          },
+        }),
+        apiValidator('param', DeploymentParamsSchema),
+        async (context) =>
+          context.json({
+            data: await deployments()[method](
+              readParam<{ deploymentId: string }>(context).deploymentId,
+              actorOf(context),
+            ),
+          }),
+      );
+    }
 
     router.post(
       '/identityHub/broker-accounts/:mappingId/disable',
@@ -1402,6 +1521,32 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         }),
     );
 
+    router.post(
+      '/identityHub/organizations/:organizationId/archive',
+      organizationsManage,
+      describeRoute({
+        tags,
+        summary: 'Archive an organization',
+        operationId: 'identityHubArchiveOrganization',
+        description:
+          'Requires manage on identityHub.organizations. Sets status to archived and does not delete the row. An archived organization cannot change status. An illegal change answers 400 IDENTITY_HUB_INVALID_TRANSITION.',
+        responses: {
+          200: dataResponse(OrganizationSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', OrganizationParamsSchema),
+      async (context) =>
+        context.json({
+          data: await organizations().archiveOrganization(
+            readParam<{ organizationId: string }>(context).organizationId,
+            actorOf(context),
+          ),
+        }),
+    );
+
     router.get(
       '/identityHub/departments',
       organizationsRead,
@@ -1498,6 +1643,32 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
           data: await organizations().updateDepartment(
             readParam<{ departmentId: string }>(context).departmentId,
             readJson(context),
+            actorOf(context),
+          ),
+        }),
+    );
+
+    router.post(
+      '/identityHub/departments/:departmentId/archive',
+      organizationsManage,
+      describeRoute({
+        tags,
+        summary: 'Archive a department',
+        operationId: 'identityHubArchiveDepartment',
+        description:
+          'Requires manage on identityHub.organizations. Sets status to archived and does not delete the row. An archived department cannot change status. An illegal change answers 400 IDENTITY_HUB_INVALID_TRANSITION.',
+        responses: {
+          200: dataResponse(DepartmentSchema),
+          ...apiErrorResponses,
+          400: apiErrorResponse(400),
+          404: apiErrorResponse(404),
+        },
+      }),
+      apiValidator('param', DepartmentParamsSchema),
+      async (context) =>
+        context.json({
+          data: await organizations().archiveDepartment(
+            readParam<{ departmentId: string }>(context).departmentId,
             actorOf(context),
           ),
         }),

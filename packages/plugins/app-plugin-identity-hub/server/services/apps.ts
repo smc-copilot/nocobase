@@ -8,12 +8,22 @@ import { generateDeploymentKey, hashDeploymentKey } from '../deployment-key.js';
 import { hubError } from '../errors.js';
 import type {
   ActorContext,
+  AppKind,
+  MembershipSource,
   MembershipStatus,
   Page,
   PageQuery,
-  RecordStatus,
+  RegistryStatus,
 } from '../model.js';
-import { isMembershipStatus, isRecordStatus, pageWindow } from '../model.js';
+import {
+  isAppKind,
+  isDeploymentEnvironment,
+  isMembershipSource,
+  isMembershipStatus,
+  normalizeRegistryStatus,
+  pageWindow,
+  readDeploymentEnvironment,
+} from '../model.js';
 import {
   blankToNull,
   iso,
@@ -21,11 +31,16 @@ import {
   readJson,
   str,
   strOrNull,
+  toBool,
   toDate,
   toDateOrNull,
   toInt,
   writeJson,
 } from '../rows.js';
+import {
+  initialRegistryStatus,
+  nextRegistryStatus,
+} from '../status-machine.js';
 import type { HubRuntime } from '../runtime.js';
 import { tables } from '../tables.js';
 import type { IdentityAuditLog } from './audit.js';
@@ -35,7 +50,10 @@ export interface AppInput {
   readonly appId: string;
   readonly displayName: string;
   readonly packageName?: string | null;
-  readonly status?: RecordStatus;
+  readonly appKind?: AppKind | null;
+  readonly repository?: string | null;
+  readonly releaseEligible?: boolean;
+  readonly status?: RegistryStatus | 'disabled';
   readonly owner?: string | null;
   readonly metadata?: Record<string, unknown> | null;
 }
@@ -47,7 +65,10 @@ export interface AppView {
   readonly sourcePath: string | null;
   readonly sourceVersion: string | null;
   readonly sourceCommit: string | null;
-  readonly status: RecordStatus;
+  readonly appKind: AppKind | null;
+  readonly repository: string | null;
+  readonly releaseEligible: boolean;
+  readonly status: RegistryStatus;
   readonly owner: string | null;
   readonly metadata: Record<string, unknown> | null;
   readonly createdAt: string;
@@ -64,7 +85,13 @@ export interface DeploymentInput {
   readonly redirectUris?: readonly string[] | null;
   readonly postLogoutRedirectUris?: readonly string[] | null;
   readonly releaseId?: string | null;
-  readonly status?: RecordStatus;
+  readonly currentReleaseId?: string | null;
+  readonly releaseEligible?: boolean;
+  readonly allowedHosts?: readonly string[] | null;
+  readonly allowedArtifactSources?: readonly string[] | null;
+  readonly identityMode?: string | null;
+  readonly configProfile?: string | null;
+  readonly status?: RegistryStatus | 'disabled';
   readonly metadata?: Record<string, unknown> | null;
 }
 
@@ -78,7 +105,13 @@ export interface DeploymentView {
   readonly redirectUris: readonly string[];
   readonly postLogoutRedirectUris: readonly string[];
   readonly releaseId: string | null;
-  readonly status: RecordStatus;
+  readonly currentReleaseId: string | null;
+  readonly releaseEligible: boolean;
+  readonly allowedHosts: readonly string[];
+  readonly allowedArtifactSources: readonly string[];
+  readonly identityMode: string | null;
+  readonly configProfile: string | null;
+  readonly status: RegistryStatus;
   readonly metadata: Record<string, unknown> | null;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -88,7 +121,7 @@ export interface GrantMembershipInput {
   readonly personId: string;
   readonly deploymentId: string;
   readonly status?: 'invited' | 'active';
-  readonly source?: string;
+  readonly source?: string | null;
   readonly validFrom?: string | null;
   readonly validTo?: string | null;
   readonly reason?: string | null;
@@ -116,6 +149,7 @@ export interface MembershipView {
   readonly deploymentId: string;
   readonly status: MembershipStatus;
   readonly source: string;
+  readonly actorId: string | null;
   readonly validFrom: string | null;
   readonly validTo: string | null;
   readonly revision: number;
@@ -156,7 +190,10 @@ export class AppRegistryService {
             sourcePath: null,
             sourceVersion: null,
             sourceCommit: null,
-            status: input.status ?? 'active',
+            appKind: this.appKindOf(input.appKind),
+            repository: this.repositoryOf(input.repository),
+            releaseEligible: input.releaseEligible ?? true,
+            status: initialRegistryStatus(input.status),
             owner: blankToNull(input.owner),
             metadata: writeJson(input.metadata ?? null),
             createdAt: now,
@@ -212,12 +249,28 @@ export class AppRegistryService {
       if (packageName && packageName !== current.packageName) {
         await assertPackageAvailable(connection, packageName, appId);
       }
+      const status =
+        input.status === undefined
+          ? current.status
+          : nextRegistryStatus(current.status, input.status);
       await connection.query
         .updateTable(tables.apps)
         .set({
           displayName: input.displayName?.trim() || current.displayName,
           packageName,
-          status: input.status ?? current.status,
+          appKind:
+            input.appKind === undefined
+              ? current.appKind
+              : this.appKindOf(input.appKind),
+          repository:
+            input.repository === undefined
+              ? current.repository
+              : this.repositoryOf(input.repository),
+          releaseEligible:
+            input.releaseEligible === undefined
+              ? current.releaseEligible
+              : input.releaseEligible,
+          status,
           owner:
             input.owner === undefined
               ? current.owner
@@ -304,6 +357,78 @@ export class AppRegistryService {
     }
     return toApp(row);
   }
+
+  public suspend(appId: string, actor?: ActorContext): Promise<AppView> {
+    return this.transition(appId, 'suspended', 'app.suspended', actor);
+  }
+
+  public async retire(appId: string, actor?: ActorContext): Promise<AppView> {
+    const current = await this.require(appId);
+    if (current.status === 'retired') return current;
+    const target: RegistryStatus =
+      current.status === 'retiring' ? 'retired' : 'retiring';
+    return this.transition(
+      appId,
+      target,
+      target === 'retired' ? 'app.retired' : 'app.retiring',
+      actor,
+    );
+  }
+
+  private async transition(
+    appId: string,
+    status: RegistryStatus,
+    action: string,
+    actor?: ActorContext,
+  ): Promise<AppView> {
+    const current = await this.require(appId);
+    const next = nextRegistryStatus(current.status, status);
+    if (next === current.status) return current;
+    return this.runtime.transaction(async (connection) => {
+      await connection.query
+        .updateTable(tables.apps)
+        .set({ status: next, updatedAt: this.runtime.now() })
+        .where('appId', '=', appId)
+        .execute();
+      await this.audit.append(
+        {
+          action,
+          actorId: actor?.actorId,
+          appId,
+          requestId: actor?.requestId,
+          entityType: 'app',
+          entityId: appId,
+          details: { status: next, previousStatus: current.status },
+        },
+        connection,
+      );
+      return this.require(appId, connection);
+    });
+  }
+
+  private appKindOf(value: AppKind | null | undefined): AppKind | null {
+    if (value == null) return null;
+    if (!isAppKind(value)) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_APP_KIND_INVALID',
+        'Application kind must be system, business, or demo.',
+      );
+    }
+    return value;
+  }
+
+  private repositoryOf(value: string | null | undefined): string | null {
+    const repository = blankToNull(value);
+    if (repository && repository.length > 512) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_REPOSITORY_TOO_LONG',
+        'A repository must be at most 512 characters.',
+      );
+    }
+    return repository;
+  }
 }
 
 export class DeploymentService {
@@ -325,14 +450,12 @@ export class DeploymentService {
         'An application needs an id.',
       );
     }
-    const environment = input.environment.trim();
-    if (!environment) {
-      throw hubError(
-        'INVALID_ARGUMENT',
-        'IDENTITY_HUB_DEPLOYMENT_ENVIRONMENT_REQUIRED',
-        'A deployment needs an environment.',
-      );
-    }
+    const environment = requireEnvironment(input.environment);
+    const releaseId = blankToNull(input.releaseId);
+    const currentReleaseId =
+      input.currentReleaseId === undefined
+        ? releaseId
+        : blankToNull(input.currentReleaseId);
     const deploymentId = deploymentIdOf(input.deploymentId, appId, environment);
     await this.apps.get(appId);
     try {
@@ -351,8 +474,20 @@ export class DeploymentService {
             postLogoutRedirectUris: writeJson(
               input.postLogoutRedirectUris ?? [],
             ),
-            releaseId: blankToNull(input.releaseId),
-            status: input.status ?? 'active',
+            releaseId,
+            currentReleaseId,
+            releaseEligible: input.releaseEligible ?? true,
+            allowedHosts: writeJson(input.allowedHosts ?? []),
+            allowedArtifactSources: writeJson(
+              input.allowedArtifactSources ?? [],
+            ),
+            identityMode: boundedText(input.identityMode, 64, 'identityMode'),
+            configProfile: boundedText(
+              input.configProfile,
+              128,
+              'configProfile',
+            ),
+            status: initialRegistryStatus(input.status),
             metadata: writeJson(input.metadata ?? null),
             apiKeyHash: null,
             createdAt: now,
@@ -394,14 +529,21 @@ export class DeploymentService {
     const environment =
       input.environment === undefined
         ? current.environment
-        : input.environment.trim();
-    if (!environment) {
-      throw hubError(
-        'INVALID_ARGUMENT',
-        'IDENTITY_HUB_DEPLOYMENT_ENVIRONMENT_REQUIRED',
-        'A deployment needs an environment.',
-      );
-    }
+        : requireEnvironment(input.environment);
+    const releaseId =
+      input.releaseId === undefined
+        ? current.releaseId
+        : blankToNull(input.releaseId);
+    const currentReleaseId =
+      input.currentReleaseId === undefined
+        ? input.releaseId === undefined
+          ? current.currentReleaseId
+          : releaseId
+        : blankToNull(input.currentReleaseId);
+    const status =
+      input.status === undefined
+        ? current.status
+        : nextRegistryStatus(current.status, input.status);
     try {
       return await this.runtime.transaction(async (connection) => {
         await connection.query
@@ -428,11 +570,29 @@ export class DeploymentService {
               input.postLogoutRedirectUris === undefined
                 ? writeJson(current.postLogoutRedirectUris)
                 : writeJson(input.postLogoutRedirectUris ?? []),
-            releaseId:
-              input.releaseId === undefined
-                ? current.releaseId
-                : blankToNull(input.releaseId),
-            status: input.status ?? current.status,
+            releaseId,
+            currentReleaseId,
+            releaseEligible:
+              input.releaseEligible === undefined
+                ? current.releaseEligible
+                : input.releaseEligible,
+            allowedHosts:
+              input.allowedHosts === undefined
+                ? writeJson(current.allowedHosts)
+                : writeJson(input.allowedHosts ?? []),
+            allowedArtifactSources:
+              input.allowedArtifactSources === undefined
+                ? writeJson(current.allowedArtifactSources)
+                : writeJson(input.allowedArtifactSources ?? []),
+            identityMode:
+              input.identityMode === undefined
+                ? current.identityMode
+                : boundedText(input.identityMode, 64, 'identityMode'),
+            configProfile:
+              input.configProfile === undefined
+                ? current.configProfile
+                : boundedText(input.configProfile, 128, 'configProfile'),
+            status,
             metadata:
               input.metadata === undefined
                 ? writeJson(current.metadata)
@@ -502,6 +662,65 @@ export class DeploymentService {
 
   public get(deploymentId: string): Promise<DeploymentView> {
     return this.require(deploymentId);
+  }
+
+  public suspend(
+    deploymentId: string,
+    actor?: ActorContext,
+  ): Promise<DeploymentView> {
+    return this.transition(
+      deploymentId,
+      'suspended',
+      'deployment.suspended',
+      actor,
+    );
+  }
+
+  public async retire(
+    deploymentId: string,
+    actor?: ActorContext,
+  ): Promise<DeploymentView> {
+    const current = await this.require(deploymentId);
+    if (current.status === 'retired') return current;
+    const target: RegistryStatus =
+      current.status === 'retiring' ? 'retired' : 'retiring';
+    return this.transition(
+      deploymentId,
+      target,
+      target === 'retired' ? 'deployment.retired' : 'deployment.retiring',
+      actor,
+    );
+  }
+
+  private async transition(
+    deploymentId: string,
+    status: RegistryStatus,
+    action: string,
+    actor?: ActorContext,
+  ): Promise<DeploymentView> {
+    const current = await this.require(deploymentId);
+    const next = nextRegistryStatus(current.status, status);
+    if (next === current.status) return current;
+    return this.runtime.transaction(async (connection) => {
+      await connection.query
+        .updateTable(tables.deployments)
+        .set({ status: next, updatedAt: this.runtime.now() })
+        .where('deploymentId', '=', deploymentId)
+        .execute();
+      await this.audit.append(
+        {
+          action,
+          actorId: actor?.actorId,
+          appId: current.appId,
+          requestId: actor?.requestId,
+          entityType: 'deployment',
+          entityId: deploymentId,
+          details: { status: next, previousStatus: current.status },
+        },
+        connection,
+      );
+      return this.require(deploymentId, connection);
+    });
   }
 
   public async findByApiKeyHash(
@@ -625,7 +844,7 @@ export class MembershipService {
           .updateTable(tables.memberships)
           .set({
             status,
-            source: input.source ?? existing.source,
+            source: membershipSource(input.source, existing.source),
             validFrom,
             validTo,
             revision,
@@ -646,7 +865,7 @@ export class MembershipService {
             personId: input.personId,
             deploymentId: input.deploymentId,
             status,
-            source: blankToNull(input.source) ?? 'manual',
+            source: membershipSource(input.source, 'manual'),
             validFrom,
             validTo,
             revision,
@@ -917,6 +1136,56 @@ function membershipInstant(
   return input ? new Date(input) : null;
 }
 
+function requireEnvironment(value: string): string {
+  const environment = value.trim();
+  if (!environment) {
+    throw hubError(
+      'INVALID_ARGUMENT',
+      'IDENTITY_HUB_DEPLOYMENT_ENVIRONMENT_REQUIRED',
+      'A deployment needs an environment.',
+    );
+  }
+  if (!isDeploymentEnvironment(environment)) {
+    throw hubError(
+      'INVALID_ARGUMENT',
+      'IDENTITY_HUB_DEPLOYMENT_ENVIRONMENT_INVALID',
+      'A deployment environment must be dev, test, staging, or prod.',
+    );
+  }
+  return environment;
+}
+
+function boundedText(
+  value: string | null | undefined,
+  max: number,
+  field: string,
+): string | null {
+  const text = blankToNull(value);
+  if (text && text.length > max) {
+    throw hubError(
+      'INVALID_ARGUMENT',
+      'IDENTITY_HUB_FIELD_TOO_LONG',
+      `${field} must be at most ${max} characters.`,
+    );
+  }
+  return text;
+}
+
+function membershipSource(
+  value: string | null | undefined,
+  fallback: string,
+): MembershipSource {
+  const source = blankToNull(value) ?? fallback;
+  if (!isMembershipSource(source)) {
+    throw hubError(
+      'INVALID_ARGUMENT',
+      'IDENTITY_HUB_MEMBERSHIP_SOURCE_INVALID',
+      'Membership source must be manual, group-rule, or migration.',
+    );
+  }
+  return source;
+}
+
 function deploymentIdOf(
   requested: string | undefined,
   appId: string,
@@ -942,6 +1211,7 @@ function deploymentIdOf(
 
 export function toApp(row: Record<string, unknown>): AppView {
   const status = str(row.status);
+  const appKind = strOrNull(row.appKind);
   return {
     appId: str(row.appId),
     displayName: str(row.displayName),
@@ -949,7 +1219,11 @@ export function toApp(row: Record<string, unknown>): AppView {
     sourcePath: strOrNull(row.sourcePath),
     sourceVersion: strOrNull(row.sourceVersion),
     sourceCommit: strOrNull(row.sourceCommit),
-    status: isRecordStatus(status) ? status : 'active',
+    appKind: appKind && isAppKind(appKind) ? appKind : null,
+    repository: strOrNull(row.repository),
+    releaseEligible:
+      row.releaseEligible == null ? true : toBool(row.releaseEligible),
+    status: normalizeRegistryStatus(status) ?? 'active',
     owner: strOrNull(row.owner),
     metadata: readJson<Record<string, unknown> | null>(row.metadata, null),
     createdAt: iso(toDate(row.createdAt)),
@@ -993,17 +1267,25 @@ async function assertPackageAvailable(
 
 function toDeployment(row: Record<string, unknown>): DeploymentView {
   const status = str(row.status);
+  const releaseId = strOrNull(row.releaseId);
   return {
     deploymentId: str(row.deploymentId),
     appId: str(row.appId),
-    environment: str(row.environment),
+    environment: readDeploymentEnvironment(str(row.environment)),
     publicOrigin: strOrNull(row.publicOrigin),
     oidcClientId: strOrNull(row.oidcClientId),
     issuer: strOrNull(row.issuer),
     redirectUris: readJson<string[]>(row.redirectUris, []),
     postLogoutRedirectUris: readJson<string[]>(row.postLogoutRedirectUris, []),
-    releaseId: strOrNull(row.releaseId),
-    status: isRecordStatus(status) ? status : 'active',
+    releaseId,
+    currentReleaseId: strOrNull(row.currentReleaseId) ?? releaseId,
+    releaseEligible:
+      row.releaseEligible == null ? true : toBool(row.releaseEligible),
+    allowedHosts: readJson<string[]>(row.allowedHosts, []),
+    allowedArtifactSources: readJson<string[]>(row.allowedArtifactSources, []),
+    identityMode: strOrNull(row.identityMode),
+    configProfile: strOrNull(row.configProfile),
+    status: normalizeRegistryStatus(status) ?? 'active',
     metadata: readJson<Record<string, unknown> | null>(row.metadata, null),
     createdAt: iso(toDate(row.createdAt)),
     updatedAt: iso(toDate(row.updatedAt)),
@@ -1018,6 +1300,7 @@ function toMembership(row: Record<string, unknown>): MembershipView {
     deploymentId: str(row.deploymentId),
     status: isMembershipStatus(status) ? status : 'invited',
     source: str(row.source),
+    actorId: strOrNull(row.updatedBy),
     validFrom: isoOrNull(toDateOrNull(row.validFrom)),
     validTo: isoOrNull(toDateOrNull(row.validTo)),
     revision: toInt(row.revision),
