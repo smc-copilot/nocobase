@@ -51,6 +51,7 @@ export async function seedExecution(
     readonly attempt?: number;
     readonly refs?: Record<string, unknown>;
     readonly nextAttemptAt?: Date | null;
+    readonly createdAt?: Date;
     readonly leaseExpiresAt?: Date | null;
     readonly leasedBy?: string | null;
     readonly operationId?: string;
@@ -117,7 +118,7 @@ export async function seedExecution(
       nextAttemptAt: options.nextAttemptAt ?? now,
       leaseExpiresAt: options.leaseExpiresAt ?? null,
       leasedBy: options.leasedBy ?? null,
-      createdAt: now,
+      createdAt: options.createdAt ?? now,
     })
     .execute();
   return operationId;

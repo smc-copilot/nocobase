@@ -26,6 +26,7 @@ const test = createDatabaseTest({
 function worker(
   database: Parameters<typeof buildExecutor>[0],
   script = scriptedReleases(),
+  batchSize?: number,
 ) {
   return {
     script,
@@ -33,6 +34,7 @@ function worker(
       database,
       executor: buildExecutor(database, script),
       now: () => now,
+      ...(batchSize === undefined ? {} : { batchSize }),
     }),
   };
 }
@@ -51,6 +53,46 @@ test('a future nextAttemptAt is left alone', async ({ database }) => {
   const run = worker(database);
   expect(await run.worker.tick()).toBe(0);
   expect(run.script.calls.deploy).toHaveLength(0);
+});
+
+/**
+ * STAB-05. Future rows that sort first must not fill a small batch and hide
+ * one due operation. A 10k-row backlog under CI load is BLOCKED in this workspace.
+ */
+test('a due operation is claimed ahead of earlier future rows', async ({
+  database,
+}) => {
+  const futureCount = 8;
+  for (let index = 0; index < futureCount; index += 1) {
+    await seedExecution(database, {
+      operationId: `future-${index}`,
+      nextAttemptAt: new Date(now.getTime() + 60_000),
+      createdAt: new Date(now.getTime() - (futureCount - index) * 1_000),
+    });
+  }
+  await seedExecution(database, {
+    operationId: 'due-1',
+    nextAttemptAt: now,
+    createdAt: now,
+  });
+  const run = worker(database, scriptedReleases(), 1);
+  expect(await run.worker.tick()).toBe(1);
+  expect(run.script.calls.deploy).toEqual([
+    expect.objectContaining({ idempotencyKey: 'due-1' }),
+  ]);
+  const states = await database
+    .connection()
+    .query.selectFrom('enterpriseDeploymentOperations')
+    .select(['operationId', 'state'])
+    .execute();
+  expect(states.find((row) => row.operationId === 'due-1')?.state).toBe(
+    'succeeded',
+  );
+  expect(
+    states
+      .filter((row) => row.operationId !== 'due-1')
+      .every((row) => row.state === 'pending'),
+  ).toBe(true);
 });
 
 test('an unexpired lease is left to its owner', async ({ database }) => {

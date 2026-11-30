@@ -1,9 +1,9 @@
 import type { DatabaseManager } from '@nocobase/db';
 import type { ReleasesEvent } from '@nocobase/app-plugin-releases/server';
 
-import { toDateOrNull } from '../rows.js';
 import { text } from '../rows.js';
 import { tables } from '../tables.js';
+import { selectDueRows } from './due-scan.js';
 import { DeploymentExecutor, signalFromReleasesEvent } from './executor.js';
 import type { HubSyncOutbox } from './outbox.js';
 
@@ -25,6 +25,7 @@ export class DeploymentWorker {
   private scanning = false;
   private readonly now: () => Date;
   private readonly intervalMs: number;
+  private readonly batchSize: number;
 
   public constructor(
     private readonly options: {
@@ -33,10 +34,13 @@ export class DeploymentWorker {
       readonly outbox?: HubSyncOutbox;
       readonly now?: () => Date;
       readonly intervalMs?: number;
+      /** How many due operations one tick claims. */
+      readonly batchSize?: number;
     },
   ) {
     this.now = options.now ?? (() => new Date());
     this.intervalMs = options.intervalMs ?? 5_000;
+    this.batchSize = options.batchSize ?? 20;
   }
 
   public start(events?: {
@@ -96,23 +100,16 @@ export class DeploymentWorker {
   }
 
   private async due(): Promise<string[]> {
-    const now = this.now();
-    const rows = await this.options.database
-      .connection()
-      .query.selectFrom(tables.operations)
-      .select(['operationId', 'nextAttemptAt', 'leaseExpiresAt'])
-      .where('state', 'in', [...SCAN_STATES])
-      .orderBy('createdAt', 'asc')
-      .limit(20)
-      .execute();
-    const ids: string[] = [];
-    for (const row of rows) {
-      const nextAttemptAt = toDateOrNull(row.nextAttemptAt);
-      const leaseExpiresAt = toDateOrNull(row.leaseExpiresAt);
-      if (nextAttemptAt && nextAttemptAt.getTime() > now.getTime()) continue;
-      if (leaseExpiresAt && leaseExpiresAt.getTime() > now.getTime()) continue;
-      ids.push(text(row.operationId));
-    }
-    return ids;
+    const rows = await selectDueRows(this.options.database, {
+      table: tables.operations,
+      columns: ['operationId'],
+      statusColumn: 'state',
+      statusValues: SCAN_STATES,
+      dueColumns: ['nextAttemptAt', 'leaseExpiresAt'],
+      orderBy: ['createdAt', 'operationId'],
+      limit: this.batchSize,
+      now: this.now(),
+    });
+    return rows.map((row) => text(row.operationId));
   }
 }

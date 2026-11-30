@@ -17,6 +17,7 @@ import {
   writeJson,
 } from '../rows.js';
 import { tables } from '../tables.js';
+import { selectDueRows } from './due-scan.js';
 import type {
   RuntimeWritebackDraft,
   RuntimeWritebackPayload,
@@ -147,35 +148,29 @@ export class HubSyncOutbox {
     );
   }
 
-  /** Delivers due pending rows. A missing writer leaves them pending. */
+  /**
+   * Delivers pending rows whose `nextAttemptAt` is null or already due.
+   * Future rows stay out of the batch. A missing writer leaves due rows pending.
+   */
   public async deliverDue(limit = 20): Promise<{
     readonly attempted: number;
     readonly delivered: number;
   }> {
-    const now = this.now();
-    const rows = await this.options.database
-      .connection()
-      .query.selectFrom(tables.outbox)
-      .selectAll()
-      .where('status', '=', 'pending')
-      .orderBy('createdAt', 'asc')
-      .limit(limit)
-      .execute();
-    let attempted = 0;
+    const rows = await selectDueRows(this.options.database, {
+      table: tables.outbox,
+      statusColumn: 'status',
+      statusValues: ['pending'],
+      dueColumns: ['nextAttemptAt'],
+      orderBy: ['createdAt', 'outboxId'],
+      limit,
+      now: this.now(),
+    });
     let delivered = 0;
     for (const row of rows) {
-      const record = decode(row);
-      if (
-        record.nextAttemptAt &&
-        record.nextAttemptAt.getTime() > now.getTime()
-      ) {
-        continue;
-      }
-      attempted += 1;
-      const result = await this.deliverRecord(record, false);
+      const result = await this.deliverRecord(decode(row), false);
       if (result.status === 'delivered') delivered += 1;
     }
-    return { attempted, delivered };
+    return { attempted: rows.length, delivered };
   }
 
   /**

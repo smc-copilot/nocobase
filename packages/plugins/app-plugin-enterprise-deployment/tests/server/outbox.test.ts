@@ -141,6 +141,58 @@ test('a stale snapshot is not retried', async ({ database }) => {
   expect(row?.nextAttemptAt).toBeNull();
 });
 
+/**
+ * STAB-05. Future rows that sort first must not fill a small batch and hide
+ * one due row. A 10k-row backlog under CI load is BLOCKED in this workspace.
+ */
+test('a due outbox row is claimed ahead of earlier future rows', async ({
+  database,
+}) => {
+  await seedExecution(database);
+  const seen: string[] = [];
+  let clock = now.getTime();
+  const outbox = new HubSyncOutbox({
+    database,
+    now: () => new Date(clock),
+    writer: {
+      async writeRuntime(payload) {
+        seen.push(payload.eventType);
+      },
+    },
+  });
+  const futureCount = 8;
+  for (let index = 0; index < futureCount; index += 1) {
+    clock = now.getTime() - (futureCount - index) * 1_000;
+    const queued = await outbox.enqueue(database.connection(), {
+      ...draft(),
+      eventType: `runtime.future-${index}`,
+    });
+    await database
+      .connection()
+      .query.updateTable('enterpriseDeploymentHubSyncOutbox')
+      .set({ nextAttemptAt: new Date(now.getTime() + 60_000) })
+      .where('outboxId', '=', queued.outboxId)
+      .execute();
+  }
+  clock = now.getTime();
+  const due = await outbox.enqueue(database.connection(), {
+    ...draft(),
+    eventType: 'runtime.due',
+  });
+  const result = await outbox.deliverDue(1);
+  expect(result).toEqual({ attempted: 1, delivered: 1 });
+  expect(seen).toEqual(['runtime.due']);
+  const stored = await rows(database);
+  expect(stored.find((row) => row.outboxId === due.outboxId)?.status).toBe(
+    'delivered',
+  );
+  const futures = stored.filter((row) => row.outboxId !== due.outboxId);
+  expect(futures).toHaveLength(futureCount);
+  expect(
+    futures.every((row) => row.status === 'pending' && row.attempt === 0),
+  ).toBe(true);
+});
+
 test('a secret-like field is omitted from the stored payload', async ({
   database,
 }) => {
