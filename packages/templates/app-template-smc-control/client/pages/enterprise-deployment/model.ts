@@ -20,7 +20,10 @@ export interface DeploymentOperation {
   readonly actorId: string | null;
   readonly createdAt: string;
   readonly externalRefs: Readonly<Record<string, unknown>>;
-  readonly error: { readonly reason: string } | null;
+  readonly error: {
+    readonly reason: string;
+    readonly retryable?: boolean;
+  } | null;
 }
 
 export interface PublisherAssignment {

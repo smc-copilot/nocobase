@@ -149,6 +149,21 @@ export default function EnterpriseDeploymentDetailPage(): ReactElement {
   };
 
   const recover = (operationId: string) => {
+    setNotice(undefined);
+    void api
+      .request({
+        method: 'POST',
+        path: `enterpriseDeployment/operations/${operationId}/reconcile`,
+        headers: { 'idempotency-key': createUuid() },
+        json: { reason: 'manual recovery' },
+      })
+      .then(
+        () => setNotice('recovered'),
+        (caught: unknown) => setError(caught),
+      );
+  };
+
+  const retry = (operationId: string) => {
     if (!binding) return;
     setNotice(undefined);
     void api
@@ -158,11 +173,11 @@ export default function EnterpriseDeploymentDetailPage(): ReactElement {
         headers: { 'idempotency-key': createUuid() },
         json: {
           expectedRevision: binding.lifecycleRevision,
-          reason: 'manual recovery',
+          reason: 'safe retry',
         },
       })
       .then(
-        () => setNotice('recovered'),
+        () => setNotice('retried'),
         (caught: unknown) => setError(caught),
       );
   };
@@ -320,6 +335,15 @@ export default function EnterpriseDeploymentDetailPage(): ReactElement {
                     <TableCell>{operation.error?.reason ?? '—'}</TableCell>
                     <TableCell>{operation.attempt}</TableCell>
                     <TableCell>
+                      {operate.can && operation.error?.retryable ? (
+                        <Button
+                          type='button'
+                          variant='outline'
+                          onClick={() => retry(operation.operationId)}
+                        >
+                          {t('enterpriseDeployment.actions.retry')}
+                        </Button>
+                      ) : null}
                       {manage.can && operation.state === 'needsReview' ? (
                         <Button
                           type='button'

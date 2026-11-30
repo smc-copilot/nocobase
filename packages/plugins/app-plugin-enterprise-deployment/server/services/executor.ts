@@ -6,9 +6,12 @@ import { deploymentError } from '../errors.js';
 import {
   ACTIVE_OPERATION_STATES,
   canTransition,
+  inferSideEffectState,
+  isOrdinaryRetryable,
   type HubPolicySnapshot,
   type OperationState,
   type OperationView,
+  type SideEffectState,
 } from '../model.js';
 import {
   iso,
@@ -215,7 +218,7 @@ export class DeploymentExecutor {
         'RELEASE_EXECUTION_FAILED',
         'release',
         undefined,
-        { matchOwner: false },
+        { matchOwner: false, sideEffectState: 'cleared' },
       );
       return;
     }
@@ -657,6 +660,7 @@ export class DeploymentExecutor {
         'RELEASE_EXECUTION_FAILED',
         'release',
         runtime,
+        { sideEffectState: 'cleared' },
       );
     }
     const runtime = await this.lifecycle().runtimeStatus(deployment.appId);
@@ -674,7 +678,13 @@ export class DeploymentExecutor {
   ): Promise<OperationView> {
     const verdict = runtimeVerdict(operation.type, runtime);
     if (!deploymentSucceeded || verdict === 'failed') {
-      return this.fail(operation, 'RELEASE_EXECUTION_FAILED', 'runtime');
+      return this.fail(
+        operation,
+        'RELEASE_EXECUTION_FAILED',
+        'runtime',
+        undefined,
+        { sideEffectState: verdict === 'failed' ? 'cleared' : 'unknown' },
+      );
     }
     if (verdict === 'unknown') {
       return this.needsReview(operation, 'HOST_RESULT_UNKNOWN');
@@ -1007,7 +1017,10 @@ export class DeploymentExecutor {
     reason: string,
     step: string,
     runtime?: ReleaseRuntimeSnapshot | null,
-    options?: { readonly matchOwner?: boolean },
+    options?: {
+      readonly matchOwner?: boolean;
+      readonly sideEffectState?: SideEffectState;
+    },
   ): Promise<OperationView> {
     const current = await this.load(operation.operationId);
     if (!current || TERMINAL.has(current.state)) {
@@ -1030,6 +1043,8 @@ export class DeploymentExecutor {
       reason,
       runtime === undefined ? null : runtime,
     );
+    const sideEffectState =
+      options?.sideEffectState ?? inferSideEffectState(current, step);
     const saved = await this.persist(
       operation,
       {
@@ -1040,6 +1055,10 @@ export class DeploymentExecutor {
         nextAttemptAt: null,
         leasedBy: null,
         leaseExpiresAt: null,
+        externalRefs: {
+          ...current.externalRefs,
+          sideEffectState,
+        },
       },
       writeback,
       options,
@@ -1071,6 +1090,10 @@ export class DeploymentExecutor {
         nextAttemptAt: new Date(this.now().getTime() + delay),
         leasedBy: null,
         leaseExpiresAt: null,
+        externalRefs: {
+          ...operation.externalRefs,
+          sideEffectState: 'unknown',
+        },
       },
       writeback,
     );
@@ -1511,7 +1534,7 @@ function decode(row: Record<string, unknown>): OperationRecord {
 }
 
 function toView(row: OperationRecord): OperationView {
-  const retryable = row.state === 'failed' || row.state === 'needsReview';
+  const retryable = isOrdinaryRetryable(row.state, row.externalRefs);
   return {
     operationId: row.operationId,
     bindingId: row.bindingId,

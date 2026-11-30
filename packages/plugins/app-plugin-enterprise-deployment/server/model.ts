@@ -47,7 +47,77 @@ export const ACTIVE_OPERATION_STATES = [
   'waitingApproval',
 ] as const;
 
-export const RETRYABLE_OPERATION_STATES = ['failed', 'needsReview'] as const;
+/**
+ * Ordinary retry accepts only a confirmed failure. `needsReview` is an
+ * unknown result and goes through reconcile, which does not redeploy.
+ */
+export const RETRYABLE_OPERATION_STATES = ['failed'] as const;
+
+/**
+ * Evidence that a failed attempt left no remaining change, or that the
+ * change is safe to repeat. Missing and `unknown` are not retryable.
+ */
+export const SAFE_SIDE_EFFECT_STATES = [
+  'none',
+  'cleared',
+  'idempotent',
+] as const;
+export type SafeSideEffectState = (typeof SAFE_SIDE_EFFECT_STATES)[number];
+export type SideEffectState = SafeSideEffectState | 'unknown';
+
+export function isSafeSideEffectState(
+  value: unknown,
+): value is SafeSideEffectState {
+  return (
+    typeof value === 'string' &&
+    (SAFE_SIDE_EFFECT_STATES as readonly string[]).includes(value)
+  );
+}
+
+export function isOrdinaryRetryable(
+  state: string,
+  externalRefs: Readonly<Record<string, unknown>> | null | undefined,
+): boolean {
+  return (
+    state === 'failed' && isSafeSideEffectState(externalRefs?.sideEffectState)
+  );
+}
+
+/**
+ * A failure observed before any deployment call is `none`. A deployment id
+ * plus a completed failure step is `cleared`. A call that was in flight is
+ * `unknown` and must be reconciled.
+ */
+export function inferSideEffectState(
+  operation: {
+    readonly step: string;
+    readonly externalRefs: Readonly<Record<string, unknown>>;
+  },
+  failureStep: string,
+): SideEffectState {
+  const marked = operation.externalRefs.sideEffectState;
+  if (marked === 'unknown' || marked === 'applied') return 'unknown';
+  if (isSafeSideEffectState(marked) && operation.step !== 'calling-releases') {
+    return marked;
+  }
+  if (
+    operation.step === 'calling-releases' ||
+    failureStep === 'calling-releases'
+  ) {
+    return 'unknown';
+  }
+  const sawDeployment =
+    typeof operation.externalRefs.releasesDeploymentId === 'string' &&
+    operation.externalRefs.releasesDeploymentId.length > 0;
+  if (
+    sawDeployment &&
+    (failureStep === 'release' || failureStep === 'runtime')
+  ) {
+    return 'cleared';
+  }
+  if (sawDeployment) return 'unknown';
+  return 'none';
+}
 
 /** Types this release executes. The others return OPERATION_TYPE_NOT_SUPPORTED. */
 export const EXECUTABLE_OPERATION_TYPES = [
@@ -79,8 +149,8 @@ const OPERATION_TRANSITIONS: Readonly<
     'needsReview',
   ],
   waitingApproval: ['running', 'failed', 'cancelled'],
-  needsReview: ['running', 'succeeded', 'failed', 'pending', 'cancelled'],
-  failed: ['pending'],
+  needsReview: ['running', 'succeeded', 'failed', 'cancelled'],
+  failed: [],
   succeeded: [],
   cancelled: [],
 };
@@ -224,6 +294,11 @@ export interface CreateOperationInput {
 
 export interface RetryOperationInput {
   readonly expectedRevision: number;
+  readonly reason: string;
+}
+
+/** Reason only. The caller cannot submit the result reconcile should find. */
+export interface ReconcileOperationInput {
   readonly reason: string;
 }
 

@@ -45,6 +45,7 @@ import {
   OperationSchema,
   PublisherAssignmentSchema,
   PublisherParamsSchema,
+  ReconcileBodySchema,
   RetryBodySchema,
 } from './schemas.js';
 
@@ -444,20 +445,20 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
       operate,
       describeRoute({
         tags,
-        summary: 'Retry a failed or needsReview operation',
+        summary: 'Retry a failed operation with a safe side-effect state',
         operationId: 'enterpriseDeploymentRetryOperation',
         description:
-          'Requires enterpriseDeployment operate. A needsReview operation also requires manage, because recovering an unknown host result is an administrator action. Moves the operation back to pending and increments attempt. Keeps the same operationId.',
+          'Requires enterpriseDeployment operate. Inserts a new pending attempt and leaves the failed row unchanged. Rejects needsReview, running, succeeded, and a failure whose side-effect state is not safe. needsReview uses reconcile.',
         responses: {
           202: dataResponse(OperationSchema, 'Accepted.'),
           400: apiErrorResponse(
             400,
-            'The operation is not failed or needsReview.',
+            'The operation is not a failed attempt that can be retried.',
           ),
           404: apiErrorResponse(404),
           409: apiErrorResponse(
             409,
-            'Revision conflict, an active write, or an Idempotency-Key payload mismatch.',
+            'The failure is not safe to retry, the revision conflicts, another attempt is active, or the Idempotency-Key payload mismatches.',
           ),
           ...apiErrorResponses,
         },
@@ -470,22 +471,6 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
           operationId: string;
         };
         const body = context.req.valid('json');
-        const current = await service().getOperation(operationId);
-        if (current.state === 'needsReview') {
-          const userId = context.get('auth')?.user?.id;
-          const target = await resolveTarget(context, service());
-          const allowed = userId
-            ? await access().allows({ userId, action: 'manage', ...target })
-            : false;
-          if (!allowed) {
-            throw deploymentError(
-              'PERMISSION_DENIED',
-              'ENTERPRISE_DEPLOYMENT_ACCESS_REQUIRED',
-              'Recovering an unknown operation requires manage.',
-              { action: 'manage' },
-            );
-          }
-        }
         const data = await service().retryOperation(
           actorOf(context),
           operationId,
@@ -493,6 +478,48 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
           headerKey(context),
         );
         enqueue(container, data.operationId, data.state);
+        return context.json({ data }, 202);
+      },
+    );
+
+    router.post(
+      '/enterpriseDeployment/operations/:operationId/reconcile',
+      manage,
+      describeRoute({
+        tags,
+        summary: 'Reconcile a needsReview operation',
+        operationId: 'enterpriseDeploymentReconcileOperation',
+        description:
+          'Requires enterpriseDeployment manage. Queues a read-back of an existing execution. Does not insert an attempt and does not redeploy. When no execution id is stored, returns RESULT_UNKNOWN and leaves the row unchanged.',
+        responses: {
+          202: dataResponse(OperationSchema, 'Accepted.'),
+          400: apiErrorResponse(
+            400,
+            'The operation is not needsReview, or the host result is unknown and cannot be read back.',
+          ),
+          404: apiErrorResponse(404),
+          409: apiErrorResponse(
+            409,
+            'The Idempotency-Key was already used with a different payload.',
+          ),
+          ...apiErrorResponses,
+        },
+      }),
+      apiValidator('param', OperationParamsSchema),
+      apiValidator('header', IdempotencyHeaderSchema),
+      apiValidator('json', ReconcileBodySchema),
+      async (context) => {
+        const { operationId } = context.req.valid('param') as {
+          operationId: string;
+        };
+        const body = context.req.valid('json');
+        const data = await service().reconcileOperation(
+          actorOf(context),
+          operationId,
+          body,
+          headerKey(context),
+        );
+        enqueueReconcile(container, data.operationId, data.step);
         return context.json({ data }, 202);
       },
     );
@@ -507,6 +534,20 @@ function enqueue(
   state: string,
 ): void {
   if (state !== 'pending') return;
+  if (!container.has(enterpriseDeploymentExecutorToken)) return;
+  void container
+    .resolve(enterpriseDeploymentExecutorToken)
+    .execute(operationId)
+    .catch(() => undefined);
+}
+
+/** Reads the existing execution back. It does not start a new host deploy. */
+function enqueueReconcile(
+  container: AppPluginApplication['container'],
+  operationId: string,
+  step: string,
+): void {
+  if (step !== 'reconcileQueued') return;
   if (!container.has(enterpriseDeploymentExecutorToken)) return;
   void container
     .resolve(enterpriseDeploymentExecutorToken)

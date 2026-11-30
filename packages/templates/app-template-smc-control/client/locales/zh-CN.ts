@@ -113,6 +113,7 @@ const zhCN: AppResource = {
       assign: '分配发布人',
       create: '创建绑定',
       recover: '恢复',
+      retry: '重试',
     },
     notices: {
       deploy: '已提交部署。',
@@ -122,6 +123,7 @@ const zhCN: AppResource = {
       assign: '已分配发布人。',
       created: '已提交绑定。',
       recovered: '已提交恢复。',
+      retried: '已提交重试。',
     },
     form: {
       releaseId: '发布版本 ID',

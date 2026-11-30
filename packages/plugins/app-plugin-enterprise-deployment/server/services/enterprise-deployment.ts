@@ -14,6 +14,8 @@ import {
   PUBLISHER_ASSIGNMENT_ROLES,
   RETRYABLE_OPERATION_STATES,
   isExecutableOperationType,
+  isOrdinaryRetryable,
+  isSafeSideEffectState,
   type AdoptDryRunView,
   type AdoptInput,
   type BindingStatus,
@@ -29,6 +31,7 @@ import {
   type Page,
   type PublisherAssignmentRole,
   type PublisherAssignmentView,
+  type ReconcileOperationInput,
   type RetryOperationInput,
 } from '../model.js';
 import {
@@ -114,7 +117,8 @@ interface OperationRow {
  * Bindings and operations. Writes are idempotent, compare-and-swap on
  * `lifecycleRevision`, and serialized to one active write per binding.
  * Confirmed adopt stays `needsReview`. Lifecycle operations are queued
- * `pending` for the executor. Unsupported types are rejected.
+ * `pending` for the executor. A safe retry inserts a new attempt and leaves
+ * the failed row unchanged. Unsupported types are rejected.
  */
 export class EnterpriseDeploymentService {
   private readonly ids: () => string;
@@ -595,15 +599,150 @@ export class EnterpriseDeploymentService {
       expectedRevision: input.expectedRevision,
       reason: input.reason,
     });
-    const current = await this.findOperation(operationId);
-    if (!current) {
+    const loaded = await this.findOperation(operationId);
+    if (!loaded) {
       throw deploymentError(
         'NOT_FOUND',
         'OPERATION_NOT_FOUND',
         'The deployment operation was not found.',
       );
     }
-    return this.serializer.exclusive(`binding:${current.bindingId}`, () =>
+    try {
+      return await this.serializer.exclusive(
+        `binding:${loaded.bindingId}`,
+        () =>
+          this.options.database.transaction(async (connection) => {
+            const current = await this.findOperation(operationId, connection);
+            if (!current) {
+              throw deploymentError(
+                'NOT_FOUND',
+                'OPERATION_NOT_FOUND',
+                'The deployment operation was not found.',
+              );
+            }
+            this.assertRetryable(current);
+            const existing = await this.findIdempotent(
+              current.bindingId,
+              current.type,
+              idempotencyKey,
+              connection,
+            );
+            if (existing) {
+              if (existing.operationId === current.operationId) {
+                throw deploymentError(
+                  'ABORTED',
+                  'IDEMPOTENCY_PAYLOAD_MISMATCH',
+                  'Use a new Idempotency-Key for the retry attempt.',
+                );
+              }
+              return this.replay(existing, hash);
+            }
+            const child = await this.findAttemptChild(
+              current.bindingId,
+              current.operationId,
+              connection,
+            );
+            if (child) {
+              if (child.idempotencyKey === idempotencyKey) {
+                return this.replay(child, hash);
+              }
+              throw deploymentError(
+                'FAILED_PRECONDITION',
+                'OPERATION_NOT_RETRYABLE',
+                'A newer attempt already exists. Retry that attempt.',
+                { latestOperationId: child.operationId },
+              );
+            }
+            const binding = await this.requireBinding(
+              current.bindingId,
+              connection,
+            );
+            this.assertNoActive(
+              await this.findActive(current.bindingId, connection),
+            );
+            this.assertRevision(
+              binding.lifecycleRevision,
+              input.expectedRevision,
+            );
+            const now = this.now();
+            const nextRevision = binding.lifecycleRevision + 1;
+            await connection.query
+              .updateTable(tables.bindings)
+              .set({ lifecycleRevision: nextRevision, updatedAt: now })
+              .where('bindingId', '=', current.bindingId)
+              .where('lifecycleRevision', '=', binding.lifecycleRevision)
+              .execute();
+            const nextOperationId = this.ids();
+            await connection.query
+              .insertInto(tables.operations)
+              .values({
+                operationId: nextOperationId,
+                bindingId: current.bindingId,
+                type: current.type,
+                idempotencyKey,
+                payloadHash: hash,
+                desiredRevision: input.expectedRevision,
+                state: 'pending',
+                step: 'retryQueued',
+                attempt: current.attempt + 1,
+                externalRefs: writeJson({
+                  ...attemptIntentRefs(current.externalRefs),
+                  previousAttemptId: current.operationId,
+                  attemptNo: current.attempt + 1,
+                  retryReason: input.reason,
+                }),
+                lastErrorReason: null,
+                actorId: actor.actorId,
+                traceId: createTraceId(actor.traceId),
+                nextAttemptAt: now,
+                createdAt: now,
+                finishedAt: null,
+                leasedBy: null,
+                leaseExpiresAt: null,
+                leaseGeneration: 0,
+              })
+              .execute();
+            return toOperation(
+              await this.requireOperation(nextOperationId, connection),
+            );
+          }),
+      );
+    } catch (error) {
+      if (!isUniqueConstraintViolation(error)) throw error;
+      const raced = await this.findIdempotent(
+        loaded.bindingId,
+        loaded.type,
+        idempotencyKey,
+        this.connection(),
+      );
+      if (raced && raced.operationId !== loaded.operationId) {
+        return this.replay(raced, hash);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Queues a read-back of a needsReview operation. It does not insert an
+   * attempt and it does not call the host to deploy again. Without an
+   * execution id to read, the caller gets RESULT_UNKNOWN and the row stays.
+   */
+  public async reconcileOperation(
+    actor: Actor,
+    operationId: string,
+    input: ReconcileOperationInput,
+    idempotencyKey: string,
+  ): Promise<OperationView> {
+    const hash = payloadHash({ reason: input.reason });
+    const loaded = await this.findOperation(operationId);
+    if (!loaded) {
+      throw deploymentError(
+        'NOT_FOUND',
+        'OPERATION_NOT_FOUND',
+        'The deployment operation was not found.',
+      );
+    }
+    return this.serializer.exclusive(`binding:${loaded.bindingId}`, () =>
       this.options.database.transaction(async (connection) => {
         const current = await this.findOperation(operationId, connection);
         if (!current) {
@@ -613,21 +752,12 @@ export class EnterpriseDeploymentService {
             'The deployment operation was not found.',
           );
         }
-        if (
-          !RETRYABLE_OPERATION_STATES.includes(
-            current.state as (typeof RETRYABLE_OPERATION_STATES)[number],
-          )
-        ) {
-          throw deploymentError(
-            'FAILED_PRECONDITION',
-            'OPERATION_NOT_RETRYABLE',
-            'Only a failed or needsReview operation can be retried.',
-          );
-        }
         const previousKey = textOrNull(
-          current.externalRefs.retryIdempotencyKey,
+          current.externalRefs.reconcileIdempotencyKey,
         );
-        const previousHash = textOrNull(current.externalRefs.retryPayloadHash);
+        const previousHash = textOrNull(
+          current.externalRefs.reconcilePayloadHash,
+        );
         if (previousKey === idempotencyKey) {
           if (previousHash !== hash) {
             throw deploymentError(
@@ -638,37 +768,37 @@ export class EnterpriseDeploymentService {
           }
           return toOperation(current);
         }
-        const binding = await this.requireBinding(
-          current.bindingId,
-          connection,
+        if (current.state !== 'needsReview') {
+          throw deploymentError(
+            'FAILED_PRECONDITION',
+            'OPERATION_NOT_RECONCILABLE',
+            'Only a needsReview operation can be reconciled. Reconcile does not redeploy.',
+            { state: current.state },
+          );
+        }
+        const deploymentId = textOrNull(
+          current.externalRefs.releasesDeploymentId,
         );
-        this.assertNoActive(
-          await this.findActive(current.bindingId, connection, operationId),
-        );
-        this.assertRevision(binding.lifecycleRevision, input.expectedRevision);
+        const requestId = textOrNull(current.externalRefs.releasesRequestId);
+        if (!deploymentId && !requestId) {
+          throw deploymentError(
+            'FAILED_PRECONDITION',
+            'RESULT_UNKNOWN',
+            'The host result is unknown and there is no execution to read back. Reconcile will not redeploy.',
+            { operationId: current.operationId, guidance: 'RESULT_UNKNOWN' },
+          );
+        }
         const now = this.now();
-        const nextRevision = binding.lifecycleRevision + 1;
-        await connection.query
-          .updateTable(tables.bindings)
-          .set({ lifecycleRevision: nextRevision, updatedAt: now })
-          .where('bindingId', '=', current.bindingId)
-          .where('lifecycleRevision', '=', binding.lifecycleRevision)
-          .execute();
         const externalRefs = {
           ...current.externalRefs,
-          retryIdempotencyKey: idempotencyKey,
-          retryPayloadHash: hash,
-          retryReason: input.reason,
+          reconcileIdempotencyKey: idempotencyKey,
+          reconcilePayloadHash: hash,
+          reconcileReason: input.reason,
         };
         await connection.query
           .updateTable(tables.operations)
           .set({
-            attempt: current.attempt + 1,
-            state: 'pending',
-            step: 'retryQueued',
-            desiredRevision: input.expectedRevision,
-            lastErrorReason: null,
-            finishedAt: null,
+            step: 'reconcileQueued',
             nextAttemptAt: now,
             leasedBy: null,
             leaseExpiresAt: null,
@@ -677,6 +807,7 @@ export class EnterpriseDeploymentService {
             traceId: createTraceId(actor.traceId),
           })
           .where('operationId', '=', operationId)
+          .where('state', '=', 'needsReview')
           .execute();
         return toOperation(
           await this.requireOperation(operationId, connection),
@@ -1061,6 +1192,39 @@ export class EnterpriseDeploymentService {
     }
   }
 
+  private assertRetryable(current: OperationRow): void {
+    if (current.state === 'needsReview') {
+      throw deploymentError(
+        'FAILED_PRECONDITION',
+        'OPERATION_NOT_RETRYABLE',
+        'A needsReview operation is reconciled, not retried.',
+        { state: current.state },
+      );
+    }
+    if (
+      !RETRYABLE_OPERATION_STATES.includes(
+        current.state as (typeof RETRYABLE_OPERATION_STATES)[number],
+      )
+    ) {
+      throw deploymentError(
+        'FAILED_PRECONDITION',
+        'OPERATION_NOT_RETRYABLE',
+        'Only a failed operation can be retried.',
+        { state: current.state },
+      );
+    }
+    if (!isSafeSideEffectState(current.externalRefs.sideEffectState)) {
+      throw deploymentError(
+        'ABORTED',
+        'RETRY_NOT_SAFE',
+        'This failure has no safe side-effect state, so it cannot be retried.',
+        {
+          sideEffectState: current.externalRefs.sideEffectState ?? null,
+        },
+      );
+    }
+  }
+
   private assertNoActive(active: { operationId: string } | undefined): void {
     if (!active) return;
     throw deploymentError(
@@ -1224,6 +1388,29 @@ export class EnterpriseDeploymentService {
     const row = await selected.executeTakeFirst();
     if (!row) return undefined;
     return { operationId: text((row as { operationId: unknown }).operationId) };
+  }
+
+  private async findAttemptChild(
+    bindingId: string,
+    previousAttemptId: string,
+    connection: DatabaseConnection,
+  ): Promise<OperationRow | undefined> {
+    const rows = await connection.query
+      .selectFrom(tables.operations)
+      .selectAll()
+      .where('bindingId', '=', bindingId)
+      .execute();
+    let child: OperationRow | undefined;
+    for (const raw of rows) {
+      const row = decodeOperation(raw);
+      if (
+        textOrNull(row.externalRefs.previousAttemptId) !== previousAttemptId
+      ) {
+        continue;
+      }
+      if (!child || row.attempt >= child.attempt) child = row;
+    }
+    return child;
   }
 
   private async findOperation(
@@ -1445,7 +1632,7 @@ function decodeOperation(row: Record<string, unknown>): OperationRow {
 }
 
 function toOperation(row: OperationRow): OperationView {
-  const retryable = row.state === 'failed' || row.state === 'needsReview';
+  const retryable = isOrdinaryRetryable(row.state, row.externalRefs);
   return {
     operationId: row.operationId,
     bindingId: row.bindingId,
@@ -1464,6 +1651,27 @@ function toOperation(row: OperationRow): OperationView {
     finishedAt: isoOrNull(row.finishedAt),
     nextAttemptAt: isoOrNull(row.nextAttemptAt),
   };
+}
+
+const ATTEMPT_INTENT_KEYS = [
+  'type',
+  'releaseId',
+  'deploymentId',
+  'rollbackToDeploymentId',
+  'fromDeploymentId',
+  'checksum',
+  'sourceCommit',
+] as const;
+
+/** Target facts copied onto a new attempt. Execution ids and leases stay behind. */
+function attemptIntentRefs(
+  refs: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const intent: Record<string, unknown> = {};
+  for (const key of ATTEMPT_INTENT_KEYS) {
+    if (refs[key] !== undefined) intent[key] = refs[key];
+  }
+  return intent;
 }
 
 /** Copies the release the operation names so the managed gate can match it. */

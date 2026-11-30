@@ -219,27 +219,3 @@ test('AC-E08 AC-E09 create is pending, replayed, and single-writer', async ({
     ),
   ).rejects.toMatchObject({ reason: 'BINDING_OPERATION_ACTIVE' });
 });
-
-test('retry queues a failed operation again and increments attempt', async ({
-  database,
-}) => {
-  await seedExecution(database, {
-    state: 'failed',
-    step: 'release',
-    attempt: 1,
-  });
-  const service = new EnterpriseDeploymentService({
-    database,
-    releases: unconfiguredReleasesPort(),
-    hub: unconfiguredHubRegistry(),
-  });
-  const retried = await service.retryOperation(
-    { actorId: 'publisher-1' },
-    'op-1',
-    { expectedRevision: 1, reason: 'try again' },
-    'retry-1',
-  );
-  expect(retried.state).toBe('pending');
-  expect(retried.attempt).toBe(2);
-  expect(retried.step).toBe('retryQueued');
-});

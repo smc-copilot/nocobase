@@ -82,6 +82,18 @@ const api = vi.fn(({ method, path }: ApiCall) => {
       meta: { total: 1, page: 1, pageSize: 1 },
     };
   }
+  if (
+    method === 'POST' &&
+    path === 'enterpriseDeployment/operations/op-1/reconcile'
+  ) {
+    return { data: { operationId: 'op-1', state: 'needsReview' } };
+  }
+  if (
+    method === 'POST' &&
+    path === 'enterpriseDeployment/operations/op-1/retry'
+  ) {
+    return { data: { operationId: 'op-2', state: 'pending' } };
+  }
   return new Response(null, { status: 404 });
 });
 
@@ -205,18 +217,61 @@ describe('enterprise deployment pages', () => {
   });
 
   it('offers recovery only to an administrator and only for an unknown operation', async () => {
+    const user = userEvent.setup();
     operations = [
       {
         ...succeededOperation,
         state: 'needsReview',
         step: 'needs-review',
-        error: { reason: 'HOST_STATUS_UNKNOWN' },
+        error: { reason: 'HOST_STATUS_UNKNOWN', retryable: false },
       },
     ];
     await renderAt('/enterprise-deployments/bind-1');
+    const recover = await screen.findByRole('button', { name: 'Recover' });
     expect(
-      await screen.findByRole('button', { name: 'Recover' }),
-    ).toBeInTheDocument();
+      screen.queryByRole('button', { name: 'Retry' }),
+    ).not.toBeInTheDocument();
+    await user.click(recover);
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: 'POST',
+          path: 'enterpriseDeployment/operations/op-1/reconcile',
+          json: { reason: 'manual recovery' },
+        }),
+      ),
+    );
+    expect(api).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: 'enterpriseDeployment/operations/op-1/retry',
+      }),
+    );
+  });
+
+  it('offers retry only when the server marks the failure retryable', async () => {
+    const user = userEvent.setup();
+    operations = [
+      {
+        ...succeededOperation,
+        state: 'failed',
+        step: 'release',
+        error: { reason: 'RELEASE_EXECUTION_FAILED', retryable: true },
+      },
+    ];
+    await renderAt('/enterprise-deployments/bind-1');
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect(
+      screen.queryByRole('button', { name: 'Recover' }),
+    ).not.toBeInTheDocument();
+    await user.click(retry);
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: 'POST',
+          path: 'enterpriseDeployment/operations/op-1/retry',
+        }),
+      ),
+    );
   });
 
   it('hides deploy and assignment editing without operate or manage', async () => {

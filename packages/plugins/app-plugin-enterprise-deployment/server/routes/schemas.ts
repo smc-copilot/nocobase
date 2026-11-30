@@ -11,6 +11,7 @@ import {
   type HubPolicySnapshot,
   type OperationView,
   type PublisherAssignmentView,
+  type ReconcileOperationInput,
   type RetryOperationInput,
 } from '../model.js';
 
@@ -174,6 +175,11 @@ export const RetryBodySchema: z.ZodType<RetryOperationInput> = z.strictObject({
   expectedRevision: z.number().int().positive(),
   reason: z.string().min(1).max(500),
 });
+
+export const ReconcileBodySchema: z.ZodType<ReconcileOperationInput> =
+  z.strictObject({
+    reason: z.string().min(1).max(500),
+  });
 
 export const HubPolicySnapshotSchema: z.ZodType<HubPolicySnapshot> = z
   .object({

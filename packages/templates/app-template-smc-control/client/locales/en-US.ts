@@ -122,6 +122,7 @@ const enUS = {
       assign: 'Assign publisher',
       create: 'Create binding',
       recover: 'Recover',
+      retry: 'Retry',
     },
     notices: {
       deploy: 'Deploy requested.',
@@ -131,6 +132,7 @@ const enUS = {
       assign: 'Publisher assigned.',
       created: 'Binding requested.',
       recovered: 'Recovery requested.',
+      retried: 'Retry requested.',
     },
     form: {
       releaseId: 'Release ID',
