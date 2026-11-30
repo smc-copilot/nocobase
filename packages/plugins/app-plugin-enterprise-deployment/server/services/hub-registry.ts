@@ -50,33 +50,26 @@ export class HttpHubRegistry implements HubRegistryPort {
       throw deploymentError(
         'UNAVAILABLE',
         'HUB_BRIDGE_UNAVAILABLE',
-        'The Identity Hub ControlBridge did not respond.',
+        `The Identity Hub ControlBridge did not respond while reading application "${appId}".`,
+        { appId },
       );
     }
     if (response.status === 404) return null;
-    if (response.status === 401 || response.status === 403) {
-      throw deploymentError(
-        'PERMISSION_DENIED',
-        'HUB_BRIDGE_REJECTED',
-        'The Identity Hub refused the ControlBridge credential.',
-      );
-    }
     if (!response.ok) {
-      throw deploymentError(
-        'UNAVAILABLE',
-        'HUB_BRIDGE_UNAVAILABLE',
-        'The Identity Hub ControlBridge returned an unexpected status.',
+      throw bridgeHttpError(
+        appId,
+        response.status,
+        await readHubReason(response),
       );
     }
-    const body: unknown = await response.json();
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      throw unreadableApplication(appId);
+    }
     const data = readApp(body);
-    if (!data) {
-      throw deploymentError(
-        'UNAVAILABLE',
-        'HUB_BRIDGE_UNAVAILABLE',
-        'The Identity Hub ControlBridge returned an unreadable application.',
-      );
-    }
+    if (!data) throw unreadableApplication(appId);
     return data;
   }
 }
@@ -108,6 +101,54 @@ export function unconfiguredHubRegistry(): HubRegistryPort {
       );
     },
   };
+}
+
+function bridgeHttpError(
+  appId: string,
+  httpStatus: number,
+  hubReason: string | undefined,
+) {
+  const refused = httpStatus === 401 || httpStatus === 403;
+  const message = refused
+    ? `The Identity Hub refused the ControlBridge credential for application "${appId}".`
+    : `The Identity Hub ControlBridge returned HTTP ${httpStatus} for application "${appId}".`;
+  return deploymentError(
+    refused ? 'PERMISSION_DENIED' : 'UNAVAILABLE',
+    refused ? 'HUB_BRIDGE_REJECTED' : 'HUB_BRIDGE_UNAVAILABLE',
+    hubReason ? `${message} Hub reason: ${hubReason}.` : message,
+    {
+      appId,
+      httpStatus,
+      ...(hubReason ? { hubReason } : {}),
+    },
+  );
+}
+
+function unreadableApplication(appId: string) {
+  return deploymentError(
+    'UNAVAILABLE',
+    'HUB_BRIDGE_UNAVAILABLE',
+    `The Identity Hub ControlBridge returned an unreadable application for "${appId}".`,
+    { appId },
+  );
+}
+
+async function readHubReason(response: Response): Promise<string | undefined> {
+  try {
+    const body: unknown = await response.json();
+    if (!body || typeof body !== 'object') return undefined;
+    const error = (body as { error?: unknown }).error;
+    const record =
+      error && typeof error === 'object' && !Array.isArray(error)
+        ? error
+        : body;
+    const reason = (record as { reason?: unknown }).reason;
+    return typeof reason === 'string' && /^[A-Z0-9_]+$/u.test(reason)
+      ? reason
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function readApp(body: unknown): HubAppView | null {

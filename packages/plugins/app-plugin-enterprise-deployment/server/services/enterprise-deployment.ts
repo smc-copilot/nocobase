@@ -647,14 +647,7 @@ export class EnterpriseDeploymentService {
         { appId },
       );
     }
-    if (app.status !== 'active') {
-      throw deploymentError(
-        'FAILED_PRECONDITION',
-        'LOGICAL_APP_NOT_ACTIVE',
-        'The logical application is not active.',
-        { appId, status: app.status },
-      );
-    }
+    rejectInactiveLogicalApp(appId, app.status);
     return HUB_VALIDATION;
   }
 
@@ -906,6 +899,52 @@ export class EnterpriseDeploymentService {
     const row = await selected.executeTakeFirst();
     return toInt((row as { total?: unknown } | undefined)?.total);
   }
+}
+
+const INACTIVE_LOGICAL_APP_REASONS: Readonly<
+  Record<string, { readonly reason: string; readonly message: string }>
+> = {
+  draft: {
+    reason: 'LOGICAL_APP_DRAFT',
+    message: 'The logical application is a draft and cannot be bound.',
+  },
+  validating: {
+    reason: 'LOGICAL_APP_VALIDATING',
+    message: 'The logical application is still validating and cannot be bound.',
+  },
+  rejected: {
+    reason: 'LOGICAL_APP_REJECTED',
+    message: 'The logical application was rejected and cannot be bound.',
+  },
+  suspended: {
+    reason: 'LOGICAL_APP_SUSPENDED',
+    message: 'The logical application is suspended and cannot be bound.',
+  },
+  retiring: {
+    reason: 'LOGICAL_APP_RETIRING',
+    message: 'The logical application is retiring and cannot be bound.',
+  },
+  retired: {
+    reason: 'LOGICAL_APP_RETIRED',
+    message: 'The logical application is retired and cannot be bound.',
+  },
+};
+
+function rejectInactiveLogicalApp(appId: string, status: string): void {
+  if (status === 'active') return;
+  const known = INACTIVE_LOGICAL_APP_REASONS[status];
+  if (known) {
+    throw deploymentError('FAILED_PRECONDITION', known.reason, known.message, {
+      appId,
+      status,
+    });
+  }
+  throw deploymentError(
+    'FAILED_PRECONDITION',
+    'LOGICAL_APP_NOT_ACTIVE',
+    `The logical application is not active (status: ${status}).`,
+    { appId, status },
+  );
 }
 
 function toBinding(row: Record<string, unknown>): BindingView {
