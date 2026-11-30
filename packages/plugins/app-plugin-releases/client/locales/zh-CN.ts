@@ -656,7 +656,7 @@ const zhCN: typeof enUS = {
       approversColumn: '审批人',
       approversPlaceholder: '选择审批人',
       approversHint:
-        '任意一位审批人批准即可，包括自己发起的申请。未选择时，由有权审批受保护部署的人决定。',
+        '任意一位审批人批准即可，但不能批准自己发起的申请。未选择时，由有权审批受保护部署的人决定。',
       confirmDelete: '删除环境 {{id}}？',
       id: '环境 ID',
       name: '名称',

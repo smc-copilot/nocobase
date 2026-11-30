@@ -369,7 +369,7 @@ export class DeploymentRequestService {
     return decided;
   }
 
-  /** Whether the caller may approve or reject: a person who is an approver, the requester included. */
+  /** Whether the caller may approve or reject: a person who is an approver, and not the requester. */
   public async mayDecide(
     caller: Caller,
     request: DeploymentRequestView,
@@ -380,7 +380,12 @@ export class DeploymentRequestService {
       request.environmentId,
     );
     if (!environment) return false;
-    return await this.options.guard.isApprover(caller, app, environment);
+    return await this.options.guard.isApprover(
+      caller,
+      app,
+      environment,
+      request.requestedBy,
+    );
   }
 
   private async requireDecider(

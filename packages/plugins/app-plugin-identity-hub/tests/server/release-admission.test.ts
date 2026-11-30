@@ -561,6 +561,85 @@ test('AC-A10 evaluates again for a new operation after the policy changes', asyn
   expect(second.policyHash).toBe('policy-b');
 });
 
+test('accepts attemptId as the operation and rejects a mismatch', async ({
+  database,
+}) => {
+  const services = hub(database);
+  await registerTarget(services);
+  const { operationId: _operationId, ...withoutOperation } = fullInput({
+    bindingId: 'bind-1',
+    policyHash: 'policy-a',
+  });
+  const decision = await services.releaseAdmission.evaluateReleaseAdmission({
+    ...withoutOperation,
+    attemptId: 'attempt-9',
+  });
+  expect(decision.operationId).toBe('attempt-9');
+  expect(decision.outcome).toBe('approved');
+  await expect(
+    services.releaseAdmission.evaluateReleaseAdmission(
+      fullInput({
+        operationId: 'op-1',
+        attemptId: 'attempt-other',
+        bindingId: 'bind-1',
+        policyHash: 'policy-a',
+      }),
+    ),
+  ).rejects.toMatchObject({
+    reason: 'IDENTITY_HUB_ADMISSION_ATTEMPT_MISMATCH',
+  });
+});
+
+test('a different lease generation is a new decision', async ({ database }) => {
+  const services = hub(database);
+  await registerTarget(services);
+  const first = await services.releaseAdmission.evaluateReleaseAdmission(
+    fullInput({
+      operationId: 'op-1',
+      bindingId: 'bind-1',
+      policyHash: 'policy-a',
+      leaseGeneration: 1,
+    }),
+  );
+  expect(first.leaseGeneration).toBe(1);
+  const second = await services.releaseAdmission.evaluateReleaseAdmission(
+    fullInput({
+      operationId: 'op-1',
+      bindingId: 'bind-1',
+      policyHash: 'policy-a',
+      leaseGeneration: 2,
+    }),
+  );
+  expect(second.decisionId).not.toBe(first.decisionId);
+  expect(second.leaseGeneration).toBe(2);
+  expect(second.outcome).toBe('approved');
+});
+
+test('the requester cannot satisfy approval by approving their own request', async ({
+  database,
+}) => {
+  const services = hub(database);
+  await registerTarget(services);
+  const decision = await services.releaseAdmission.evaluateReleaseAdmission(
+    fullInput({
+      publisher: {
+        actorId: 'publisher-1',
+        decisionRef: { assignmentId: 'asg-1', bindingId: 'bind-1' },
+      },
+      approval: {
+        required: true,
+        requestRef: {
+          requestId: 'req-1',
+          decision: 'approved',
+          approverId: 'publisher-1',
+        },
+      },
+    }),
+  );
+  expect(decision.outcome).toBe('rejected');
+  expect(named(decision, 'approvalPresent').pass).toBe(false);
+});
+
 test('an expired decision is evaluated again', async ({ database }) => {
   let now = new Date('2026-11-30T00:00:00.000Z');
   const outbox = new InMemoryOutboxPublisher();

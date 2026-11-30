@@ -118,6 +118,13 @@ export function releasesPortFromReleases(releases: Releases): ReleasesPort {
       const environment = await releases.environments.find(environmentId);
       return environment?.protected === true;
     },
+    async environmentRequiresApproval(environmentId) {
+      const environment = await releases.environments.find(environmentId);
+      if (!environment) return false;
+      const legacy = (environment as { requiresApproval?: boolean })
+        .requiresApproval;
+      return environment.protected === true || legacy === true;
+    },
     async createRequest(input) {
       const caller = await actor(releases, input.userId);
       try {

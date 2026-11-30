@@ -863,7 +863,7 @@ const jaJP: LocaleResource<typeof enUS> = {
       approversColumn: '承認者',
       approversPlaceholder: '承認者の選択',
       approversHint:
-        '彼らの誰でも、彼ら自身の要求を含めて承認することができます。何も選択されていない場合は、保護された展開を承認できるユーザーが決定します。',
+        '承認者は自分の申請を承認できません。未選択の場合は、保護されたデプロイを承認できる人が決定します。',
       confirmDelete: '環境{{id}}を削除しますか?',
       id: '環境ID',
       name: '名前',

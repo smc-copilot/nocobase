@@ -96,6 +96,7 @@ function approved(input: EvaluateAdmissionRequest): AdmissionDecisionSnapshot {
         : null,
     policyHash: input.policyHash,
     outcome: 'approved',
+    leaseGeneration: input.leaseGeneration ?? null,
     expiresAt: new Date(now.getTime() + 60_000).toISOString(),
     reason: null,
     checks: [],
@@ -104,7 +105,12 @@ function approved(input: EvaluateAdmissionRequest): AdmissionDecisionSnapshot {
 
 async function seed(
   database: DatabaseManager,
-  options: { readonly state?: string; readonly type?: string } = {},
+  options: {
+    readonly state?: string;
+    readonly type?: string;
+    readonly bindingStatus?: string;
+    readonly refs?: Record<string, unknown>;
+  } = {},
 ): Promise<void> {
   const connection = database.connection();
   await connection.query
@@ -134,7 +140,7 @@ async function seed(
       identityState: 'active',
       configRevision: 1,
       lifecycleRevision: 1,
-      status: 'active',
+      status: options.bindingStatus ?? 'active',
       createdAt: now,
       updatedAt: now,
     })
@@ -151,7 +157,7 @@ async function seed(
       state: options.state ?? 'pending',
       step: 'recorded',
       attempt: 1,
-      externalRefs: JSON.stringify({ releaseId: 'rel-2' }),
+      externalRefs: JSON.stringify(options.refs ?? { releaseId: 'rel-2' }),
       actorId: 'publisher-1',
       traceId: 'trace-1',
       createdAt: now,
@@ -257,6 +263,93 @@ test('an unreachable Hub fails closed', async ({ database }) => {
       },
     }).assertAllowed(request),
   ).rejects.toMatchObject({ reason: 'HUB_BRIDGE_UNAVAILABLE' });
+});
+
+test('a pending binding first deploy passes with a valid decision', async ({
+  database,
+}) => {
+  await seed(database, { bindingStatus: 'pending' });
+  let evaluations = 0;
+  await gate(database, {
+    async evaluateAdmission(input) {
+      evaluations += 1;
+      expect(input.attemptId).toBe(input.operationId);
+      return approved(input);
+    },
+  }).assertAllowed(request);
+  expect(evaluations).toBe(1);
+});
+
+test('an unprotected environment still evaluates admission', async ({
+  database,
+}) => {
+  await seed(database);
+  let evaluations = 0;
+  await gate(
+    database,
+    {
+      async evaluateAdmission(input) {
+        evaluations += 1;
+        return approved(input);
+      },
+    },
+    evidence({
+      async environmentProtected() {
+        return false;
+      },
+    }),
+  ).assertAllowed(request);
+  expect(evaluations).toBe(1);
+});
+
+test('an expired admission decision is rejected', async ({ database }) => {
+  await seed(database, { bindingStatus: 'pending' });
+  await expect(
+    gate(database, {
+      async evaluateAdmission(input) {
+        return {
+          ...approved(input),
+          expiresAt: new Date(now.getTime() - 1000).toISOString(),
+        };
+      },
+    }).assertAllowed(request),
+  ).rejects.toMatchObject({ reason: 'ADMISSION_REJECTED' });
+});
+
+test('a pending binding rejects a lifecycle action other than deploy', async ({
+  database,
+}) => {
+  await seed(database, { bindingStatus: 'pending', type: 'start' });
+  await expect(
+    gate(database, {
+      async evaluateAdmission(input) {
+        return approved(input);
+      },
+    }).assertAllowed({ ...request, action: 'start' }),
+  ).rejects.toMatchObject({
+    reason: 'ENTERPRISE_DEPLOYMENT_OPERATION_REQUIRED',
+  });
+});
+
+test('a decision lease generation must match when the decision records one', async ({
+  database,
+}) => {
+  await seed(database, {
+    bindingStatus: 'pending',
+    refs: { releaseId: 'rel-2', leaseGeneration: 2 },
+  });
+  await expect(
+    gate(database, {
+      async evaluateAdmission(input) {
+        return { ...approved(input), leaseGeneration: 1 };
+      },
+    }).assertAllowed(request),
+  ).rejects.toMatchObject({ reason: 'ADMISSION_REJECTED' });
+  await gate(database, {
+    async evaluateAdmission(input) {
+      return { ...approved(input), leaseGeneration: 2 };
+    },
+  }).assertAllowed(request);
 });
 
 test('a decision for a different release is rejected', async ({ database }) => {

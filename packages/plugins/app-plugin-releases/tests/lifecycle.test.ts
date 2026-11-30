@@ -159,11 +159,17 @@ describe('deployment requests', () => {
       }),
     ).rejects.toMatchObject({ reason: 'REQUEST_PENDING' });
 
-    // The requester may decide their own request once they are an approver.
+    // The requester cannot decide their own request, even when they are an approver.
     harness.application.approvers = ['wang', lead.userId!];
     expect(
       (await harness.services.requests.get(lead, request.id)).decidable,
-    ).toBe(true);
+    ).toBe(false);
+    await expect(
+      harness.services.requests.approve(lead, request.id, 'Go', 'acme'),
+    ).rejects.toMatchObject({ status: 'PERMISSION_DENIED' });
+    expect((await harness.services.requests.get(lead, request.id)).status).toBe(
+      'pending',
+    );
     // An agent cannot approve, even for an approver.
     const agent = await harness.services.callerForUser('wang', 'agent');
     await expect(

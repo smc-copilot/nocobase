@@ -43,6 +43,11 @@ export interface ReleasesPort {
   ): Promise<ReleaseDeploymentSnapshot | null>;
   runtimeStatus?(appId: string): Promise<ReleaseRuntimeSnapshot | null>;
   environmentProtected?(environmentId: string): Promise<boolean>;
+  /**
+   * True when the environment is protected or still carries `requiresApproval`.
+   * Those deployments stay in `waitingApproval` until a different person approves.
+   */
+  environmentRequiresApproval?(environmentId: string): Promise<boolean>;
   createRequest?(input: ReleaseRequestCall): Promise<ReleaseRequestSnapshot>;
   getRequest?(input: {
     readonly userId: string;
@@ -91,6 +96,11 @@ export interface AdmissionDecisionSnapshot {
   readonly releaseId: string | null;
   readonly artifactDigest: string | null;
   readonly policyHash: string | null;
+  /**
+   * Set when the decision was bound to an executor lease generation.
+   * Stage two compares it only when it is present.
+   */
+  readonly leaseGeneration?: number | null;
   readonly outcome: 'approved' | 'rejected';
   readonly expiresAt: string | null;
   readonly reason: string | null;
@@ -104,6 +114,13 @@ export interface AdmissionDecisionSnapshot {
 export interface EvaluateAdmissionRequest {
   readonly deploymentId: string;
   readonly operationId: string;
+  /** Same attempt as `operationId`. The Hub stores it on the decision. */
+  readonly attemptId?: string;
+  /**
+   * Present once the operation has a lease generation. The Hub stores it
+   * and will not treat a decision for another generation as this attempt.
+   */
+  readonly leaseGeneration?: number;
   readonly bindingId: string;
   readonly targetReleaseId: string;
   readonly policyHash: string;

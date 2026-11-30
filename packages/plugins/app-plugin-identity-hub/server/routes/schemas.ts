@@ -948,6 +948,8 @@ export const EvaluateReleaseAdmissionSchema: z.ZodType = z
   .strictObject({
     deploymentId: z.string().min(1),
     operationId: z.string().min(1).optional(),
+    attemptId: z.string().min(1).optional(),
+    leaseGeneration: z.number().int().nonnegative().optional(),
     bindingId: z.string().min(1).optional(),
     releaseId: z.string().min(1).optional(),
     policyHash: z.string().min(1).optional(),
@@ -1043,6 +1045,7 @@ export const AdmissionDecisionSchema: z.ZodType = z
     releaseId: z.string().nullable(),
     artifactDigest: z.string().nullable(),
     policyHash: z.string().nullable(),
+    leaseGeneration: z.number().int().nullable(),
     expiresAt: z.iso.datetime().nullable(),
     input: z.record(z.string(), z.unknown()),
     checks: z.array(AdmissionCheckSchema),

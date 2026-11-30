@@ -258,6 +258,17 @@ export class DeploymentExecutor {
     if (operation.externalRefs.releasesRequestId) {
       return this.reconcileRequest(operation, binding);
     }
+    if (await this.needsHumanApproval(binding, operation)) {
+      const approvalReleaseId = await this.resolveReleaseId(operation, binding);
+      if (!approvalReleaseId) {
+        return this.fail(
+          operation.operationId,
+          'RELEASE_ID_REQUIRED',
+          'release',
+        );
+      }
+      return this.requestApproval(operation, binding, approvalReleaseId);
+    }
     const releaseId = await this.resolveReleaseId(operation, binding);
     if (!releaseId) {
       return this.fail(operation.operationId, 'RELEASE_ID_REQUIRED', 'release');
@@ -281,17 +292,6 @@ export class DeploymentExecutor {
     const releases = this.lifecycle();
     const userId = operation.actorId ?? '';
     const appId = binding.releaseAppId ?? '';
-    const protectedEnvironment = releases.environmentProtected
-      ? await releases.environmentProtected(binding.environmentId)
-      : false;
-    if (
-      protectedEnvironment &&
-      (operation.type === 'deploy' ||
-        operation.type === 'upgrade' ||
-        operation.type === 'rollback')
-    ) {
-      return this.requestApproval(operation, binding, releaseId);
-    }
     await this.persist(operation.operationId, { step: 'calling-releases' });
     try {
       if (operation.type === 'deploy' || operation.type === 'upgrade') {
@@ -600,6 +600,7 @@ export class DeploymentExecutor {
         hubPolicySnapshot: binding.hubPolicySnapshot,
         operationId: operation.operationId,
         releaseId,
+        leaseGeneration: leaseGenerationOf(operation.externalRefs),
         actorUserId: operation.actorId,
         appId: binding.releaseAppId ?? '',
         ...(fresh && fresh.currentReleaseId !== undefined
@@ -622,6 +623,13 @@ export class DeploymentExecutor {
       ? Date.parse(decision.expiresAt)
       : Number.NaN;
     if (!Number.isFinite(expiresAt) || expiresAt <= this.now().getTime()) {
+      return 'ADMISSION_REJECTED';
+    }
+    const leaseGeneration = leaseGenerationOf(operation.externalRefs);
+    if (
+      decision.leaseGeneration != null &&
+      decision.leaseGeneration !== leaseGeneration
+    ) {
       return 'ADMISSION_REJECTED';
     }
     return this.persist(operation.operationId, {
@@ -685,6 +693,31 @@ export class DeploymentExecutor {
       userId: operation.actorId ?? '',
       appId: binding.releaseAppId,
     });
+  }
+
+  /**
+   * Protected environments, and any environment that still requires approval,
+   * stop at stage one. Stage two (`admit`) runs only on the path that calls
+   * the host.
+   */
+  private async needsHumanApproval(
+    binding: BindingRecord,
+    operation: OperationRecord,
+  ): Promise<boolean> {
+    if (
+      operation.type !== 'deploy' &&
+      operation.type !== 'upgrade' &&
+      operation.type !== 'rollback'
+    ) {
+      return false;
+    }
+    const releases = this.lifecycle();
+    if (releases.environmentRequiresApproval) {
+      return releases.environmentRequiresApproval(binding.environmentId);
+    }
+    return releases.environmentProtected
+      ? releases.environmentProtected(binding.environmentId)
+      : false;
   }
 
   private lifecycle(): Lifecycle {
@@ -1129,8 +1162,16 @@ interface Lifecycle {
   getDeployment: NonNullable<ReleasesPort['getDeployment']>;
   runtimeStatus: NonNullable<ReleasesPort['runtimeStatus']>;
   environmentProtected?: ReleasesPort['environmentProtected'];
+  environmentRequiresApproval?: ReleasesPort['environmentRequiresApproval'];
   createRequest?: ReleasesPort['createRequest'];
   getRequest?: ReleasesPort['getRequest'];
+}
+
+function leaseGenerationOf(refs: Record<string, unknown>): number | null {
+  const value = refs.leaseGeneration;
+  if (typeof value === 'number' && Number.isInteger(value)) return value;
+  if (typeof value === 'string' && /^-?\d+$/u.test(value)) return Number(value);
+  return null;
 }
 
 /** Pending may run the first deploy. Every other lifecycle action needs active. */

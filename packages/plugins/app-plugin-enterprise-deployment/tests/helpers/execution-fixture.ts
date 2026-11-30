@@ -200,6 +200,7 @@ export function hub(
         policyHash: input.policyHash,
         outcome: result,
         expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+        leaseGeneration: input.leaseGeneration ?? null,
         reason: result === 'approved' ? null : 'rejected',
         checks: [],
       };
@@ -213,6 +214,8 @@ export function scriptedReleases(
     readonly deployment?: Partial<ReleaseDeploymentSnapshot>;
     readonly runtime?: ReleaseRuntimeSnapshot;
     readonly protected?: boolean;
+    /** Stage one even when the environment is not marked protected. */
+    readonly requiresApproval?: boolean;
     readonly failDeploy?: boolean;
   } = {},
 ): { port: ReleasesPort; calls: ReleaseCalls } {
@@ -289,6 +292,9 @@ export function scriptedReleases(
     },
     async environmentProtected() {
       return script.protected === true;
+    },
+    async environmentRequiresApproval() {
+      return script.protected === true || script.requiresApproval === true;
     },
     async createRequest(input) {
       calls.requests += 1;

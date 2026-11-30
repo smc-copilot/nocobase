@@ -190,14 +190,19 @@ export class AccessGuard {
     return allowed;
   }
 
-  /** Environment approvers take precedence over the fallback App permission. Keys never approve. */
+  /**
+   * Environment approvers take precedence over the fallback App permission.
+   * Keys never approve. The requester cannot approve their own request.
+   */
   public async isApprover(
     caller: Caller,
     app: AppOwnership,
     environment: EnvironmentRecord,
+    requesterId?: string | null,
   ): Promise<boolean> {
     if (!caller.userId || (caller.kind !== 'human' && caller.kind !== 'agent'))
       return false;
+    if (requesterId && caller.userId === requesterId) return false;
     const access = this.access();
     const approvers = access?.approversOf
       ? await access.approversOf(environment, { appId: app.id })

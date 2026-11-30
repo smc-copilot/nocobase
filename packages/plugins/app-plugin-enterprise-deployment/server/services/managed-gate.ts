@@ -39,6 +39,7 @@ interface ManagedOperation {
   readonly type: string;
   readonly state: string;
   readonly releaseId: string | null;
+  readonly leaseGeneration: number | null;
 }
 
 /**
@@ -46,6 +47,11 @@ interface ManagedOperation {
  * before an approved request starts a deployment. No binding means the app
  * is unmanaged and the call returns. A managed app needs an active operation
  * and a matching approved decision that has not expired.
+ *
+ * A pending binding may take its first deploy when that decision matches
+ * this operation, binding, and digest. Other lifecycle actions still need
+ * an active binding. The decision's lease generation is compared only when
+ * the decision recorded one.
  */
 export class ManagedOperationGate {
   public constructor(
@@ -60,9 +66,6 @@ export class ManagedOperationGate {
   public async assertAllowed(input: ManagedOperationRequest): Promise<void> {
     const binding = await this.findBinding(input.appId);
     if (!binding) return;
-    if (binding.status !== 'active') {
-      throw operationRequired('The deployment binding is not active.');
-    }
     if (binding.environmentId !== input.environmentId) {
       throw operationRequired(
         'The deployment binding does not match this environment.',
@@ -73,6 +76,9 @@ export class ManagedOperationGate {
       throw operationRequired(
         'A managed application needs an active Enterprise Deployment operation.',
       );
+    }
+    if (!bindingMayDeploy(binding.status, operation.type)) {
+      throw operationRequired('The deployment binding is not active.');
     }
     const releaseId = input.releaseId ?? operation.releaseId ?? undefined;
     if (
@@ -102,6 +108,7 @@ export class ManagedOperationGate {
       hubPolicySnapshot: binding.hubPolicySnapshot,
       operationId: operation.operationId,
       releaseId,
+      leaseGeneration: operation.leaseGeneration,
       actorUserId: input.actor.userId,
       appId: input.appId,
       ...(currentReleaseId !== undefined ? { currentReleaseId } : {}),
@@ -133,6 +140,7 @@ export class ManagedOperationGate {
           ? body.artifact.artifactDigest
           : null,
       policyHash: body.policyHash,
+      leaseGeneration: operation.leaseGeneration,
       now: this.options.now?.() ?? new Date(),
     });
   }
@@ -237,8 +245,21 @@ export class ManagedOperationGate {
       type: text(row.type),
       state: text(row.state),
       releaseId,
+      leaseGeneration: integerOrNull(refs.leaseGeneration),
     };
   }
+}
+
+/** Active bindings run. A pending binding may take its first deploy only. */
+function bindingMayDeploy(status: string, operationType: string): boolean {
+  if (status === 'active') return true;
+  return status === 'pending' && operationType === 'deploy';
+}
+
+function integerOrNull(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isInteger(value)) return value;
+  if (typeof value === 'string' && /^-?\d+$/u.test(value)) return Number(value);
+  return null;
 }
 
 function resolve<T>(value: T | (() => T)): T {
@@ -261,6 +282,7 @@ function assertDecision(
     readonly releaseId: string;
     readonly artifactDigest: string | null;
     readonly policyHash: string;
+    readonly leaseGeneration: number | null;
     readonly now: Date;
   },
 ): void {
@@ -275,6 +297,16 @@ function assertDecision(
       'FAILED_PRECONDITION',
       'ADMISSION_REJECTED',
       'The admission decision has expired.',
+    );
+  }
+  if (
+    decision.leaseGeneration != null &&
+    decision.leaseGeneration !== expected.leaseGeneration
+  ) {
+    throw deploymentError(
+      'FAILED_PRECONDITION',
+      'ADMISSION_REJECTED',
+      'The admission decision does not match this attempt lease generation.',
     );
   }
   if (

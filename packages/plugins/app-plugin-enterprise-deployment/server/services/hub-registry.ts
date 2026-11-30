@@ -468,6 +468,7 @@ function readDecision(body: unknown): AdmissionDecisionSnapshot | null {
     releaseId: stringOrNull(record.releaseId),
     artifactDigest: stringOrNull(record.artifactDigest),
     policyHash: stringOrNull(record.policyHash),
+    leaseGeneration: integerOrNull(record.leaseGeneration),
     outcome: record.outcome,
     expiresAt: stringOrNull(record.expiresAt),
     reason: stringOrNull(record.reason),
@@ -489,6 +490,12 @@ function readChecks(value: unknown): AdmissionDecisionSnapshot['checks'] {
 
 function stringOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function integerOrNull(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isInteger(value)) return value;
+  if (typeof value === 'string' && /^-?\d+$/u.test(value)) return Number(value);
+  return null;
 }
 
 function dataRecord(body: unknown): Record<string, unknown> | null {

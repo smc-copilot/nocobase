@@ -694,7 +694,7 @@ const ui = {
     approversColumn: 'Approvers',
     approversPlaceholder: 'Choose approvers',
     approversHint:
-      'Anyone of them may approve, their own requests included. With none chosen, people allowed to approve protected deployments decide.',
+      'Any of them may approve, except their own requests. With none chosen, people allowed to approve protected deployments decide.',
     confirmDelete: 'Delete the environment {{id}}?',
     id: 'Environment ID',
     name: 'Name',

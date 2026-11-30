@@ -59,6 +59,18 @@ export const ADMISSION_DECISION_TTL_MS: number = 5 * 60 * 1000;
 export interface ReleaseAdmissionInput {
   readonly deploymentId: string;
   readonly operationId?: string;
+  /**
+   * Attempt this decision is bound to. The same value as `operationId`.
+   * When both are set they must match. When only `attemptId` is set it is
+   * stored as the operation id.
+   */
+  readonly attemptId?: string;
+  /**
+   * Executor lease generation this decision is bound to. Omitted until the
+   * operation has a generation. A later evaluation with a different
+   * generation does not reuse the earlier decision.
+   */
+  readonly leaseGeneration?: number | null;
   readonly bindingId?: string;
   /** Alias of `targetReleaseId` for the decision binding. */
   readonly releaseId?: string;
@@ -158,6 +170,7 @@ export interface AdmissionBindingKeys {
   readonly releaseId: string | null;
   readonly artifactDigest: string | null;
   readonly policyHash: string | null;
+  readonly leaseGeneration: number | null;
 }
 
 export interface AdmissionDecisionView {
@@ -168,6 +181,7 @@ export interface AdmissionDecisionView {
   readonly releaseId: string | null;
   readonly artifactDigest: string | null;
   readonly policyHash: string | null;
+  readonly leaseGeneration: number | null;
   readonly expiresAt: string | null;
   readonly input: Record<string, unknown>;
   readonly checks: readonly AdmissionCheckView[];
@@ -226,6 +240,15 @@ export class ReleaseAdmissionService {
         'A deployment needs an id.',
       );
     }
+    const namedOperation = filled(input.operationId);
+    const namedAttempt = filled(input.attemptId);
+    if (namedOperation && namedAttempt && namedOperation !== namedAttempt) {
+      throw hubError(
+        'INVALID_ARGUMENT',
+        'IDENTITY_HUB_ADMISSION_ATTEMPT_MISMATCH',
+        'attemptId and operationId must name the same attempt.',
+      );
+    }
     const keys = bindingKeys(input);
     return this.runtime.transaction(async (connection) => {
       if (keys.operationId) {
@@ -241,7 +264,11 @@ export class ReleaseAdmissionService {
               'An approved admission decision cannot be reused for a different operation, release, digest, or policy.',
             );
           }
-          if (sameBinding(prior, keys) && bindingComplete(keys)) {
+          if (
+            sameBinding(prior, keys) &&
+            sameLease(prior, keys) &&
+            bindingComplete(keys)
+          ) {
             const snapshot = await this.loadRegistry(deploymentId, connection);
             const checks = evaluateReleaseChecks(snapshot, input);
             const failed = checks.filter((item) => !item.pass);
@@ -283,6 +310,7 @@ export class ReleaseAdmissionService {
           releaseId: keys.releaseId,
           artifactDigest: keys.artifactDigest,
           policyHash: keys.policyHash,
+          leaseGeneration: keys.leaseGeneration,
           expiresAt: new Date(now.getTime() + ADMISSION_DECISION_TTL_MS),
           input: writeJson(storedInput),
           checks: writeJson(checks),
@@ -858,6 +886,14 @@ function approvalPresent(input: ReleaseAdmissionInput): AdmissionCheckView {
     ref?.decision === 'approved' &&
     filled(ref.approverId)
   ) {
+    const requester = filled(input.publisher?.actorId);
+    if (requester && requester === ref?.approverId) {
+      return check(
+        'approvalPresent',
+        false,
+        'The requester cannot approve their own deployment.',
+      );
+    }
     return check('approvalPresent', true, 'Approval request ref is approved.');
   }
   return check(
@@ -953,12 +989,27 @@ function bindingComplete(keys: AdmissionBindingKeys): boolean {
 
 function bindingKeys(input: ReleaseAdmissionInput): AdmissionBindingKeys {
   return {
-    operationId: filled(input.operationId) ?? null,
+    operationId: filled(input.operationId) ?? filled(input.attemptId) ?? null,
     bindingId: filled(input.bindingId) ?? null,
     releaseId: filled(input.targetReleaseId) ?? filled(input.releaseId) ?? null,
     artifactDigest: filled(input.artifact?.artifactDigest) ?? null,
     policyHash: filled(input.policyHash) ?? null,
+    leaseGeneration: intOrNull(input.leaseGeneration),
   };
+}
+
+function sameLease(
+  row: Record<string, unknown>,
+  keys: AdmissionBindingKeys,
+): boolean {
+  return intOrNull(row.leaseGeneration) === keys.leaseGeneration;
+}
+
+function intOrNull(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isInteger(value)) return value;
+  if (typeof value === 'bigint') return Number(value);
+  if (typeof value === 'string' && /^-?\d+$/u.test(value)) return Number(value);
+  return null;
 }
 
 function sameBinding(
@@ -1022,6 +1073,7 @@ function toDecision(row: Record<string, unknown>): AdmissionDecisionView {
     releaseId: strOrNull(row.releaseId),
     artifactDigest: strOrNull(row.artifactDigest),
     policyHash: strOrNull(row.policyHash),
+    leaseGeneration: intOrNull(row.leaseGeneration),
     expiresAt:
       expiresAt && !Number.isNaN(expiresAt.getTime())
         ? expiresAt.toISOString()

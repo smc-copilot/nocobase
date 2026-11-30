@@ -50,6 +50,8 @@ export interface AdmissionFactContext {
   readonly hostScopeId: string;
   readonly hubPolicySnapshot: HubPolicySnapshot | null;
   readonly operationId: string;
+  /** Executor lease generation, when the operation already has one. */
+  readonly leaseGeneration?: number | null;
   readonly releaseId: string;
   readonly actorUserId: string | null;
   readonly appId: string;
@@ -102,6 +104,10 @@ export async function assembleAdmissionInput(
   return {
     deploymentId: context.hubDeploymentId,
     operationId: context.operationId,
+    attemptId: context.operationId,
+    ...(context.leaseGeneration != null
+      ? { leaseGeneration: context.leaseGeneration }
+      : {}),
     bindingId: context.bindingId,
     targetReleaseId: context.releaseId,
     policyHash,

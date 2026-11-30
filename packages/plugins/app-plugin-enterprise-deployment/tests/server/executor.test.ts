@@ -8,6 +8,7 @@ import { unconfiguredHubRegistry } from '../../server/services/hub-registry.js';
 import { unconfiguredReleasesPort } from '../../server/services/releases-adapter.js';
 import {
   buildExecutor,
+  hub,
   scriptedReleases,
   seedExecution,
 } from '../helpers/execution-fixture.js';
@@ -114,11 +115,50 @@ test('a protected environment waits for approval and does not deploy', async ({
 }) => {
   await seedExecution(database);
   const script = scriptedReleases({ protected: true });
-  const view = await buildExecutor(database, script).execute('op-1');
+  let evaluations = 0;
+  const view = await buildExecutor(database, {
+    port: script.port,
+    hub: hub(() => {
+      evaluations += 1;
+      return 'approved';
+    }),
+  }).execute('op-1');
   expect(view.state).toBe('waitingApproval');
   expect(script.calls.requests).toBe(1);
   expect(script.calls.deploy).toHaveLength(0);
+  expect(evaluations).toBe(0);
   expect(view.externalRefs.releasesRequestId).toBe('req-1');
+});
+
+test('an environment that requires approval waits without calling the host', async ({
+  database,
+}) => {
+  await seedExecution(database);
+  const script = scriptedReleases({ requiresApproval: true });
+  const view = await buildExecutor(database, script).execute('op-1');
+  expect(view.state).toBe('waitingApproval');
+  expect(script.calls.deploy).toHaveLength(0);
+  expect(script.calls.requests).toBe(1);
+});
+
+test('an unprotected deploy still evaluates admission before the host', async ({
+  database,
+}) => {
+  await seedExecution(database);
+  const script = scriptedReleases();
+  let evaluations = 0;
+  const view = await buildExecutor(database, {
+    port: script.port,
+    hub: hub((input) => {
+      evaluations += 1;
+      expect(input.attemptId).toBe('op-1');
+      expect(input.operationId).toBe('op-1');
+      return 'approved';
+    }),
+  }).execute('op-1');
+  expect(view.state).toBe('succeeded');
+  expect(evaluations).toBe(1);
+  expect(script.calls.deploy).toHaveLength(1);
 });
 
 test('AC-E08 AC-E09 create is pending, replayed, and single-writer', async ({

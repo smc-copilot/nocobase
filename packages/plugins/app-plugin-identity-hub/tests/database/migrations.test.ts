@@ -1369,3 +1369,28 @@ describeMigration('identity_hub_202611300004_deployment_runtime', {
     await deployments.not.toHaveIndex(['runtimeStatus']);
   },
 });
+
+describeMigration('identity_hub_202611300005_admission_lease_generation', {
+  sources: migrations,
+  up: async ({ expectCollection }) => {
+    const decisions = expectCollection('identityHubAdmissionDecisions');
+    await decisions.toExist();
+    await decisions.toHaveField('leaseGeneration', {
+      type: 'integer',
+      nullable: true,
+    });
+    await decisions.toHaveField('operationId', {
+      type: 'string',
+      nullable: true,
+    });
+  },
+  down: async ({ expectCollection }) => {
+    const decisions = expectCollection('identityHubAdmissionDecisions');
+    await decisions.toExist();
+    await decisions.not.toHaveField('leaseGeneration');
+    await decisions.toHaveField('operationId', {
+      type: 'string',
+      nullable: true,
+    });
+  },
+});
