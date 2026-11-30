@@ -37,7 +37,10 @@ import {
   type MigrationCompatibility,
 } from './rollback-gate.js';
 import {
+  authoritativeHostId,
   mapHostResult,
+  observationSupportsSuccess,
+  observedText,
   sanitizeErrorMessage,
   shouldWriteBack,
   type OperationOutcome,
@@ -253,6 +256,7 @@ export class DeploymentExecutor {
   }
 
   private async run(operation: OperationRecord): Promise<OperationView> {
+    if (isReadBackOnly(operation)) return this.readBackOrHold(operation);
     const binding = await this.loadBinding(operation.bindingId);
     if (
       !binding ||
@@ -547,6 +551,44 @@ export class DeploymentExecutor {
     return this.finishDeployment(saved.record, deployment);
   }
 
+  /**
+   * Reads an execution that already exists. A needsReview row with nothing
+   * to read stays unknown. Neither path calls Releases to deploy again.
+   */
+  private async readBackOrHold(
+    operation: OperationRecord,
+  ): Promise<OperationView> {
+    const deploymentId = textOrNull(
+      operation.externalRefs.releasesDeploymentId,
+    );
+    if (deploymentId) return this.reconcileDeployment(operation, deploymentId);
+    if (textOrNull(operation.externalRefs.releasesRequestId)) {
+      const binding = await this.loadBinding(operation.bindingId);
+      if (!binding?.releaseAppId) return this.holdUnknown(operation);
+      return this.reconcileRequest(operation, binding);
+    }
+    return this.holdUnknown(operation);
+  }
+
+  /** Keeps an unknown host result unknown and releases the scan lease. */
+  private async holdUnknown(
+    operation: OperationRecord,
+  ): Promise<OperationView> {
+    const saved = await this.persist(operation, {
+      state: 'needsReview',
+      step: 'needs-review',
+      lastErrorReason: operation.lastErrorReason ?? 'HOST_RESULT_UNKNOWN',
+      nextAttemptAt: new Date(this.now().getTime() + BACKOFF_BASE_MS),
+      leasedBy: null,
+      leaseExpiresAt: null,
+      externalRefs: {
+        ...operation.externalRefs,
+        sideEffectState: 'unknown',
+      },
+    });
+    return toView(saved.record);
+  }
+
   private async reconcileDeployment(
     operation: OperationRecord,
     deploymentId: string,
@@ -654,7 +696,10 @@ export class DeploymentExecutor {
       return toView(cancelled.record);
     }
     if (deployment.status === 'failed') {
-      const runtime = await this.observedRuntime(deployment.appId);
+      const runtime = projectRuntime(
+        await this.observedRuntime(deployment.appId),
+        deployment,
+      );
       return this.fail(
         operation,
         'RELEASE_EXECUTION_FAILED',
@@ -663,7 +708,10 @@ export class DeploymentExecutor {
         { sideEffectState: 'cleared' },
       );
     }
-    const runtime = await this.lifecycle().runtimeStatus(deployment.appId);
+    const runtime = projectRuntime(
+      await this.lifecycle().runtimeStatus(deployment.appId),
+      deployment,
+    );
     return this.finishRuntime(
       operation,
       runtime,
@@ -686,8 +734,15 @@ export class DeploymentExecutor {
         { sideEffectState: verdict === 'failed' ? 'cleared' : 'unknown' },
       );
     }
-    if (verdict === 'unknown') {
-      return this.needsReview(operation, 'HOST_RESULT_UNKNOWN');
+    if (
+      verdict === 'unknown' ||
+      !observationSupportsSuccess(
+        operation.type,
+        runtime,
+        textOrNull(operation.externalRefs.releaseId),
+      )
+    ) {
+      return this.needsReview(operation, 'HOST_RESULT_UNKNOWN', runtime);
     }
     const writeback = await this.runtimeWriteback(
       operation,
@@ -715,6 +770,7 @@ export class DeploymentExecutor {
   /**
    * After a restart, unfinished operations that already called Releases are
    * read back and corrected. An in-progress release stays running.
+   * `needsReview` without an execution id stays unknown and is not deployed.
    */
   public async reconcileOutstanding(): Promise<number> {
     const rows = await this.options.database
@@ -726,6 +782,9 @@ export class DeploymentExecutor {
     let count = 0;
     for (const row of rows) {
       const operation = decode(row);
+      if (operation.state === 'needsReview' && !hasExternalRef(operation)) {
+        continue;
+      }
       if (!hasExternalRef(operation)) continue;
       await this.execute(operation.operationId).catch(() => undefined);
       count += 1;
@@ -1069,6 +1128,7 @@ export class DeploymentExecutor {
   private async needsReview(
     operation: OperationRecord,
     reason: string,
+    runtime?: ReleaseRuntimeSnapshot | null,
   ): Promise<OperationView> {
     const delay = Math.min(
       BACKOFF_CAP_MS,
@@ -1079,7 +1139,7 @@ export class DeploymentExecutor {
       'needsReview',
       'needs-review',
       reason,
-      null,
+      runtime ?? null,
     );
     const saved = await this.persist(
       operation,
@@ -1190,7 +1250,11 @@ export class DeploymentExecutor {
     if (
       writeback &&
       (writeback.operationOutcome !== 'succeeded' ||
-        !writeback.applyCurrentRelease)
+        !writeback.applyCurrentRelease ||
+        !writeback.hostId ||
+        !writeback.releaseId ||
+        !writeback.version ||
+        !writeback.artifactDigest)
     ) {
       return;
     }
@@ -1294,12 +1358,13 @@ export class DeploymentExecutor {
       operationType: operation.type,
       operationOutcome: mapped.operationOutcome,
       runtimeStatus: mapped.runtimeStatus,
-      releaseId: mapped.releaseId,
+      releaseId: observedText(observed?.releaseId) ?? mapped.releaseId,
       releasesDeploymentId: textOrNull(
         operation.externalRefs.releasesDeploymentId,
       ),
-      hostId: observed?.hostId ?? binding.hostScopeId,
-      version: observed?.version ?? null,
+      hostId: authoritativeHostId(observed),
+      version: observedText(observed?.version),
+      artifactDigest: observedText(observed?.artifactDigest),
       observedAt: this.now().toISOString(),
       applyCurrentRelease: mapped.applyCurrentRelease,
       errorCode: reason,
@@ -1438,6 +1503,36 @@ function generationOf(value: unknown): number {
 }
 
 /** Pending may run the first deploy. Every other lifecycle action needs active. */
+function isReadBackOnly(operation: OperationRecord): boolean {
+  return (
+    operation.state === 'needsReview' ||
+    operation.step === 'needs-review' ||
+    operation.step === 'reconcileQueued'
+  );
+}
+
+/**
+ * Copies host, version, digest, and release from the runtime snapshot and
+ * the deployment record. Host id is only the runtime's host id.
+ */
+function projectRuntime(
+  runtime: ReleaseRuntimeSnapshot | null,
+  deployment?: ReleaseDeploymentSnapshot,
+): ReleaseRuntimeSnapshot | null {
+  if (!runtime && !deployment) return null;
+  return {
+    state: runtime?.state ?? 'unknown',
+    available: runtime?.available === true,
+    hostId: authoritativeHostId(runtime),
+    version:
+      observedText(runtime?.version) ?? observedText(deployment?.version),
+    releaseId: observedText(runtime?.releaseId),
+    artifactDigest:
+      observedText(runtime?.artifactDigest) ??
+      observedText(deployment?.artifactDigest),
+  };
+}
+
 function bindingMayRun(status: string, type: string): boolean {
   if (status === 'active') return true;
   return status === 'pending' && type === 'deploy';

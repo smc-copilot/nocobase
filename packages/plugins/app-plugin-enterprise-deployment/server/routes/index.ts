@@ -490,7 +490,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
         summary: 'Reconcile a needsReview operation',
         operationId: 'enterpriseDeploymentReconcileOperation',
         description:
-          'Requires enterpriseDeployment manage. Queues a read-back of an existing execution. Does not insert an attempt and does not redeploy. When no execution id is stored, returns RESULT_UNKNOWN and leaves the row unchanged.',
+          'Requires enterpriseDeployment manage. Queues a read-back of an existing execution. Does not insert an attempt and does not redeploy. The body is a reason only: status, hostId, releaseId, and any other desired outcome are rejected. When no execution id is stored, returns RESULT_UNKNOWN and leaves the row unchanged.',
         responses: {
           202: dataResponse(OperationSchema, 'Accepted.'),
           400: apiErrorResponse(

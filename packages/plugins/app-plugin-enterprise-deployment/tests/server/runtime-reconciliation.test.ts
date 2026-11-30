@@ -97,6 +97,7 @@ function draft(): RuntimeWritebackDraft {
     releasesDeploymentId: 'dep-1',
     hostId: 'host',
     version: null,
+    artifactDigest: null,
     observedAt: now.toISOString(),
     applyCurrentRelease: true,
     errorCode: null,

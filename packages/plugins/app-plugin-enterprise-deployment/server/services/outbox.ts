@@ -351,6 +351,7 @@ function decode(row: Record<string, unknown>): OutboxRecord {
       releasesDeploymentId: null,
       hostId: null,
       version: null,
+      artifactDigest: null,
       observedAt: '',
       applyCurrentRelease: false,
       errorCode: null,

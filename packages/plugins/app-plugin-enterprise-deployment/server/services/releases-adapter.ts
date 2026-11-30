@@ -6,6 +6,7 @@ import {
 } from '@nocobase/app-plugin-releases/server';
 
 import { deploymentError } from '../errors.js';
+import { observedText } from './runtime-snapshot.js';
 import type {
   ReleaseAppSnapshot,
   ReleaseDeploymentSnapshot,
@@ -107,12 +108,7 @@ export function releasesPortFromReleases(releases: Releases): ReleasesPort {
       }
     },
     async runtimeStatus(appId) {
-      const [summary] = await releases.releases.summarizeApps([appId]);
-      if (!summary) return null;
-      return {
-        state: summary.runtime.state,
-        available: summary.runtime.available === true,
-      };
+      return observeRuntime(releases, appId);
     },
     async environmentProtected(environmentId) {
       const environment = await releases.environments.find(environmentId);
@@ -246,10 +242,16 @@ async function runtimeCall(
   const caller = await actor(releases, userId);
   try {
     const summary = await releases.releases[action](caller, appId);
-    return {
-      state: summary.runtime.state,
-      available: summary.runtime.available === true,
-    };
+    return (
+      (await observeRuntime(releases, appId, summary)) ?? {
+        state: summary.runtime.state,
+        available: summary.runtime.available === true,
+        hostId: null,
+        version: observedText(summary.runtime.version),
+        releaseId: null,
+        artifactDigest: null,
+      }
+    );
   } catch (error) {
     throw asDeploymentError(error);
   }
@@ -262,11 +264,15 @@ function deploymentSnapshot(view: {
   readonly status: ReleaseDeploymentSnapshot['status'];
   readonly requestId: string | null;
   readonly error: string | null;
-  readonly release?: { readonly checksum?: string | null } | null;
+  readonly release?: {
+    readonly checksum?: string | null;
+    readonly version?: string | null;
+  } | null;
   readonly artifact?: unknown;
 }): ReleaseDeploymentSnapshot {
   const checksum = view.release?.checksum?.trim() || '';
   const artifactDigest = checksum || digestOf(view.artifact) || null;
+  const version = view.release?.version?.trim() || '';
   return {
     id: view.id,
     appId: view.appId,
@@ -275,7 +281,109 @@ function deploymentSnapshot(view: {
     requestId: view.requestId,
     error: view.error,
     ...(artifactDigest ? { artifactDigest } : {}),
+    ...(version ? { version } : {}),
   };
+}
+
+/**
+ * Facts a Host runtime snapshot actually reported. `hostId` comes from the
+ * shared runtime on the single-app read. Version, digest, and release come
+ * from that snapshot and the current deployment. The environment driver is
+ * not a host id and is never copied here.
+ */
+async function observeRuntime(
+  releases: Releases,
+  appId: string,
+  acted?: ObservedApp,
+): Promise<ReleaseRuntimeSnapshot | null> {
+  const summary = acted ?? (await readAppSummary(releases, appId));
+  if (!summary) return null;
+  const hostId =
+    observedText(summary.host?.id) ??
+    (acted ? await hostIdFromApp(releases, appId) : null);
+  const deploymentId = observedText(summary.app.currentDeploymentId);
+  const release = deploymentId
+    ? await releaseFacts(releases, appId, deploymentId)
+    : null;
+  return {
+    state: summary.runtime.state,
+    available: summary.runtime.available === true,
+    hostId,
+    version:
+      observedText(summary.runtime.version) ??
+      observedText(summary.currentVersion) ??
+      release?.version ??
+      null,
+    releaseId: release?.releaseId ?? null,
+    artifactDigest: release?.artifactDigest ?? null,
+  };
+}
+
+async function readAppSummary(
+  releases: Releases,
+  appId: string,
+): Promise<ObservedApp | null> {
+  try {
+    return await releases.releases.getApp(SYSTEM_CALLER, appId);
+  } catch (error) {
+    if (isReason(error, 'APP_NOT_FOUND')) return null;
+  }
+  try {
+    const [summary] = await releases.releases.summarizeApps([appId]);
+    return summary ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Host id from the single-app read. Missing means the observation is incomplete. */
+async function hostIdFromApp(
+  releases: Releases,
+  appId: string,
+): Promise<string | null> {
+  try {
+    const app = await releases.releases.getApp(SYSTEM_CALLER, appId);
+    return observedText(app.host?.id);
+  } catch {
+    return null;
+  }
+}
+
+async function releaseFacts(
+  releases: Releases,
+  appId: string,
+  deploymentId: string,
+): Promise<{
+  releaseId: string | null;
+  version: string | null;
+  artifactDigest: string | null;
+} | null> {
+  try {
+    const deployment = await releases.releases.getDeployment(
+      SYSTEM_CALLER,
+      appId,
+      deploymentId,
+    );
+    const checksum = deployment.release?.checksum?.trim() || '';
+    return {
+      releaseId: observedText(deployment.releaseId),
+      version: observedText(deployment.release?.version),
+      artifactDigest: checksum || digestOf(deployment.artifact) || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+interface ObservedApp {
+  readonly app: { readonly currentDeploymentId: string | null };
+  readonly runtime: {
+    readonly state: string;
+    readonly available: boolean;
+    readonly version: string | null;
+  };
+  readonly currentVersion: string | null;
+  readonly host?: { readonly id: string } | null;
 }
 
 function digestOf(artifact: unknown): string {

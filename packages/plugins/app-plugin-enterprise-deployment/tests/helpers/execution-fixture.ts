@@ -13,6 +13,11 @@ import type {
 
 export const now = new Date('2026-11-30T00:00:00.000Z');
 
+/** Host id a scripted runtime reports. Distinct from the environment driver `host`. */
+export const OBSERVED_HOST_ID = 'runtime-host-1';
+export const OBSERVED_VERSION = '1.0.0';
+export const OBSERVED_DIGEST = 'sha256:abc';
+
 const policy = {
   deploymentId: 'hub-deploy-1',
   appId: 'meeting',
@@ -238,7 +243,7 @@ export function scriptedReleases(
     requests: 0,
     lastSource: null,
   };
-  const runtime = script.runtime ?? { state: 'running', available: true };
+  let observedReleaseId = script.deployment?.releaseId ?? 'rel-2';
   const deployment = (
     releaseId: string,
     status: ReleaseDeploymentSnapshot['status'] = 'succeeded',
@@ -249,6 +254,8 @@ export function scriptedReleases(
     status,
     requestId: null,
     error: status === 'failed' ? 'boom' : null,
+    artifactDigest: OBSERVED_DIGEST,
+    version: OBSERVED_VERSION,
     ...script.deployment,
   });
   const port: ReleasesPort = {
@@ -268,6 +275,7 @@ export function scriptedReleases(
         idempotencyKey: input.idempotencyKey,
       });
       if (script.failDeploy) throw new Error('deploy failed');
+      observedReleaseId = input.releaseId;
       return deployment(
         input.releaseId,
         script.deployment?.status ?? 'succeeded',
@@ -278,19 +286,20 @@ export function scriptedReleases(
         userId: input.userId,
         deploymentId: input.deploymentId,
       });
+      observedReleaseId = 'rel-1';
       return deployment('rel-1');
     },
     async start(input) {
       calls.start.push(input.userId);
-      return runtime;
+      return fillRuntime(script.runtime, 'running', true, observedReleaseId);
     },
     async stop(input) {
       calls.stop.push(input.userId);
-      return script.runtime ?? { state: 'stopped', available: false };
+      return fillRuntime(script.runtime, 'stopped', false, observedReleaseId);
     },
     async restart(input) {
       calls.restart.push(input.userId);
-      return runtime;
+      return fillRuntime(script.runtime, 'running', true, observedReleaseId);
     },
     async getDeployment(input) {
       if (script.source && script.source.id === input.deploymentId) {
@@ -299,17 +308,16 @@ export function scriptedReleases(
       }
       const snapshot: ReleaseDeploymentSnapshot = {
         ...deployment(
-          script.deployment?.releaseId ?? 'rel-2',
+          script.deployment?.releaseId ?? observedReleaseId,
           script.deployment?.status ?? 'succeeded',
         ),
         id: input.deploymentId,
-        artifactDigest: 'sha256:abc',
       };
       calls.lastSource = snapshot;
       return snapshot;
     },
     async runtimeStatus() {
-      return runtime;
+      return fillRuntime(script.runtime, 'running', true, observedReleaseId);
     },
     async environmentProtected() {
       return script.protected === true;
@@ -339,6 +347,37 @@ export function scriptedReleases(
     },
   };
   return { port, calls };
+}
+
+function fillRuntime(
+  partial: ReleaseRuntimeSnapshot | undefined,
+  fallbackState: string,
+  fallbackAvailable: boolean,
+  releaseId: string,
+): ReleaseRuntimeSnapshot {
+  if (!partial) {
+    return {
+      state: fallbackState,
+      available: fallbackAvailable,
+      hostId: OBSERVED_HOST_ID,
+      version: OBSERVED_VERSION,
+      releaseId,
+      artifactDigest: OBSERVED_DIGEST,
+    };
+  }
+  return {
+    state: partial.state,
+    available: partial.available,
+    hostId: partial.hostId === undefined ? OBSERVED_HOST_ID : partial.hostId,
+    version: partial.version === undefined ? OBSERVED_VERSION : partial.version,
+    ...(partial.releaseId !== undefined
+      ? { releaseId: partial.releaseId }
+      : {}),
+    artifactDigest:
+      partial.artifactDigest === undefined
+        ? OBSERVED_DIGEST
+        : partial.artifactDigest,
+  };
 }
 
 export function buildExecutor(

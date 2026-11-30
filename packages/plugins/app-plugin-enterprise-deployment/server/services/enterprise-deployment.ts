@@ -733,6 +733,7 @@ export class EnterpriseDeploymentService {
     input: ReconcileOperationInput,
     idempotencyKey: string,
   ): Promise<OperationView> {
+    rejectDesiredReconcileOutcome(input);
     const hash = payloadHash({ reason: input.reason });
     const loaded = await this.findOperation(operationId);
     if (!loaded) {
@@ -1704,4 +1705,29 @@ function operationRefs(
         }
       : {}),
   };
+}
+
+const DESIRED_RECONCILE_FIELDS = [
+  'status',
+  'state',
+  'operationOutcome',
+  'hostId',
+  'releaseId',
+  'version',
+  'artifactDigest',
+  'runtimeStatus',
+  'applyCurrentRelease',
+] as const;
+
+/** Reconcile accepts a reason. A desired host result is not an input. */
+function rejectDesiredReconcileOutcome(input: ReconcileOperationInput): void {
+  const record = input as ReconcileOperationInput & Record<string, unknown>;
+  const present = DESIRED_RECONCILE_FIELDS.filter((key) => key in record);
+  if (present.length === 0) return;
+  throw deploymentError(
+    'INVALID_ARGUMENT',
+    'RECONCILE_DESIRED_OUTCOME',
+    'Reconcile reads the host back. It does not accept a desired status or observation.',
+    { fields: [...present] },
+  );
 }

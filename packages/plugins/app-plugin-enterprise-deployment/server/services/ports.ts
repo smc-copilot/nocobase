@@ -216,14 +216,24 @@ export interface ReleaseDeploymentSnapshot {
    * record has no checksum to re-check.
    */
   readonly artifactDigest?: string | null;
+  /** Release version from the Releases record. Absent when that read omitted it. */
+  readonly version?: string | null;
 }
 
 export interface ReleaseRuntimeSnapshot {
   readonly state: string;
   readonly available: boolean;
+  /**
+   * Runtime id from the Host observation. Null when the Host did not report
+   * one. This is never the environment driver (`hostScopeId`).
+   */
   readonly hostId?: string | null;
+  /** Version the Host or the current release record reported. */
   readonly version?: string | null;
+  /** Release the Host or the current deployment is actually running. */
   readonly releaseId?: string | null;
+  /** Artifact digest the release record or the host run reported. */
+  readonly artifactDigest?: string | null;
 }
 
 export interface ReleaseRequestSnapshot {

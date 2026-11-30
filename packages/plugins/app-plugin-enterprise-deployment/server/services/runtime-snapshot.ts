@@ -50,6 +50,8 @@ export interface RuntimeWritebackDraft {
   readonly releasesDeploymentId: string | null;
   readonly hostId: string | null;
   readonly version: string | null;
+  /** Digest copied from the Releases observation. Null when that read omitted it. */
+  readonly artifactDigest: string | null;
   readonly observedAt: string;
   readonly applyCurrentRelease: boolean;
   readonly errorCode: string | null;
@@ -225,6 +227,7 @@ export function writebackIdentity(
     bindingId: draft.bindingId,
     errorCode: draft.errorCode,
     eventType: draft.eventType,
+    artifactDigest: draft.artifactDigest,
     hostId: draft.hostId,
     hubDeploymentId: draft.hubDeploymentId,
     operationId: draft.operationId,
@@ -244,6 +247,49 @@ export function sanitizeErrorMessage(value: string | null): string | null {
     .replace(/bearer\s+[a-z0-9._~+/-]+/giu, 'bearer [redacted]')
     .replace(/[A-Za-z0-9+/]{32,}={0,2}/gu, '[redacted]');
   return stripped.length > 500 ? `${stripped.slice(0, 500)}` : stripped;
+}
+
+/** Non-empty observation text. Blank and missing values are absent. */
+export function observedText(value: string | null | undefined): string | null {
+  const text = value?.trim() ?? '';
+  return text.length > 0 ? text : null;
+}
+
+/**
+ * Host id taken from a Releases or Host runtime snapshot.
+ * An environment driver id is not an argument and is never filled in here.
+ */
+export function authoritativeHostId(
+  observed: { readonly hostId?: string | null } | null | undefined,
+): string | null {
+  return observedText(observed?.hostId);
+}
+
+/**
+ * A confirmed success needs a real host id. A release change also needs the
+ * version, digest, and release the observation reported, and that release
+ * has to be the one this attempt asked for when the attempt named one.
+ */
+export function observationSupportsSuccess(
+  type: string,
+  observed: {
+    readonly hostId?: string | null;
+    readonly version?: string | null;
+    readonly releaseId?: string | null;
+    readonly artifactDigest?: string | null;
+  } | null,
+  intendedReleaseId: string | null,
+): boolean {
+  if (!authoritativeHostId(observed)) return false;
+  if (type !== 'deploy' && type !== 'upgrade' && type !== 'rollback') {
+    return true;
+  }
+  const releaseId = observedText(observed?.releaseId);
+  const version = observedText(observed?.version);
+  const digest = observedText(observed?.artifactDigest);
+  if (!releaseId || !version || !digest) return false;
+  if (intendedReleaseId && releaseId !== intendedReleaseId) return false;
+  return true;
 }
 
 function result(input: Omit<HostResult, 'eventType'>): HostResult {
