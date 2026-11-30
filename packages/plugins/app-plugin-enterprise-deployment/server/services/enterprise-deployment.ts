@@ -1416,6 +1416,8 @@ function toBinding(row: Record<string, unknown>): BindingView {
     configRevision: toInt(row.configRevision),
     lifecycleRevision: toInt(row.lifecycleRevision),
     status: text(row.status) as BindingStatus,
+    currentDeploymentId: textOrNull(row.currentDeploymentId),
+    currentReleaseId: textOrNull(row.currentReleaseId),
     createdAt: iso(toDate(row.createdAt)),
     updatedAt: iso(toDate(row.updatedAt)),
   };

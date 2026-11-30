@@ -134,6 +134,10 @@ export interface BindingView {
   readonly configRevision: number;
   readonly lifecycleRevision: number;
   readonly status: BindingStatus;
+  /** Set only after a verified successful deploy. Null while the binding is pending. */
+  readonly currentDeploymentId: string | null;
+  /** Release recorded with `currentDeploymentId`. Null while the binding is pending. */
+  readonly currentReleaseId: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }

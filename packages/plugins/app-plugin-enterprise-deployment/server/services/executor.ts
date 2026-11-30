@@ -84,6 +84,8 @@ interface BindingRecord {
   readonly hubDeploymentId: string | null;
   readonly hubPolicySnapshot: HubPolicySnapshot | null;
   readonly status: string;
+  readonly identityState: string;
+  readonly lifecycleRevision: number;
 }
 
 interface SavePatch {
@@ -218,7 +220,11 @@ export class DeploymentExecutor {
 
   private async run(operation: OperationRecord): Promise<OperationView> {
     const binding = await this.loadBinding(operation.bindingId);
-    if (!binding || binding.status !== 'active' || !binding.releaseAppId) {
+    if (
+      !binding ||
+      !binding.releaseAppId ||
+      !bindingMayRun(binding.status, operation.type)
+    ) {
       return this.fail(operation.operationId, 'BINDING_NOT_ACTIVE', 'binding');
     }
     if (!operation.actorId) {
@@ -875,8 +881,57 @@ export class DeploymentExecutor {
       ) {
         await this.outbox.enqueue(connection, writeback);
       }
+      await this.activateVerifiedBinding(connection, saved, writeback);
       return saved;
     });
+  }
+
+  /**
+   * First deploy stays pending until this transaction records a confirmed
+   * host success. The same commit stores the outbox row, the success
+   * pointers, and pending → active. Failure and unknown leave the binding
+   * pending and do not clear pointers.
+   */
+  private async activateVerifiedBinding(
+    connection: DatabaseConnection,
+    operation: OperationRecord,
+    writeback: RuntimeWritebackDraft | null | undefined,
+  ): Promise<void> {
+    if (operation.type !== 'deploy') return;
+    if (operation.state !== 'succeeded' || operation.step !== 'confirmed') {
+      return;
+    }
+    if (
+      writeback &&
+      (writeback.operationOutcome !== 'succeeded' ||
+        !writeback.applyCurrentRelease)
+    ) {
+      return;
+    }
+    const deploymentId =
+      writeback?.releasesDeploymentId ??
+      textOrNull(operation.externalRefs.releasesDeploymentId);
+    const releaseId =
+      writeback?.releaseId ?? textOrNull(operation.externalRefs.releaseId);
+    if (!deploymentId || !releaseId) return;
+    const binding = await this.loadBinding(operation.bindingId, connection);
+    if (!binding || binding.status !== 'pending') return;
+    await connection.query
+      .updateTable(tables.bindings)
+      .set({
+        status: 'active',
+        ...(binding.identityState === 'pending'
+          ? { identityState: 'active' }
+          : {}),
+        currentDeploymentId: deploymentId,
+        currentReleaseId: releaseId,
+        lifecycleRevision: binding.lifecycleRevision + 1,
+        updatedAt: this.now(),
+      })
+      .where('bindingId', '=', binding.bindingId)
+      .where('status', '=', 'pending')
+      .where('lifecycleRevision', '=', binding.lifecycleRevision)
+      .execute();
   }
 
   private async findBySignal(
@@ -978,10 +1033,12 @@ export class DeploymentExecutor {
     }
   }
 
-  private async loadBinding(bindingId: string): Promise<BindingRecord | null> {
-    const row = await this.options.database
-      .connection()
-      .query.selectFrom(tables.bindings)
+  private async loadBinding(
+    bindingId: string,
+    connection: DatabaseConnection = this.options.database.connection(),
+  ): Promise<BindingRecord | null> {
+    const row = await connection.query
+      .selectFrom(tables.bindings)
       .selectAll()
       .where('bindingId', '=', bindingId)
       .executeTakeFirst();
@@ -998,6 +1055,8 @@ export class DeploymentExecutor {
         null,
       ),
       status: text(row.status),
+      identityState: text(row.identityState),
+      lifecycleRevision: toInt(row.lifecycleRevision),
     };
   }
 }
@@ -1072,6 +1131,12 @@ interface Lifecycle {
   environmentProtected?: ReleasesPort['environmentProtected'];
   createRequest?: ReleasesPort['createRequest'];
   getRequest?: ReleasesPort['getRequest'];
+}
+
+/** Pending may run the first deploy. Every other lifecycle action needs active. */
+function bindingMayRun(status: string, type: string): boolean {
+  if (status === 'active') return true;
+  return status === 'pending' && type === 'deploy';
 }
 
 function runtimeVerdict(

@@ -52,9 +52,17 @@ export async function seedExecution(
     readonly leaseExpiresAt?: Date | null;
     readonly leasedBy?: string | null;
     readonly operationId?: string;
+    /** Overrides the binding status. Deploy defaults to pending; other types default to active. */
+    readonly bindingStatus?: string;
+    readonly identityState?: string;
+    readonly currentDeploymentId?: string | null;
+    readonly currentReleaseId?: string | null;
   } = {},
 ): Promise<string> {
   const operationId = options.operationId ?? 'op-1';
+  const type = options.type ?? 'deploy';
+  const bindingStatus =
+    options.bindingStatus ?? (type === 'deploy' ? 'pending' : 'active');
   const connection = database.connection();
   const existing = await connection.query
     .selectFrom('enterpriseDeploymentBindings')
@@ -74,10 +82,14 @@ export async function seedExecution(
         hubEnvironment: 'prod',
         hubPolicySnapshot: JSON.stringify(policy),
         identityMode: 'enterprise',
-        identityState: 'active',
+        identityState:
+          options.identityState ??
+          (bindingStatus === 'active' ? 'active' : 'pending'),
         configRevision: 1,
         lifecycleRevision: 1,
-        status: 'active',
+        status: bindingStatus,
+        currentDeploymentId: options.currentDeploymentId ?? null,
+        currentReleaseId: options.currentReleaseId ?? null,
         createdAt: now,
         updatedAt: now,
       })
@@ -88,7 +100,7 @@ export async function seedExecution(
     .values({
       operationId,
       bindingId: 'bind-1',
-      type: options.type ?? 'deploy',
+      type,
       idempotencyKey: `idem-${operationId}`,
       payloadHash: 'hash',
       desiredRevision: 1,
@@ -96,7 +108,7 @@ export async function seedExecution(
       step: options.step ?? 'queued',
       attempt: options.attempt ?? 1,
       externalRefs: JSON.stringify(
-        options.refs ?? { releaseId: 'rel-2', type: options.type ?? 'deploy' },
+        options.refs ?? { releaseId: 'rel-2', type },
       ),
       actorId: 'publisher-1',
       traceId: 'trace-1',

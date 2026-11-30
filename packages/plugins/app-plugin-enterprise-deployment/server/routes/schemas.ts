@@ -206,6 +206,8 @@ export const BindingSchema: z.ZodType<BindingView> = z
     configRevision: z.number().int(),
     lifecycleRevision: z.number().int(),
     status: z.enum(['pending', 'active', 'disabled', 'needsReview']),
+    currentDeploymentId: z.string().nullable(),
+    currentReleaseId: z.string().nullable(),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
   })

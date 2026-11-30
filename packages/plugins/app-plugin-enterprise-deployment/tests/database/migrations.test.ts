@@ -199,6 +199,33 @@ describeMigration('enterprise_deployment_202611300004_hub_sync_outbox', {
   },
 });
 
+describeMigration(
+  'enterprise_deployment_202611300005_binding_success_pointers',
+  {
+    sources,
+    up: async ({ expectCollection }) => {
+      const bindings = expectCollection('enterpriseDeploymentBindings');
+      await bindings.toExist();
+      await bindings.toHaveField('currentDeploymentId', {
+        type: 'string',
+        nullable: true,
+        length: 128,
+      });
+      await bindings.toHaveField('currentReleaseId', {
+        type: 'string',
+        nullable: true,
+        length: 128,
+      });
+    },
+    down: async ({ expectCollection }) => {
+      const bindings = expectCollection('enterpriseDeploymentBindings');
+      await bindings.toExist();
+      await bindings.not.toHaveField('currentDeploymentId');
+      await bindings.not.toHaveField('currentReleaseId');
+    },
+  },
+);
+
 describeMigration('enterprise_deployment_202611300001_binding_hub_snapshot', {
   sources,
   up: async ({ expectCollection }) => {
