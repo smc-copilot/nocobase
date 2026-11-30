@@ -346,6 +346,9 @@ export function buildExecutor(
     readonly port: ReleasesPort;
     readonly hub?: HubRegistryPort;
     readonly allow?: boolean;
+    readonly workerId?: string;
+    readonly now?: () => Date;
+    readonly leaseTtlMs?: number;
   },
 ): DeploymentExecutor {
   return new DeploymentExecutor({
@@ -358,7 +361,10 @@ export function buildExecutor(
         return options.allow !== false;
       },
     },
-    now: () => now,
-    workerId: 'worker-test',
+    now: options.now ?? (() => now),
+    workerId: options.workerId ?? 'worker-test',
+    ...(options.leaseTtlMs !== undefined
+      ? { leaseTtlMs: options.leaseTtlMs }
+      : {}),
   });
 }

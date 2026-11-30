@@ -78,6 +78,8 @@ interface OperationRecord {
   readonly finishedAt: Date | null;
   readonly leasedBy: string | null;
   readonly leaseExpiresAt: Date | null;
+  /** Monotonic fencing token. Acquire increments it; stale writers must match it. */
+  readonly leaseGeneration: number;
   readonly desiredRevision: number;
 }
 
@@ -106,6 +108,17 @@ interface SavePatch {
   readonly finishedAt?: Date | null;
   readonly leasedBy?: string | null;
   readonly leaseExpiresAt?: Date | null;
+}
+
+interface PersistOutcome {
+  readonly record: OperationRecord;
+  readonly applied: boolean;
+}
+
+/** Generation match, and the lease owner when this worker claimed the row. */
+interface WriteFence {
+  readonly leaseGeneration: number;
+  readonly leasedBy?: string;
 }
 
 /**
@@ -159,7 +172,7 @@ export class DeploymentExecutor {
     try {
       return await this.run(leased);
     } catch (error) {
-      return this.fail(leased.operationId, reasonOf(error), 'failed');
+      return this.fail(leased, reasonOf(error), 'failed');
     }
   }
 
@@ -168,7 +181,9 @@ export class DeploymentExecutor {
     const operation = await this.findBySignal(signal);
     if (!operation || TERMINAL.has(operation.state)) return;
     if (signal.kind === 'rejected') {
-      await this.fail(operation.operationId, 'APPROVAL_REQUIRED', 'approval');
+      await this.fail(operation, 'APPROVAL_REQUIRED', 'approval', undefined, {
+        matchOwner: false,
+      });
       return;
     }
     if (signal.kind === 'cancelled') {
@@ -180,7 +195,7 @@ export class DeploymentExecutor {
         null,
       );
       await this.persist(
-        operation.operationId,
+        operation,
         {
           state: 'cancelled',
           step: 'cancelled',
@@ -190,14 +205,17 @@ export class DeploymentExecutor {
           leaseExpiresAt: null,
         },
         writeback,
+        { matchOwner: false },
       );
       return;
     }
     if (signal.kind === 'failed') {
       await this.fail(
-        operation.operationId,
+        operation,
         'RELEASE_EXECUTION_FAILED',
         'release',
+        undefined,
+        { matchOwner: false },
       );
       return;
     }
@@ -209,12 +227,17 @@ export class DeploymentExecutor {
           : {}),
         ...(signal.requestId ? { releasesRequestId: signal.requestId } : {}),
       };
-      await this.persist(operation.operationId, {
-        state: 'running',
-        step: 'awaiting-release',
-        externalRefs: refs,
-        lastErrorReason: null,
-      });
+      await this.persist(
+        operation,
+        {
+          state: 'running',
+          step: 'awaiting-release',
+          externalRefs: refs,
+          lastErrorReason: null,
+        },
+        null,
+        { matchOwner: false },
+      );
       if (signal.deploymentId) {
         await this.reconcileDeployment(
           { ...operation, externalRefs: refs, state: 'running' },
@@ -233,29 +256,21 @@ export class DeploymentExecutor {
       !binding.releaseAppId ||
       !bindingMayRun(binding.status, operation.type)
     ) {
-      return this.fail(operation.operationId, 'BINDING_NOT_ACTIVE', 'binding');
+      return this.fail(operation, 'BINDING_NOT_ACTIVE', 'binding');
     }
     if (!operation.actorId) {
-      return this.fail(
-        operation.operationId,
-        'PERMISSION_DENIED',
-        'permission',
-      );
+      return this.fail(operation, 'PERMISSION_DENIED', 'permission');
     }
     const allowed = await this.allows(operation.actorId, binding);
     if (!allowed) {
-      return this.fail(
-        operation.operationId,
-        'PERMISSION_DENIED',
-        'permission',
-      );
+      return this.fail(operation, 'PERMISSION_DENIED', 'permission');
     }
     const fresh = await this.freshHub(binding, operation.traceId);
     if (fresh === 'unavailable') {
-      return this.fail(operation.operationId, 'HUB_BRIDGE_UNAVAILABLE', 'hub');
+      return this.fail(operation, 'HUB_BRIDGE_UNAVAILABLE', 'hub');
     }
     if (fresh === 'rejected') {
-      return this.fail(operation.operationId, 'HUB_POLICY_CHANGED', 'hub');
+      return this.fail(operation, 'HUB_POLICY_CHANGED', 'hub');
     }
     if (operation.externalRefs.releasesDeploymentId) {
       return this.reconcileDeployment(
@@ -270,28 +285,34 @@ export class DeploymentExecutor {
     if (operation.type === 'rollback') {
       const gated = await this.prepareRollback(operation, binding);
       if (!gated.ok) {
-        return this.fail(operation.operationId, gated.reason, 'rollback');
+        return this.fail(operation, gated.reason, 'rollback');
       }
       current = gated.operation;
     }
     if (await this.needsHumanApproval(binding, current)) {
       const approvalReleaseId = await this.resolveReleaseId(current, binding);
       if (!approvalReleaseId) {
-        return this.fail(current.operationId, 'RELEASE_ID_REQUIRED', 'release');
+        return this.fail(current, 'RELEASE_ID_REQUIRED', 'release');
       }
       return this.requestApproval(current, binding, approvalReleaseId);
     }
     const releaseId = await this.resolveReleaseId(current, binding);
     if (!releaseId) {
-      return this.fail(current.operationId, 'RELEASE_ID_REQUIRED', 'release');
+      return this.fail(current, 'RELEASE_ID_REQUIRED', 'release');
     }
-    const withRelease = await this.persist(current.operationId, {
+    const withRelease = await this.persist(current, {
       step: 'admitted',
       externalRefs: { ...current.externalRefs, releaseId },
     });
-    const admitted = await this.admit(withRelease, binding, releaseId, fresh);
+    if (!withRelease.applied) return toView(withRelease.record);
+    const admitted = await this.admit(
+      withRelease.record,
+      binding,
+      releaseId,
+      fresh,
+    );
     if (typeof admitted === 'string') {
-      return this.fail(current.operationId, admitted, 'admission');
+      return this.fail(withRelease.record, admitted, 'admission');
     }
     return this.dispatch(admitted, binding, releaseId);
   }
@@ -344,7 +365,7 @@ export class DeploymentExecutor {
       concurrentOperationId: await this.findConflictingOperation(operation),
     });
     if (!decision.ok) return decision;
-    const saved = await this.persist(operation.operationId, {
+    const saved = await this.persist(operation, {
       externalRefs: {
         ...operation.externalRefs,
         deploymentId: decision.rollbackToDeploymentId,
@@ -352,7 +373,8 @@ export class DeploymentExecutor {
         fromDeploymentId: decision.fromDeploymentId,
       },
     });
-    return { ok: true, operation: saved };
+    if (!saved.applied) return { ok: false, reason: 'LEASE_LOST' };
+    return { ok: true, operation: saved.record };
   }
 
   private async rollbackReleaseFacts(
@@ -418,7 +440,12 @@ export class DeploymentExecutor {
     const releases = this.lifecycle();
     const userId = operation.actorId ?? '';
     const appId = binding.releaseAppId ?? '';
-    await this.persist(operation.operationId, { step: 'calling-releases' });
+    if (!(await this.renewLease(operation))) {
+      return toView((await this.load(operation.operationId)) ?? operation);
+    }
+    const marked = await this.persist(operation, { step: 'calling-releases' });
+    if (!marked.applied) return toView(marked.record);
+    const owned = marked.record;
     try {
       if (operation.type === 'deploy' || operation.type === 'upgrade') {
         const deployment = await releases.deploy({
@@ -427,23 +454,19 @@ export class DeploymentExecutor {
           releaseId,
           idempotencyKey: operation.operationId,
         });
-        return this.afterDeployment(operation, deployment);
+        return this.afterDeployment(owned, deployment);
       }
       if (operation.type === 'rollback') {
         const deploymentId = textOrNull(operation.externalRefs.deploymentId);
         if (!deploymentId) {
-          return this.fail(
-            operation.operationId,
-            'ROLLBACK_TARGET_REQUIRED',
-            'rollback',
-          );
+          return this.fail(owned, 'ROLLBACK_TARGET_REQUIRED', 'rollback');
         }
         const deployment = await releases.rollback({
           userId,
           appId,
           deploymentId,
         });
-        return this.afterDeployment(operation, deployment);
+        return this.afterDeployment(owned, deployment);
       }
       const runtime = await releases[
         operation.type as 'start' | 'stop' | 'restart'
@@ -451,13 +474,13 @@ export class DeploymentExecutor {
         userId,
         appId,
       });
-      return this.finishRuntime(operation, runtime);
+      return this.finishRuntime(owned, runtime);
     } catch (error) {
       if (reasonOf(error) === 'APPROVAL_REQUIRED') {
-        return this.requestApproval(operation, binding, releaseId);
+        return this.requestApproval(owned, binding, releaseId);
       }
-      if (hasExternalRef(operation)) {
-        return this.fail(operation.operationId, reasonOf(error), 'release');
+      if (hasExternalRef(owned)) {
+        return this.fail(owned, reasonOf(error), 'release');
       }
       throw error;
     }
@@ -469,8 +492,11 @@ export class DeploymentExecutor {
     releaseId: string,
   ): Promise<OperationView> {
     const releases = this.lifecycle();
+    if (!(await this.renewLease(operation))) {
+      return toView((await this.load(operation.operationId)) ?? operation);
+    }
     if (!releases.createRequest) {
-      return this.fail(operation.operationId, 'APPROVAL_REQUIRED', 'approval');
+      return this.fail(operation, 'APPROVAL_REQUIRED', 'approval');
     }
     const rollbackTarget =
       operation.type === 'rollback'
@@ -483,26 +509,25 @@ export class DeploymentExecutor {
         ? { rollbackToDeploymentId: rollbackTarget }
         : { releaseId }),
     });
-    return toView(
-      await this.persist(operation.operationId, {
-        state: 'waitingApproval',
-        step: 'awaiting-approval',
-        lastErrorReason: null,
-        externalRefs: {
-          ...operation.externalRefs,
-          releaseId,
-          releasesRequestId: request.id,
-          releasesAppId: binding.releaseAppId,
-        },
-      }),
-    );
+    const saved = await this.persist(operation, {
+      state: 'waitingApproval',
+      step: 'awaiting-approval',
+      lastErrorReason: null,
+      externalRefs: {
+        ...operation.externalRefs,
+        releaseId,
+        releasesRequestId: request.id,
+        releasesAppId: binding.releaseAppId,
+      },
+    });
+    return toView(saved.record);
   }
 
   private async afterDeployment(
     operation: OperationRecord,
     deployment: ReleaseDeploymentSnapshot,
   ): Promise<OperationView> {
-    const saved = await this.persist(operation.operationId, {
+    const saved = await this.persist(operation, {
       state: 'running',
       step: 'awaiting-release',
       externalRefs: {
@@ -515,7 +540,8 @@ export class DeploymentExecutor {
           : {}),
       },
     });
-    return this.finishDeployment(saved, deployment);
+    if (!saved.applied) return toView(saved.record);
+    return this.finishDeployment(saved.record, deployment);
   }
 
   private async reconcileDeployment(
@@ -553,7 +579,7 @@ export class DeploymentExecutor {
     if (!request) return this.needsReview(operation, 'RELEASE_RESULT_UNKNOWN');
     if (request.status === 'rejected' || request.status === 'cancelled') {
       return this.fail(
-        operation.operationId,
+        operation,
         request.status === 'cancelled'
           ? 'APPROVAL_CANCELLED'
           : 'APPROVAL_REQUIRED',
@@ -562,7 +588,7 @@ export class DeploymentExecutor {
     }
     const approver = request.decidedBy ? { approverId: request.decidedBy } : {};
     if (request.deploymentId) {
-      const saved = await this.persist(operation.operationId, {
+      const saved = await this.persist(operation, {
         state: 'running',
         step: 'awaiting-release',
         externalRefs: {
@@ -572,15 +598,15 @@ export class DeploymentExecutor {
           ...approver,
         },
       });
-      return this.reconcileDeployment(saved, request.deploymentId);
+      if (!saved.applied) return toView(saved.record);
+      return this.reconcileDeployment(saved.record, request.deploymentId);
     }
-    return toView(
-      await this.persist(operation.operationId, {
-        state: 'waitingApproval',
-        step: 'awaiting-approval',
-        externalRefs: { ...operation.externalRefs, ...approver },
-      }),
-    );
+    const waiting = await this.persist(operation, {
+      state: 'waitingApproval',
+      step: 'awaiting-approval',
+      externalRefs: { ...operation.externalRefs, ...approver },
+    });
+    return toView(waiting.record);
   }
 
   private async finishDeployment(
@@ -592,16 +618,15 @@ export class DeploymentExecutor {
       deployment.status === 'deploying' ||
       deployment.status === 'cancelling'
     ) {
-      return toView(
-        await this.persist(operation.operationId, {
-          state: 'running',
-          step: 'awaiting-release',
-          externalRefs: {
-            ...operation.externalRefs,
-            releasesDeploymentId: deployment.id,
-          },
-        }),
-      );
+      const waiting = await this.persist(operation, {
+        state: 'running',
+        step: 'awaiting-release',
+        externalRefs: {
+          ...operation.externalRefs,
+          releasesDeploymentId: deployment.id,
+        },
+      });
+      return toView(waiting.record);
     }
     if (deployment.status === 'cancelled') {
       const writeback = await this.runtimeWriteback(
@@ -611,25 +636,24 @@ export class DeploymentExecutor {
         null,
         null,
       );
-      return toView(
-        await this.persist(
-          operation.operationId,
-          {
-            state: 'cancelled',
-            step: 'cancelled',
-            finishedAt: this.now(),
-            nextAttemptAt: null,
-            leasedBy: null,
-            leaseExpiresAt: null,
-          },
-          writeback,
-        ),
+      const cancelled = await this.persist(
+        operation,
+        {
+          state: 'cancelled',
+          step: 'cancelled',
+          finishedAt: this.now(),
+          nextAttemptAt: null,
+          leasedBy: null,
+          leaseExpiresAt: null,
+        },
+        writeback,
       );
+      return toView(cancelled.record);
     }
     if (deployment.status === 'failed') {
       const runtime = await this.observedRuntime(deployment.appId);
       return this.fail(
-        operation.operationId,
+        operation,
         'RELEASE_EXECUTION_FAILED',
         'release',
         runtime,
@@ -650,11 +674,7 @@ export class DeploymentExecutor {
   ): Promise<OperationView> {
     const verdict = runtimeVerdict(operation.type, runtime);
     if (!deploymentSucceeded || verdict === 'failed') {
-      return this.fail(
-        operation.operationId,
-        'RELEASE_EXECUTION_FAILED',
-        'runtime',
-      );
+      return this.fail(operation, 'RELEASE_EXECUTION_FAILED', 'runtime');
     }
     if (verdict === 'unknown') {
       return this.needsReview(operation, 'HOST_RESULT_UNKNOWN');
@@ -666,21 +686,20 @@ export class DeploymentExecutor {
       null,
       runtime,
     );
-    return toView(
-      await this.persist(
-        operation.operationId,
-        {
-          state: 'succeeded',
-          step: 'confirmed',
-          lastErrorReason: null,
-          finishedAt: this.now(),
-          nextAttemptAt: null,
-          leasedBy: null,
-          leaseExpiresAt: null,
-        },
-        writeback,
-      ),
+    const saved = await this.persist(
+      operation,
+      {
+        state: 'succeeded',
+        step: 'confirmed',
+        lastErrorReason: null,
+        finishedAt: this.now(),
+        nextAttemptAt: null,
+        leasedBy: null,
+        leaseExpiresAt: null,
+      },
+      writeback,
     );
+    return toView(saved.record);
   }
 
   /**
@@ -726,7 +745,7 @@ export class DeploymentExecutor {
         hubPolicySnapshot: binding.hubPolicySnapshot,
         operationId: operation.operationId,
         releaseId,
-        leaseGeneration: leaseGenerationOf(operation.externalRefs),
+        leaseGeneration: operation.leaseGeneration,
         actorUserId: operation.actorId,
         appId: binding.releaseAppId ?? '',
         ...(fresh && fresh.currentReleaseId !== undefined
@@ -751,20 +770,22 @@ export class DeploymentExecutor {
     if (!Number.isFinite(expiresAt) || expiresAt <= this.now().getTime()) {
       return 'ADMISSION_REJECTED';
     }
-    const leaseGeneration = leaseGenerationOf(operation.externalRefs);
     if (
       decision.leaseGeneration != null &&
-      decision.leaseGeneration !== leaseGeneration
+      decision.leaseGeneration !== operation.leaseGeneration
     ) {
       return 'ADMISSION_REJECTED';
     }
-    return this.persist(operation.operationId, {
+    const saved = await this.persist(operation, {
       externalRefs: {
         ...operation.externalRefs,
         releaseId,
         decisionId: decision.decisionId,
+        leaseGeneration: operation.leaseGeneration,
       },
     });
+    if (!saved.applied) return 'LEASE_LOST';
+    return saved.record;
   }
 
   private async freshHub(
@@ -888,14 +909,15 @@ export class DeploymentExecutor {
       return null;
     }
     const now = this.now();
-    const held =
+    const heldByOther =
       operation.leasedBy !== null &&
       operation.leaseExpiresAt !== null &&
       operation.leaseExpiresAt.getTime() > now.getTime() &&
       !operation.leasedBy.startsWith(`${this.workerId}:`);
-    if (held) return null;
+    if (heldByOther) return null;
     const leaseId = `${this.workerId}:${randomUUID()}`;
     const expiry = new Date(now.getTime() + this.leaseTtlMs);
+    const nextGeneration = operation.leaseGeneration + 1;
     const nextState: OperationState =
       operation.state === 'pending' ? 'running' : operation.state;
     const attempt =
@@ -903,33 +925,104 @@ export class DeploymentExecutor {
       (operation.step === 'queued' || operation.step === 'retryQueued')
         ? operation.attempt
         : operation.attempt + 1;
-    await this.options.database
+    const ownLease =
+      operation.leasedBy !== null &&
+      operation.leasedBy.startsWith(`${this.workerId}:`);
+    const updated = await this.options.database
       .connection()
       .query.updateTable(tables.operations)
       .set({
         leasedBy: leaseId,
         leaseExpiresAt: expiry,
+        leaseGeneration: nextGeneration,
         state: nextState,
         attempt,
         step: operation.step === 'queued' ? 'leased' : operation.step,
+        externalRefs: writeJson({
+          ...operation.externalRefs,
+          leaseGeneration: nextGeneration,
+        }),
       })
       .where('operationId', '=', operation.operationId)
-      .where('state', '=', operation.state)
+      .where('leaseGeneration', '=', operation.leaseGeneration)
+      .where('state', 'in', [...OPENABLE])
+      .where((eb) =>
+        eb.or([
+          eb('leasedBy', 'is', null),
+          eb('leaseExpiresAt', 'is', null),
+          eb('leaseExpiresAt', '<=', now),
+          ...(ownLease ? [eb('leasedBy', '=', operation.leasedBy)] : []),
+        ]),
+      )
       .execute();
+    if ((updated.updatedCount ?? 0) < 1) return null;
     const latest = await this.load(operation.operationId);
-    if (!latest || latest.leasedBy !== leaseId) return null;
+    if (
+      !latest ||
+      latest.leasedBy !== leaseId ||
+      latest.leaseGeneration !== nextGeneration
+    ) {
+      return null;
+    }
     return latest;
   }
 
+  /**
+   * Extends this worker's lease when the generation still matches.
+   * A stale generation, a different owner, or a lost database connection
+   * returns false. Callers must not start a new host change after false.
+   */
+  public async heartbeat(lease: {
+    readonly operationId: string;
+    readonly leaseGeneration: number;
+    readonly leasedBy: string;
+  }): Promise<boolean> {
+    return this.renewLease(lease);
+  }
+
+  private async renewLease(operation: {
+    readonly operationId: string;
+    readonly leaseGeneration: number;
+    readonly leasedBy: string | null;
+  }): Promise<boolean> {
+    if (!operation.leasedBy) return false;
+    try {
+      const expiry = new Date(this.now().getTime() + this.leaseTtlMs);
+      const updated = await this.options.database
+        .connection()
+        .query.updateTable(tables.operations)
+        .set({ leaseExpiresAt: expiry })
+        .where('operationId', '=', operation.operationId)
+        .where('leaseGeneration', '=', operation.leaseGeneration)
+        .where('leasedBy', '=', operation.leasedBy)
+        .execute();
+      return (updated.updatedCount ?? 0) > 0;
+    } catch {
+      return false;
+    }
+  }
+
   private async fail(
-    operationId: string,
+    operation: OperationRecord,
     reason: string,
     step: string,
     runtime?: ReleaseRuntimeSnapshot | null,
+    options?: { readonly matchOwner?: boolean },
   ): Promise<OperationView> {
-    const current = await this.load(operationId);
-    if (!current || TERMINAL.has(current.state))
-      return toView(current ?? stub(operationId));
+    const current = await this.load(operation.operationId);
+    if (!current || TERMINAL.has(current.state)) {
+      return toView(current ?? stub(operation.operationId));
+    }
+    if (current.leaseGeneration !== operation.leaseGeneration) {
+      return toView(current);
+    }
+    if (
+      options?.matchOwner !== false &&
+      operation.leasedBy &&
+      current.leasedBy !== operation.leasedBy
+    ) {
+      return toView(current);
+    }
     const writeback = await this.runtimeWriteback(
       current,
       'failed',
@@ -937,21 +1030,21 @@ export class DeploymentExecutor {
       reason,
       runtime === undefined ? null : runtime,
     );
-    return toView(
-      await this.persist(
-        operationId,
-        {
-          state: 'failed',
-          step,
-          lastErrorReason: reason,
-          finishedAt: this.now(),
-          nextAttemptAt: null,
-          leasedBy: null,
-          leaseExpiresAt: null,
-        },
-        writeback,
-      ),
+    const saved = await this.persist(
+      operation,
+      {
+        state: 'failed',
+        step,
+        lastErrorReason: reason,
+        finishedAt: this.now(),
+        nextAttemptAt: null,
+        leasedBy: null,
+        leaseExpiresAt: null,
+      },
+      writeback,
+      options,
     );
+    return toView(saved.record);
   }
 
   private async needsReview(
@@ -969,29 +1062,30 @@ export class DeploymentExecutor {
       reason,
       null,
     );
-    return toView(
-      await this.persist(
-        operation.operationId,
-        {
-          state: 'needsReview',
-          step: 'needs-review',
-          lastErrorReason: reason,
-          nextAttemptAt: new Date(this.now().getTime() + delay),
-          leasedBy: null,
-          leaseExpiresAt: null,
-        },
-        writeback,
-      ),
+    const saved = await this.persist(
+      operation,
+      {
+        state: 'needsReview',
+        step: 'needs-review',
+        lastErrorReason: reason,
+        nextAttemptAt: new Date(this.now().getTime() + delay),
+        leasedBy: null,
+        leaseExpiresAt: null,
+      },
+      writeback,
     );
+    return toView(saved.record);
   }
 
   private async persist(
-    operationId: string,
+    operation: OperationRecord,
     patch: SavePatch,
     writeback?: RuntimeWritebackDraft | null,
-  ): Promise<OperationRecord> {
+    options?: { readonly matchOwner?: boolean },
+  ): Promise<PersistOutcome> {
+    const fence = fenceOf(operation, options?.matchOwner !== false);
     return this.options.database.transaction(async (connection) => {
-      const current = await this.load(operationId, connection);
+      const current = await this.load(operation.operationId, connection);
       if (!current) {
         throw deploymentError(
           'NOT_FOUND',
@@ -1003,7 +1097,7 @@ export class DeploymentExecutor {
         patch.state && !canTransition(current.state, patch.state)
           ? 'needsReview'
           : patch.state;
-      await connection.query
+      let update = connection.query
         .updateTable(tables.operations)
         .set({
           ...(state ? { state } : {}),
@@ -1031,9 +1125,19 @@ export class DeploymentExecutor {
             ? { lastErrorReason: 'ILLEGAL_TRANSITION' }
             : {}),
         })
-        .where('operationId', '=', operationId)
-        .execute();
-      const saved = (await this.load(operationId, connection)) ?? current;
+        .where('operationId', '=', operation.operationId)
+        .where('leaseGeneration', '=', fence.leaseGeneration);
+      if (fence.leasedBy !== undefined) {
+        update = update.where('leasedBy', '=', fence.leasedBy);
+      }
+      const updated = await update.execute();
+      if ((updated.updatedCount ?? 0) < 1) {
+        const latest =
+          (await this.load(operation.operationId, connection)) ?? current;
+        return { record: latest, applied: false };
+      }
+      const saved =
+        (await this.load(operation.operationId, connection)) ?? current;
       if (
         writeback &&
         shouldWriteBack(saved.state, saved.step, saved.lastErrorReason)
@@ -1041,7 +1145,7 @@ export class DeploymentExecutor {
         await this.outbox.enqueue(connection, writeback);
       }
       await this.activateVerifiedBinding(connection, saved, writeback);
-      return saved;
+      return { record: saved, applied: true };
     });
   }
 
@@ -1295,11 +1399,19 @@ interface Lifecycle {
   getRequest?: ReleasesPort['getRequest'];
 }
 
-function leaseGenerationOf(refs: Record<string, unknown>): number | null {
-  const value = refs.leaseGeneration;
-  if (typeof value === 'number' && Number.isInteger(value)) return value;
-  if (typeof value === 'string' && /^-?\d+$/u.test(value)) return Number(value);
-  return null;
+function fenceOf(operation: OperationRecord, matchOwner: boolean): WriteFence {
+  if (matchOwner && operation.leasedBy) {
+    return {
+      leaseGeneration: operation.leaseGeneration,
+      leasedBy: operation.leasedBy,
+    };
+  }
+  return { leaseGeneration: operation.leaseGeneration };
+}
+
+function generationOf(value: unknown): number {
+  const parsed = toInt(value);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : 0;
 }
 
 /** Pending may run the first deploy. Every other lifecycle action needs active. */
@@ -1393,6 +1505,7 @@ function decode(row: Record<string, unknown>): OperationRecord {
     finishedAt: toDateOrNull(row.finishedAt),
     leasedBy: textOrNull(row.leasedBy),
     leaseExpiresAt: toDateOrNull(row.leaseExpiresAt),
+    leaseGeneration: generationOf(row.leaseGeneration),
     desiredRevision: toInt(row.desiredRevision),
   };
 }
@@ -1437,6 +1550,7 @@ function stub(operationId: string): OperationRecord {
     finishedAt: now,
     leasedBy: null,
     leaseExpiresAt: null,
+    leaseGeneration: 0,
     desiredRevision: 1,
   };
 }

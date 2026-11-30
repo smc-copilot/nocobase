@@ -226,6 +226,27 @@ describeMigration(
   },
 );
 
+describeMigration('enterprise_deployment_202611300006_lease_generation', {
+  sources,
+  up: async ({ expectCollection }) => {
+    const operations = expectCollection('enterpriseDeploymentOperations');
+    await operations.toExist();
+    await operations.toHaveField('leaseGeneration', {
+      type: 'integer',
+      nullable: false,
+    });
+  },
+  down: async ({ expectCollection }) => {
+    const operations = expectCollection('enterpriseDeploymentOperations');
+    await operations.toExist();
+    await operations.not.toHaveField('leaseGeneration');
+    await operations.toHaveField('leasedBy', {
+      type: 'string',
+      nullable: true,
+    });
+  },
+});
+
 describeMigration('enterprise_deployment_202611300001_binding_hub_snapshot', {
   sources,
   up: async ({ expectCollection }) => {
