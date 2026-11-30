@@ -27,8 +27,10 @@ interface IdentityHit {
 
 /**
  * Maps a verified OIDC subject to one Person.
- * Email never selects a person. The first login writes the person, the identity,
- * and the audit event in one database transaction.
+ * Email never selects a person. The first login claims the live identity key
+ * before the person row, then writes the person and the audit event in that
+ * same database transaction. A concurrent insert that loses the unique
+ * `(providerId, liveIdentityKey)` index re-reads the winning person.
  */
 export class OidcPersonResolveService {
   public constructor(
@@ -103,9 +105,48 @@ export class OidcPersonResolveService {
     const email = blankToNull(verified.claims.email);
     try {
       return await this.runtime.transaction(async (connection) => {
+        const raced = await this.findIdentity(
+          provider.providerId,
+          identityKey,
+          connection,
+        );
+        if (raced) {
+          return this.touch(
+            connection,
+            raced.personId,
+            raced.identityId,
+            actor,
+          );
+        }
         const now = this.runtime.now();
         const personId = this.runtime.id();
         const identityId = this.runtime.id();
+        // Claim (providerId, liveIdentityKey) before the person row. The unique
+        // index serializes concurrent first logins; the loser rolls this
+        // transaction back and the caller re-reads the winner.
+        await connection.query
+          .insertInto(tables.identities)
+          .values({
+            identityId,
+            personId,
+            providerId: provider.providerId,
+            providerType: 'oidc',
+            issuer,
+            subject,
+            externalId: subject,
+            externalUsername: null,
+            identityKey,
+            liveIdentityKey: identityKey,
+            status: 'active',
+            linkedAt: now,
+            unlinkedAt: null,
+            verifiedAt: now,
+            lastAuthenticatedAt: now,
+            lastSyncedAt: null,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .execute();
         await connection.query
           .insertInto(tables.persons)
           .values({
@@ -121,26 +162,6 @@ export class OidcPersonResolveService {
             version: 1,
             sourceAuthority: null,
             disabledAt: null,
-            createdAt: now,
-            updatedAt: now,
-          })
-          .execute();
-        await connection.query
-          .insertInto(tables.identities)
-          .values({
-            identityId,
-            personId,
-            providerId: provider.providerId,
-            providerType: 'oidc',
-            issuer,
-            subject,
-            externalId: subject,
-            externalUsername: null,
-            identityKey,
-            status: 'active',
-            verifiedAt: now,
-            lastAuthenticatedAt: now,
-            lastSyncedAt: null,
             createdAt: now,
             updatedAt: now,
           })
