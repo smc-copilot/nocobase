@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import identityHub from '../../client/plugin.js';
 import {
+  ADMISSION_DECISIONS_ROUTE_ID,
   APP_DETAIL_ROUTE_ID,
   APPS_ROUTE_ID,
   AUDIT_ROUTE_ID,
@@ -70,6 +71,14 @@ describe('@nocobase/app-plugin-identity-hub client', () => {
     expect(byId.get(MEMBERSHIPS_ROUTE_ID)?.authz).toMatchObject({
       resource: { id: 'identityHub.memberships' },
     });
+    expect(byId.get(ADMISSION_DECISIONS_ROUTE_ID)).toMatchObject({
+      path: '/admission-decisions',
+      auth: 'required',
+      authz: {
+        resource: { type: 'settings', id: 'identityHub.admission' },
+        action: 'read',
+      },
+    });
     expect(byId.get(AUDIT_ROUTE_ID)?.authz).toMatchObject({
       resource: { id: 'identityHub.audit' },
     });
@@ -84,6 +93,7 @@ describe('@nocobase/app-plugin-identity-hub client', () => {
       '/organizations',
       '/apps',
       '/memberships',
+      '/admission-decisions',
       '/audit',
       '/conflicts',
     ]);

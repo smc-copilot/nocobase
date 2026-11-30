@@ -19,6 +19,8 @@ const esES: IdentityHubResource = {
     auditDescription: 'Eventos de auditoría del centro de identidad.',
     conflicts: 'Conflictos',
     conflictsDescription: 'Conflictos de identidad que esperan una decisión.',
+    admission: 'Admisión',
+    admissionDescription: 'Decisiones de admisión de publicación guardadas.',
   },
   common: {
     actions: 'Acciones',
@@ -153,6 +155,19 @@ const esES: IdentityHubResource = {
     revoke: 'Revocar',
     source: 'Origen',
     title: 'Pertenencias',
+  },
+  admission: {
+    checks: 'Comprobaciones',
+    deployment: 'Despliegue',
+    description:
+      'Decisiones de admisión guardadas. Esta página no vuelve a evaluar una publicación.',
+    outcome: 'Resultado',
+    outcomes: {
+      approved: 'Aprobada',
+      rejected: 'Rechazada',
+    },
+    reason: 'Motivo',
+    title: 'Decisiones de admisión',
   },
   audit: {
     action: 'Acción',

@@ -13,6 +13,7 @@ import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  SETTINGS_ADMISSION,
   SETTINGS_APPS,
   SETTINGS_AUDIT,
   SETTINGS_CONFLICTS,
@@ -39,6 +40,7 @@ import type { PersonService } from '../../server/services/persons.js';
 import type { DeploymentResolveService } from '../../server/services/resolve.js';
 import type { OidcFlowService } from '../../server/services/oidc-flow.js';
 import type { ProviderRegistry } from '../../server/services/providers.js';
+import type { ReleaseAdmissionService } from '../../server/services/release-admission.js';
 import {
   appCatalogSyncServiceToken,
   controlBridgeAuthenticatorToken,
@@ -54,6 +56,7 @@ import {
   organizationServiceToken,
   personServiceToken,
   providerRegistryToken,
+  releaseAdmissionServiceToken,
 } from '../../server/tokens.js';
 
 const settingsIds = [
@@ -65,6 +68,7 @@ const settingsIds = [
   SETTINGS_ORGANIZATIONS,
   SETTINGS_AUDIT,
   SETTINGS_CONFLICTS,
+  SETTINGS_ADMISSION,
 ];
 
 describe('@nocobase/app-plugin-identity-hub routes', () => {
@@ -554,6 +558,115 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
     expect(syncCatalog).not.toHaveBeenCalled();
   });
 
+  it('evaluates admission for a manager and stores nothing for a reader', async () => {
+    const { router, evaluateAdmission } = await createRouter({
+      authenticated: true,
+      allowed: { [SETTINGS_ADMISSION]: ['manage'] },
+    });
+    const response = await router.request('/identityHub/admission/evaluate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deploymentId: 'meeting-prod' }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      data: { decisionId: 'decision-1', outcome: 'rejected' },
+    });
+    expect(evaluateAdmission).toHaveBeenCalledWith(
+      { deploymentId: 'meeting-prod' },
+      { actorId: 'user-1', requestId: null },
+    );
+    const reader = await createRouter({
+      authenticated: true,
+      allowed: { [SETTINGS_ADMISSION]: ['read'] },
+    });
+    const denied = await reader.router.request(
+      '/identityHub/admission/evaluate',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ deploymentId: 'meeting-prod' }),
+      },
+    );
+    expect(denied.status).toBe(403);
+    expect(reader.evaluateAdmission).not.toHaveBeenCalled();
+  });
+
+  it('evaluates admission with a ControlBridge admission.evaluate key', async () => {
+    const previous = process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY;
+    process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY = 'bridge-secret';
+    try {
+      const { router, evaluateAdmission } = await createRouter({
+        authenticated: false,
+        allowed: false,
+      });
+      const response = await router.request('/identityHub/admission/evaluate', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-identity-hub-control-bridge-key': 'bridge-secret',
+          'x-identity-hub-control-bridge-scope': 'admission.evaluate',
+        },
+        body: JSON.stringify({ deploymentId: 'meeting-prod' }),
+      });
+      expect(response.status).toBe(200);
+      expect(evaluateAdmission).toHaveBeenCalledWith(
+        { deploymentId: 'meeting-prod' },
+        { actorId: 'control-bridge', requestId: null },
+      );
+      const wrongScope = await router.request(
+        '/identityHub/admission/evaluate',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-identity-hub-control-bridge-key': 'bridge-secret',
+            'x-identity-hub-control-bridge-scope': 'registry.read',
+          },
+          body: JSON.stringify({ deploymentId: 'meeting-prod' }),
+        },
+      );
+      expect(wrongScope.status).toBe(403);
+      expect((await errorOf(wrongScope)).reason).toBe(
+        'CONTROL_BRIDGE_SCOPE_DENIED',
+      );
+    } finally {
+      if (previous === undefined) {
+        delete process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY;
+      } else {
+        process.env.IDENTITY_HUB_CONTROL_BRIDGE_KEY = previous;
+      }
+    }
+  });
+
+  it('reads a stored admission decision and does not evaluate again', async () => {
+    const { router, evaluateAdmission, getAdmissionDecision } =
+      await createRouter({
+        authenticated: true,
+        allowed: { [SETTINGS_ADMISSION]: ['read'] },
+      });
+    const response = await router.request(
+      '/identityHub/admission/decisions/decision-1',
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      data: { decisionId: 'decision-1', outcome: 'approved' },
+    });
+    expect(getAdmissionDecision).toHaveBeenCalledWith('decision-1');
+    expect(evaluateAdmission).not.toHaveBeenCalled();
+    const anonymous = await createRouter({
+      authenticated: false,
+      allowed: false,
+    });
+    expect(
+      (
+        await anonymous.router.request(
+          '/identityHub/admission/decisions/decision-1',
+        )
+      ).status,
+    ).toBe(401);
+  });
+
   it('declares every route and a document without schema problems', async () => {
     const { router } = await createRouter({
       authenticated: true,
@@ -621,6 +734,9 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
         'identityHubGetDepartment',
         'identityHubUpdateDepartment',
         'identityHubArchiveDepartment',
+        'identityHubEvaluateAdmission',
+        'identityHubListAdmissionDecisions',
+        'identityHubGetAdmissionDecision',
         'identityHubListAuditEvents',
         'identityHubListConflicts',
         'identityHubGetConflict',
@@ -852,6 +968,36 @@ async function createRouter(options: {
       clientSecretRef: 'env:IDENTITY_HUB_OIDC_CLIENT_SECRET_PORTAL',
     }),
   } as unknown as BrokerProvisioningService);
+  const evaluateAdmission = vi.fn(async () => ({
+    decisionId: 'decision-1',
+    deploymentId: 'meeting-prod',
+    input: {},
+    checks: [],
+    outcome: 'rejected' as const,
+    reason: 'registryExists: Deployment is not registered.',
+    actorId: 'user-1',
+    createdAt: '2026-11-30T00:00:00.000Z',
+  }));
+  const getAdmissionDecision = vi.fn(async () => ({
+    decisionId: 'decision-1',
+    deploymentId: 'meeting-prod',
+    input: {},
+    checks: [],
+    outcome: 'approved' as const,
+    reason: null,
+    actorId: 'user-1',
+    createdAt: '2026-11-30T00:00:00.000Z',
+  }));
+  container.instance(releaseAdmissionServiceToken, {
+    evaluateReleaseAdmission: evaluateAdmission,
+    getDecision: getAdmissionDecision,
+    listDecisions: async () => ({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 20,
+    }),
+  } as unknown as ReleaseAdmissionService);
   container.instance(oidcFlowServiceToken, {
     start: startOidc,
     callback: completeOidc,
@@ -880,5 +1026,7 @@ async function createRouter(options: {
     inviteBroker,
     getApp,
     syncCatalog,
+    evaluateAdmission,
+    getAdmissionDecision,
   };
 }

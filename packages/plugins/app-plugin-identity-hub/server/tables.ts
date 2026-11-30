@@ -15,4 +15,5 @@ export const tables = {
   conflicts: 'identityHubConflicts',
   oidcTransactions: 'identityHubOidcTransactions',
   brokerSubjects: 'identityHubBrokerSubjects',
+  admissionDecisions: 'identityHubAdmissionDecisions',
 } as const;

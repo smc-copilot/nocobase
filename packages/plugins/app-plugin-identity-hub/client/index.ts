@@ -1,5 +1,6 @@
 export { default } from './plugin.js';
 export {
+  ADMISSION_DECISIONS_ROUTE_ID,
   APP_DETAIL_ROUTE_ID,
   APPS_ROUTE_ID,
   AUDIT_ROUTE_ID,
@@ -18,6 +19,7 @@ export {
 export { IdentityHubClient } from './identity-hub-client.js';
 export { maskSubject } from './lib/subject.js';
 export type {
+  AdmissionDecision,
   AuditEvent,
   ConflictStatus,
   HubApp,

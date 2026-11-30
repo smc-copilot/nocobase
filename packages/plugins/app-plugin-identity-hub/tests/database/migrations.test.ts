@@ -1180,3 +1180,56 @@ async function expectNullLiveKeysAllowed(query: QueryAdapter): Promise<void> {
     }
   }
 }
+
+/**
+ * Fresh install applies every earlier migration, including
+ * `identity_hub_202611300001_registry_core`, then this one. `describeMigration`
+ * also rolls this migration back and applies it again, which is the upgrade
+ * from 300001.
+ */
+describeMigration('identity_hub_202611300002_admission_decisions', {
+  sources: migrations,
+  up: async ({ expectCollection }) => {
+    const decisions = expectCollection('identityHubAdmissionDecisions');
+    await decisions.toExist();
+    await decisions.toHaveField('decisionId', {
+      type: 'string',
+      nullable: false,
+      length: 64,
+    });
+    await decisions.toHaveField('deploymentId', {
+      type: 'string',
+      nullable: false,
+      length: 128,
+    });
+    await decisions.toHaveIndex(['deploymentId'], { unique: false });
+    await decisions.toHaveField('input', { type: 'json', nullable: false });
+    await decisions.toHaveField('checks', { type: 'json', nullable: false });
+    await decisions.toHaveField('outcome', {
+      type: 'string',
+      nullable: false,
+      length: 32,
+    });
+    await decisions.toHaveField('reason', {
+      type: 'string',
+      nullable: true,
+      length: 1024,
+    });
+    await decisions.toHaveField('actorId', {
+      type: 'string',
+      nullable: true,
+      length: 64,
+    });
+    await decisions.toHaveField('createdAt', {
+      type: 'datetime',
+      nullable: false,
+    });
+    await expectCollection('identityHubApps').toExist();
+    await expectCollection('identityHubPersonAliases').toExist();
+  },
+  down: async ({ expectCollection }) => {
+    await expectCollection('identityHubAdmissionDecisions').not.toExist();
+    await expectCollection('identityHubApps').toExist();
+    await expectCollection('identityHubPersonAliases').toExist();
+  },
+});

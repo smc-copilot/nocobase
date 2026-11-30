@@ -18,6 +18,8 @@ const viVN: IdentityHubResource = {
     auditDescription: 'Sự kiện kiểm toán của trung tâm danh tính.',
     conflicts: 'Xung đột',
     conflictsDescription: 'Xung đột danh tính đang chờ quyết định.',
+    admission: 'Kiểm duyệt phát hành',
+    admissionDescription: 'Các quyết định kiểm duyệt phát hành đã lưu.',
   },
   common: {
     actions: 'Thao tác',
@@ -152,6 +154,19 @@ const viVN: IdentityHubResource = {
     revoke: 'Thu hồi',
     source: 'Nguồn',
     title: 'Tư cách thành viên',
+  },
+  admission: {
+    checks: 'Kiểm tra',
+    deployment: 'Triển khai',
+    description:
+      'Các quyết định đã lưu. Trang này không đánh giá lại một bản phát hành.',
+    outcome: 'Kết quả',
+    outcomes: {
+      approved: 'Đã duyệt',
+      rejected: 'Đã từ chối',
+    },
+    reason: 'Lý do',
+    title: 'Quyết định kiểm duyệt',
   },
   audit: {
     action: 'Hành động',

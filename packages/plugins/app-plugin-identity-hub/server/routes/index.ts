@@ -1,6 +1,4 @@
-import type { AuthEnv } from '@nocobase/app-plugin-authentication';
 import { authenticationToken } from '@nocobase/app-plugin-authentication';
-import type { AuthorizationEnv } from '@nocobase/app-plugin-authorization';
 import { authorizationToken } from '@nocobase/app-plugin-authorization';
 import type { AppPluginApplication } from '@nocobase/app-server/plugins';
 import {
@@ -18,6 +16,7 @@ import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
 
 import {
+  SETTINGS_ADMISSION,
   SETTINGS_APPS,
   SETTINGS_AUDIT,
   SETTINGS_CONFLICTS,
@@ -31,7 +30,6 @@ import { hubError } from '../errors.js';
 import type { ActorContext } from '../model.js';
 import type {
   DeploymentInput,
-  DeploymentView,
   GrantMembershipInput,
 } from '../services/apps.js';
 import type { CatalogSnapshot } from '../services/app-catalog-sync.js';
@@ -41,6 +39,11 @@ import {
   requireDeploymentKey,
 } from '../services/resolve.js';
 import { registerControlBridgeRoutes } from './control-bridge.js';
+import type { HubEnv } from './hub-env.js';
+import {
+  registerReleaseAdmissionEvaluate,
+  registerReleaseAdmissionReads,
+} from './release-admission.js';
 import {
   appCatalogSyncServiceToken,
   appRegistryServiceToken,
@@ -136,13 +139,6 @@ const denied = {
   manage: 'IDENTITY_HUB_MANAGE_REQUIRED',
 } as const;
 
-type HubEnv = {
-  Variables: AuthEnv['Variables'] &
-    AuthorizationEnv['Variables'] & {
-      hubDeployment?: DeploymentView;
-    };
-};
-
 function requireSettings(id: string, action: 'read' | 'manage') {
   return createMiddleware<HubEnv>(async (context, next) => {
     const allowed = await context.get('authz').can({
@@ -205,6 +201,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
     const auditRead = requireSettings(SETTINGS_AUDIT, 'read');
     const conflictsRead = requireSettings(SETTINGS_CONFLICTS, 'read');
     const conflictsManage = requireSettings(SETTINGS_CONFLICTS, 'manage');
+    const admissionRead = requireSettings(SETTINGS_ADMISSION, 'read');
     const organizationsRead = requireSettings(SETTINGS_ORGANIZATIONS, 'read');
     const organizationsManage = requireSettings(
       SETTINGS_ORGANIZATIONS,
@@ -321,8 +318,13 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
     );
 
     registerControlBridgeRoutes(router as never, container);
+    registerReleaseAdmissionEvaluate(router, container, {
+      requireSession: authentication.required(),
+      bindAuthz: authorization.middleware(),
+    });
 
     router.use('*', authentication.required(), authorization.middleware());
+    registerReleaseAdmissionReads(router, container, admissionRead);
 
     router.get(
       '/identityHub/persons',

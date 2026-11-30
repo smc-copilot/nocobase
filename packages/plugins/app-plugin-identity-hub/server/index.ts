@@ -14,6 +14,7 @@ export {
 } from './outbox.js';
 export { buildIdentityKey, PROVIDER_TYPES } from './model.js';
 export {
+  SETTINGS_ADMISSION,
   SETTINGS_APPS,
   SETTINGS_AUDIT,
   SETTINGS_CONFLICTS,
@@ -43,4 +44,5 @@ export {
   outboxPublisherToken,
   personServiceToken,
   providerRegistryToken,
+  releaseAdmissionServiceToken,
 } from './tokens.js';

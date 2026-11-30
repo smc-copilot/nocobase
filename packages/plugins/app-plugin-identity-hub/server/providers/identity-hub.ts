@@ -29,6 +29,7 @@ import {
   outboxPublisherToken,
   personServiceToken,
   providerRegistryToken,
+  releaseAdmissionServiceToken,
 } from '../tokens.js';
 
 export class IdentityHubProvider extends ServiceProvider<AppPluginApplication> {
@@ -84,6 +85,10 @@ export class IdentityHubProvider extends ServiceProvider<AppPluginApplication> {
     container.singleton(
       admissionPolicyToken,
       () => resolveServices().admission,
+    );
+    container.singleton(
+      releaseAdmissionServiceToken,
+      () => resolveServices().releaseAdmission,
     );
     container.singleton(
       outboxPublisherToken,

@@ -339,6 +339,70 @@ export interface DepartmentBody {
   readonly status?: OrganizationStatus;
 }
 
+export interface AdmissionCheck {
+  readonly name: string;
+  readonly pass: boolean;
+  readonly detail: string;
+}
+
+export interface AdmissionDecision {
+  readonly decisionId: string;
+  readonly deploymentId: string;
+  readonly input: Readonly<Record<string, unknown>>;
+  readonly checks: readonly AdmissionCheck[];
+  readonly outcome: 'approved' | 'rejected';
+  readonly reason: string | null;
+  readonly actorId: string | null;
+  readonly createdAt: string;
+}
+
+export interface EvaluateAdmissionInput {
+  readonly deploymentId: string;
+  readonly targetReleaseId?: string;
+  readonly versionRelation?: 'initial' | 'upgrade' | 'same' | 'downgrade';
+  readonly policy?: {
+    readonly repository?: string;
+    readonly branch?: string;
+    readonly commit?: string;
+  };
+  readonly artifact?: {
+    readonly repository?: string;
+    readonly branch?: string;
+    readonly commit?: string;
+    readonly packageName?: string;
+    readonly appId?: string;
+    readonly artifactDigest?: string;
+    readonly trustedSource?: string;
+    readonly manifest?: {
+      readonly packageName?: string;
+      readonly version?: string;
+      readonly digest?: string;
+    };
+    readonly buildAttestation?: {
+      readonly verified?: boolean;
+      readonly source?: string;
+    };
+  };
+  readonly host?: {
+    readonly hostId?: string;
+    readonly healthy?: boolean;
+    readonly capacityOk?: boolean;
+  };
+  readonly publisher?: {
+    readonly actorId?: string;
+    readonly permitted?: boolean;
+  };
+  readonly approval?: {
+    readonly approvalId?: string;
+    readonly approved?: boolean;
+  };
+  readonly migration?: {
+    readonly risk?: string;
+    readonly backup?: string;
+    readonly rollback?: string;
+  };
+}
+
 export interface HubConflict {
   readonly conflictId: string;
   readonly conflictType: string;
@@ -699,6 +763,22 @@ export class IdentityHubClient {
       `identityHub/departments/${segment(departmentId)}/archive`,
       'POST',
     );
+  }
+
+  listAdmissionDecisions(
+    input: PageQuery & { readonly deploymentId?: string } = {},
+  ): Promise<Page<AdmissionDecision>> {
+    return this.list('identityHub/admission/decisions', input);
+  }
+
+  getAdmissionDecision(decisionId: string): Promise<AdmissionDecision> {
+    return this.getData(
+      `identityHub/admission/decisions/${segment(decisionId)}`,
+    );
+  }
+
+  evaluateAdmission(input: EvaluateAdmissionInput): Promise<AdmissionDecision> {
+    return this.send('identityHub/admission/evaluate', 'POST', input);
   }
 
   listAudit(input: PageQuery = {}): Promise<Page<AuditEvent>> {

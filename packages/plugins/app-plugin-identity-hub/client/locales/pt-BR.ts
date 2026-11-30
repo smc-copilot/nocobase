@@ -19,6 +19,8 @@ const ptBR: IdentityHubResource = {
     auditDescription: 'Eventos de auditoria do centro de identidade.',
     conflicts: 'Conflitos',
     conflictsDescription: 'Conflitos de identidade aguardando uma decisão.',
+    admission: 'Admissão',
+    admissionDescription: 'Decisões de admissão de publicação armazenadas.',
   },
   common: {
     actions: 'Ações',
@@ -153,6 +155,19 @@ const ptBR: IdentityHubResource = {
     revoke: 'Revogar',
     source: 'Origem',
     title: 'Vínculos',
+  },
+  admission: {
+    checks: 'Verificações',
+    deployment: 'Implantação',
+    description:
+      'Decisões de admissão armazenadas. Esta página não reavalia uma publicação.',
+    outcome: 'Resultado',
+    outcomes: {
+      approved: 'Aprovada',
+      rejected: 'Recusada',
+    },
+    reason: 'Motivo',
+    title: 'Decisões de admissão',
   },
   audit: {
     action: 'Ação',

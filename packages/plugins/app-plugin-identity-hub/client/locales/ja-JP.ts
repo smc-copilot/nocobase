@@ -18,6 +18,8 @@ const jaJP: IdentityHubResource = {
     auditDescription: 'アイデンティティハブの監査イベントです。',
     conflicts: '競合',
     conflictsDescription: '判断を待つアイデンティティの競合です。',
+    admission: '入場判定',
+    admissionDescription: '保存されたリリース入場判定です。',
   },
   common: {
     actions: '操作',
@@ -152,6 +154,19 @@ const jaJP: IdentityHubResource = {
     revoke: '取り消し',
     source: 'ソース',
     title: 'メンバーシップ',
+  },
+  admission: {
+    checks: '検査',
+    deployment: 'デプロイ',
+    description:
+      '保存されたリリース入場判定です。このページはリリースを再評価しません。',
+    outcome: '結果',
+    outcomes: {
+      approved: '承認',
+      rejected: '拒否',
+    },
+    reason: '理由',
+    title: '入場判定',
   },
   audit: {
     action: '操作',

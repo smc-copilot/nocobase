@@ -17,6 +17,8 @@ const zhTW: IdentityHubResource = {
     auditDescription: '身分中心稽核事件。',
     conflicts: '衝突',
     conflictsDescription: '等待處理的身分衝突。',
+    admission: '準入',
+    admissionDescription: '已保存的發布準入決定。',
   },
   common: {
     actions: '操作',
@@ -149,6 +151,18 @@ const zhTW: IdentityHubResource = {
     revoke: '撤銷',
     source: '來源',
     title: '成員關係',
+  },
+  admission: {
+    checks: '檢查項',
+    deployment: '部署',
+    description: '已保存的發布準入決定。打開此頁不會重新評估發布。',
+    outcome: '結果',
+    outcomes: {
+      approved: '已通過',
+      rejected: '已拒絕',
+    },
+    reason: '原因',
+    title: '準入決定',
   },
   audit: {
     action: '動作',

@@ -18,6 +18,8 @@ const frFR: IdentityHubResource = {
     auditDescription: 'Événements d’audit du centre d’identité.',
     conflicts: 'Conflits',
     conflictsDescription: 'Conflits d’identité en attente de décision.',
+    admission: 'Admission',
+    admissionDescription: 'Décisions d’admission de publication enregistrées.',
   },
   common: {
     actions: 'Actions',
@@ -152,6 +154,19 @@ const frFR: IdentityHubResource = {
     revoke: 'Révoquer',
     source: 'Source',
     title: 'Appartenances',
+  },
+  admission: {
+    checks: 'Contrôles',
+    deployment: 'Déploiement',
+    description:
+      'Décisions d’admission enregistrées. Cette page ne réévalue pas une publication.',
+    outcome: 'Résultat',
+    outcomes: {
+      approved: 'Approuvée',
+      rejected: 'Refusée',
+    },
+    reason: 'Motif',
+    title: 'Décisions d’admission',
   },
   audit: {
     action: 'Action',

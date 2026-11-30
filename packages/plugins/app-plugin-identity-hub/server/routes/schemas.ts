@@ -873,6 +873,108 @@ export const MembershipStatusListSchema: z.ZodType = z
   .array(MembershipStatusItemSchema)
   .meta({ ref: 'IdentityHubMembershipStatusList' });
 
+const admissionManifest = z.strictObject({
+  packageName: z.string().optional(),
+  version: z.string().optional(),
+  digest: z.string().optional(),
+});
+
+const admissionAttestation = z.strictObject({
+  verified: z.boolean().optional(),
+  source: z.string().optional(),
+});
+
+export const EvaluateReleaseAdmissionSchema: z.ZodType = z
+  .strictObject({
+    deploymentId: z.string().min(1),
+    targetReleaseId: z.string().optional(),
+    versionRelation: z
+      .enum(['initial', 'upgrade', 'same', 'downgrade'])
+      .optional(),
+    policy: z
+      .strictObject({
+        repository: z.string().optional(),
+        branch: z.string().optional(),
+        commit: z.string().optional(),
+      })
+      .optional(),
+    artifact: z
+      .strictObject({
+        repository: z.string().optional(),
+        branch: z.string().optional(),
+        commit: z.string().optional(),
+        packageName: z.string().optional(),
+        appId: z.string().optional(),
+        artifactDigest: z.string().optional(),
+        trustedSource: z.string().optional(),
+        manifest: admissionManifest.optional(),
+        buildAttestation: admissionAttestation.optional(),
+      })
+      .optional(),
+    host: z
+      .strictObject({
+        hostId: z.string().optional(),
+        healthy: z.boolean().optional(),
+        capacityOk: z.boolean().optional(),
+      })
+      .optional(),
+    publisher: z
+      .strictObject({
+        actorId: z.string().optional(),
+        permitted: z.boolean().optional(),
+      })
+      .optional(),
+    approval: z
+      .strictObject({
+        approvalId: z.string().optional(),
+        approved: z.boolean().optional(),
+      })
+      .optional(),
+    migration: z
+      .strictObject({
+        risk: z.string().optional(),
+        backup: z.string().optional(),
+        rollback: z.string().optional(),
+      })
+      .optional(),
+  })
+  .meta({ ref: 'IdentityHubEvaluateReleaseAdmission' });
+
+export const AdmissionCheckSchema: z.ZodType = z
+  .object({
+    name: z.string(),
+    pass: z.boolean(),
+    detail: z.string(),
+  })
+  .meta({ ref: 'IdentityHubAdmissionCheck' });
+
+export const AdmissionDecisionSchema: z.ZodType = z
+  .object({
+    decisionId: z.string(),
+    deploymentId: z.string(),
+    input: z.record(z.string(), z.unknown()),
+    checks: z.array(AdmissionCheckSchema),
+    outcome: z.enum(['approved', 'rejected']),
+    reason: z.string().nullable(),
+    actorId: z.string().nullable(),
+    createdAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'IdentityHubAdmissionDecision' });
+
+export const AdmissionDecisionParamsSchema: z.ZodType = z
+  .object({
+    decisionId: z.string().min(1),
+  })
+  .meta({ ref: 'IdentityHubAdmissionDecisionParams' });
+
+export const AdmissionDecisionListQuerySchema: z.ZodType = z
+  .object({
+    page,
+    pageSize,
+    deploymentId: z.string().min(1).optional(),
+  })
+  .meta({ ref: 'IdentityHubAdmissionDecisionListQuery' });
+
 export const ResolveResultSchema: z.ZodType = z
   .object({
     personId: z.string(),

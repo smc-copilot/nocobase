@@ -19,6 +19,7 @@ import { OrganizationService } from './organizations.js';
 import { PersonService } from './persons.js';
 import { DeploymentResolveService } from './resolve.js';
 import { ProviderRegistry } from './providers.js';
+import { ReleaseAdmissionService } from './release-admission.js';
 import { IdentitySyncService } from './sync.js';
 
 export interface IdentityHubServices {
@@ -34,6 +35,7 @@ export interface IdentityHubServices {
   readonly deployments: DeploymentService;
   readonly memberships: MembershipService;
   readonly admission: AdmissionPolicyService;
+  readonly releaseAdmission: ReleaseAdmissionService;
   readonly adapters: AdapterRegistry;
   readonly sync: IdentitySyncService;
   readonly oidcPersons: OidcPersonResolveService;
@@ -62,6 +64,7 @@ export function createIdentityHubServices(
   );
   const identities = new IdentityLinkService(runtime, audit, persons);
   const admission = new AdmissionPolicyService();
+  const releaseAdmission = new ReleaseAdmissionService(runtime, audit);
   const adapters = new AdapterRegistry(providers, deps);
   const sync = new IdentitySyncService(
     runtime,
@@ -115,6 +118,7 @@ export function createIdentityHubServices(
     deployments,
     memberships,
     admission,
+    releaseAdmission,
     adapters,
     sync,
     oidcPersons,

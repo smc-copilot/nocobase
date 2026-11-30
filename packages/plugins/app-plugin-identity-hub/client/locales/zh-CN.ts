@@ -17,6 +17,8 @@ const zhCN: IdentityHubResource = {
     auditDescription: '身份中心审计事件。',
     conflicts: '冲突',
     conflictsDescription: '等待处理的身份冲突。',
+    admission: '准入',
+    admissionDescription: '已保存的发布准入决定。',
   },
   common: {
     actions: '操作',
@@ -149,6 +151,18 @@ const zhCN: IdentityHubResource = {
     revoke: '撤销',
     source: '来源',
     title: '成员关系',
+  },
+  admission: {
+    checks: '检查项',
+    deployment: '部署',
+    description: '已保存的发布准入决定。打开此页不会重新评估发布。',
+    outcome: '结果',
+    outcomes: {
+      approved: '已通过',
+      rejected: '已拒绝',
+    },
+    reason: '原因',
+    title: '准入决定',
   },
   audit: {
     action: '动作',

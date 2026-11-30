@@ -8,6 +8,7 @@ import {
   Building2,
   KeyRound,
   ScrollText,
+  ShieldCheck,
   TriangleAlert,
   UserRound,
   Users,
@@ -34,6 +35,8 @@ export const APP_DETAIL_ROUTE_ID =
   '@nocobase/app-plugin-identity-hub:appDetail';
 export const MEMBERSHIPS_ROUTE_ID =
   '@nocobase/app-plugin-identity-hub:memberships';
+export const ADMISSION_DECISIONS_ROUTE_ID =
+  '@nocobase/app-plugin-identity-hub:admissionDecisions';
 export const AUDIT_ROUTE_ID = '@nocobase/app-plugin-identity-hub:audit';
 export const CONFLICTS_ROUTE_ID = '@nocobase/app-plugin-identity-hub:conflicts';
 
@@ -46,6 +49,7 @@ const settings = (
     | 'identityHub.memberships'
     | 'identityHub.audit'
     | 'identityHub.conflicts'
+    | 'identityHub.admission'
     | 'identityHub.organizations',
   action: 'read' | 'manage' = 'read',
 ): AppClientRouteAuthz => ({
@@ -59,6 +63,7 @@ const apps = settings('identityHub.apps');
 const memberships = settings('identityHub.memberships');
 const organizations = settings('identityHub.organizations');
 const audit = settings('identityHub.audit');
+const admission = settings('identityHub.admission');
 const conflicts = settings('identityHub.conflicts');
 
 /**
@@ -195,6 +200,20 @@ const routes: AppClientRouteContribution = defineAppRoutes([
     },
     breadcrumb: { title: 'navigation.memberships' },
     componentLoader: () => import('./pages/memberships/page.js'),
+  },
+  {
+    name: 'admissionDecisions',
+    path: '/admission-decisions',
+    auth: 'required',
+    authz: admission,
+    navigation: {
+      order: 55,
+      title: 'navigation.admission',
+      description: 'navigation.admissionDescription',
+      icon: ShieldCheck,
+    },
+    breadcrumb: { title: 'navigation.admission' },
+    componentLoader: () => import('./pages/admission/page.js'),
   },
   {
     name: 'audit',

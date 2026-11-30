@@ -10,6 +10,7 @@ const SETTINGS = [
   'identityHub.memberships',
   'identityHub.organizations',
   'identityHub.conflicts',
+  'identityHub.admission',
 ] as const;
 
 const identityHubAdmin = definePermissionSet('identity-hub-admin')

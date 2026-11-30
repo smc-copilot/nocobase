@@ -19,6 +19,8 @@ const messages = {
     auditDescription: 'Identity hub audit events.',
     conflicts: 'Conflicts',
     conflictsDescription: 'Identity conflicts waiting for a decision.',
+    admission: 'Admission',
+    admissionDescription: 'Stored release admission decisions.',
   },
   common: {
     actions: 'Actions',
@@ -153,6 +155,19 @@ const messages = {
     revoke: 'Revoke',
     source: 'Source',
     title: 'Memberships',
+  },
+  admission: {
+    checks: 'Checks',
+    deployment: 'Deployment',
+    description:
+      'Stored release admission decisions. This page does not evaluate a release.',
+    outcome: 'Outcome',
+    outcomes: {
+      approved: 'Approved',
+      rejected: 'Rejected',
+    },
+    reason: 'Reason',
+    title: 'Admission decisions',
   },
   audit: {
     action: 'Action',

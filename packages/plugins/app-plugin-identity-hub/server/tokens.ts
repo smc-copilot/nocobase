@@ -21,6 +21,7 @@ import type { PersonService } from './services/persons.js';
 import type { ProviderRegistry } from './services/providers.js';
 import type { OidcFlowService } from './services/oidc-flow.js';
 import type { OidcPersonResolveService } from './services/oidc-resolve.js';
+import type { ReleaseAdmissionService } from './services/release-admission.js';
 import type { DeploymentResolveService } from './services/resolve.js';
 import type { IdentitySyncService } from './services/sync.js';
 import type { ControlBridgeAuthenticator } from './control-bridge.js';
@@ -59,6 +60,9 @@ export const conflictQueueToken: ServiceToken<ConflictQueue> =
 
 export const admissionPolicyToken: ServiceToken<AdmissionPolicyService> =
   createServiceToken<AdmissionPolicyService>(`${namespace}/admission`);
+
+export const releaseAdmissionServiceToken: ServiceToken<ReleaseAdmissionService> =
+  createServiceToken<ReleaseAdmissionService>(`${namespace}/release-admission`);
 
 export const outboxPublisherToken: ServiceToken<OutboxPublisher> =
   createServiceToken<OutboxPublisher>(`${namespace}/outbox`);

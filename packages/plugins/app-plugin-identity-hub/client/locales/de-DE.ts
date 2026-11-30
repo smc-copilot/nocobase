@@ -19,6 +19,8 @@ const deDE: IdentityHubResource = {
     conflicts: 'Konflikte',
     conflictsDescription:
       'Identitätskonflikte, die eine Entscheidung brauchen.',
+    admission: 'Zulassung',
+    admissionDescription: 'Gespeicherte Release-Zulassungsentscheidungen.',
   },
   common: {
     actions: 'Aktionen',
@@ -154,6 +156,19 @@ const deDE: IdentityHubResource = {
     revoke: 'Widerrufen',
     source: 'Quelle',
     title: 'Mitgliedschaften',
+  },
+  admission: {
+    checks: 'Prüfungen',
+    deployment: 'Deployment',
+    description:
+      'Gespeicherte Zulassungsentscheidungen. Diese Seite bewertet ein Release nicht neu.',
+    outcome: 'Ergebnis',
+    outcomes: {
+      approved: 'Genehmigt',
+      rejected: 'Abgelehnt',
+    },
+    reason: 'Grund',
+    title: 'Zulassungsentscheidungen',
   },
   audit: {
     action: 'Aktion',

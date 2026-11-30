@@ -17,6 +17,8 @@ const idID: IdentityHubResource = {
     auditDescription: 'Peristiwa audit pusat identitas.',
     conflicts: 'Konflik',
     conflictsDescription: 'Konflik identitas yang menunggu keputusan.',
+    admission: 'Admisi',
+    admissionDescription: 'Keputusan admisi rilis yang tersimpan.',
   },
   common: {
     actions: 'Tindakan',
@@ -151,6 +153,19 @@ const idID: IdentityHubResource = {
     revoke: 'Cabut',
     source: 'Sumber',
     title: 'Keanggotaan',
+  },
+  admission: {
+    checks: 'Pemeriksaan',
+    deployment: 'Deployment',
+    description:
+      'Keputusan admisi yang tersimpan. Halaman ini tidak mengevaluasi rilis lagi.',
+    outcome: 'Hasil',
+    outcomes: {
+      approved: 'Disetujui',
+      rejected: 'Ditolak',
+    },
+    reason: 'Alasan',
+    title: 'Keputusan admisi',
   },
   audit: {
     action: 'Tindakan',
