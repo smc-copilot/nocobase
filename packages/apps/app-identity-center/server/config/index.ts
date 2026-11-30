@@ -1,4 +1,5 @@
 import mailers from './mailers.js';
+import messageBroker from './message-broker.js';
 import {
   defaultAppConfigs,
   type AppConfigFactory,
@@ -28,6 +29,7 @@ import users from './users.js';
 
 const defaultConfigs: AppConfigFactory<{
   mailers: ReturnType<typeof mailers>;
+  messageBroker: ReturnType<typeof messageBroker>;
   auth: ReturnType<typeof auth>;
   authorization: ReturnType<typeof authorization>;
   notification: ReturnType<typeof notification>;
@@ -52,6 +54,7 @@ const defaultConfigs: AppConfigFactory<{
   users: ReturnType<typeof users>;
 }> = defaultAppConfigs({
   mailers,
+  messageBroker,
   auth,
   authorization,
   notification,

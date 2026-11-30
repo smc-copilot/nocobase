@@ -1,9 +1,14 @@
+import { messageBrokerServiceToken } from '@nocobase/app-server/message-broker';
 import type { AppPluginApplication } from '@nocobase/app-server/plugins';
 import { databaseManagerToken } from '@nocobase/db';
 import { ServiceProvider } from '@nocobase/service-provider';
 
 import { controlBridgeAuthenticatorFromEnv } from '../control-bridge.js';
-import { NoopOutboxPublisher } from '../outbox.js';
+import {
+  MessageBrokerOutboxPublisher,
+  NoopOutboxPublisher,
+  type OutboxPublisher,
+} from '../outbox.js';
 import { HubRuntime } from '../runtime.js';
 import {
   createIdentityHubServices,
@@ -37,13 +42,15 @@ export class IdentityHubProvider extends ServiceProvider<AppPluginApplication> {
 
   public override register(): void {
     const { container } = this.app;
+    const outbox: OutboxPublisher = container.has(messageBrokerServiceToken)
+      ? new MessageBrokerOutboxPublisher(() =>
+          container.resolve(messageBrokerServiceToken),
+        )
+      : new NoopOutboxPublisher();
     let services: IdentityHubServices | undefined;
     const resolveServices = (): IdentityHubServices => {
       services ??= createIdentityHubServices(
-        new HubRuntime(
-          container.resolve(databaseManagerToken),
-          new NoopOutboxPublisher(),
-        ),
+        new HubRuntime(container.resolve(databaseManagerToken), outbox),
       );
       return services;
     };

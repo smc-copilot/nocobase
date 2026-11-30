@@ -188,7 +188,7 @@ catalogs:
       version: 0.4.0
     cross-spawn:
       specifier: ^7.0.6
-      version: 7.0.6
+      version: 7.1.1
     date-fns:
       specifier: ^4.1.0
       version: 4.4.0
@@ -623,7 +623,7 @@ importers:
         version: 4.14.0
       cross-spawn:
         specifier: 'catalog:'
-        version: 7.0.6
+        version: 7.1.1
       execa:
         specifier: ^10.0.1
         version: 10.0.1
@@ -1939,6 +1939,9 @@ importers:
       '@nocobase/app-plugin-mail':
         specifier: workspace:^
         version: link:../../plugins/app-plugin-mail
+      '@nocobase/app-plugin-message-broker':
+        specifier: workspace:^
+        version: link:../../plugins/app-plugin-message-broker
       '@nocobase/app-plugin-notification':
         specifier: workspace:^
         version: link:../../plugins/app-plugin-notification
@@ -1987,6 +1990,9 @@ importers:
       '@nocobase/lifecycle':
         specifier: workspace:^
         version: link:../../libs/lifecycle
+      '@nocobase/message-broker':
+        specifier: workspace:^
+        version: link:../../libs/message-broker
       '@nocobase/queue':
         specifier: workspace:^
         version: link:../../libs/queue
@@ -6557,6 +6563,9 @@ importers:
       '@nocobase/app-plugin-authorization':
         specifier: workspace:^
         version: link:../app-plugin-authorization
+      '@nocobase/app-plugin-message-broker':
+        specifier: workspace:^
+        version: link:../app-plugin-message-broker
       '@nocobase/app-server':
         specifier: workspace:^
         version: link:../../app/app-server
@@ -6566,6 +6575,9 @@ importers:
       '@nocobase/i18n':
         specifier: workspace:^
         version: link:../../libs/i18n
+      '@nocobase/message-broker':
+        specifier: workspace:^
+        version: link:../../libs/message-broker
       '@nocobase/service-provider':
         specifier: workspace:^
         version: link:../../libs/service-provider
@@ -14499,6 +14511,10 @@ packages:
     resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
     engines: {node: '>= 8'}
 
+  cross-spawn@7.1.1:
+    resolution: {integrity: sha512-5C1f5EJPk6MZcJQRmWrfv8T5Vo+9H/OIZTOJdrTAZlmQDeMdmZxMQD6IHJMkvmF253SajbDvJ8UHJy3xjj9tyA==}
+    engines: {node: '>= 8'}
+
   crossws@0.3.5:
     resolution: {integrity: sha512-ojKiDvcmByhwa8YYqbQI/hg7MEU0NC03+pSdEq4ZUnZR9xXpwk7E43SMNGkn+JxJGPFtNvQ48+vV2p+P1ml5PA==}
 
@@ -19491,7 +19507,7 @@ snapshots:
     dependencies:
       '@ai-sdk/provider': 4.0.22
       '@ai-sdk/provider-utils': 5.0.54(zod@4.6.7)
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.1
       pkce-challenge: 5.0.2
       zod: 4.6.7
 
@@ -21437,7 +21453,7 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.20.0)
       content-type: 1.0.5
       cors: 2.8.6
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.1
       eventsource: 3.0.7
       eventsource-parser: 3.1.0
       express: 5.2.1
@@ -21461,7 +21477,7 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.20.0)
       content-type: 1.0.5
       cors: 2.8.6
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.1
       eventsource: 3.0.7
       eventsource-parser: 3.1.0
       express: 5.2.1
@@ -23775,6 +23791,12 @@ snapshots:
       shebang-command: 2.0.0
       which: 2.0.2
 
+  cross-spawn@7.1.1:
+    dependencies:
+      path-key: 3.1.1
+      shebang-command: 2.0.0
+      which: 2.0.2
+
   crossws@0.3.5:
     dependencies:
       uncrypto: 0.1.3
@@ -24694,7 +24716,7 @@ snapshots:
 
   execa@5.1.1:
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.1
       get-stream: 6.0.1
       human-signals: 2.1.0
       is-stream: 2.0.1
@@ -24707,7 +24729,7 @@ snapshots:
   execa@9.6.1:
     dependencies:
       '@sindresorhus/merge-streams': 4.0.0
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.1
       figures: 6.1.0
       get-stream: 9.0.1
       human-signals: 8.0.1

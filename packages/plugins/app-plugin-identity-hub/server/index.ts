@@ -7,8 +7,14 @@ export {
   type ExternalIdentityClaims,
 } from './admission.js';
 export {
+  IDENTITY_HUB_EVENT_SCHEMA_VERSION,
+  IDENTITY_HUB_PUBLISHER,
   InMemoryOutboxPublisher,
+  MessageBrokerOutboxPublisher,
   NoopOutboxPublisher,
+  auditActionEventType,
+  toIdentityHubOutgoingMessage,
+  type IdentityHubEventBody,
   type IdentityHubOutboxMessage,
   type OutboxPublisher,
 } from './outbox.js';

@@ -96,6 +96,12 @@ export class IdentityAuditLog {
         entityType: event.entityType,
         entityId: event.entityId,
         payload: details,
+        eventId: row.eventId,
+        occurredAt: row.createdAt,
+        actorId: row.actorId,
+        personId: row.personId,
+        appId: row.appId,
+        correlationId: row.requestId,
       },
       { transaction: connection },
     );
