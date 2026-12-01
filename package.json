@@ -41,6 +41,7 @@
     "app-engineering:check": "node ./scripts/check-app-engineering.mjs",
     "app:check": "node ./scripts/app-check.mjs",
     "app:install-smoke": "node scripts/install-smoke.mjs",
+    "stabilization:e2e": "node scripts/stabilization-e2e.mjs",
     "app-catalog:export": "node ./scripts/export-identity-app-catalog.mjs",
     "openapi:check": "node ./scripts/check-openapi.mjs",
     "ui-library-catalog": "node ./scripts/gen-ui-library-catalog.mjs",

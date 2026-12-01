@@ -1,0 +1,315 @@
+name: V3 enterprise deployment stabilization
+
+# STAB-10 skeleton for this fork's integration line (develop/v3.0.2).
+#
+# quality, unit-contract, and integration-db-http run on push, pull_request, and workflow_dispatch.
+# build-attest, identity-verify, integration-e2e, and acceptance-report are workflow_dispatch only.
+# Those four jobs write BLOCKED into the step summary and exit 1 when trust or topology is missing.
+# They are not a passing required check. A green quality or database job is not Stabilization Gate PASS.
+#
+# No continue-on-error. No `|| true`. id-token is not requested, so this workflow cannot mint a Gate OIDC attestation.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - develop/v3.0.2
+  pull_request:
+    branches:
+      - develop/v3.0.2
+
+permissions:
+  contents: read
+
+concurrency:
+  group: enterprise-deployment-stabilization-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared development config
+        run: pnpm dev-config:build
+
+      - name: Lint stabilization packages
+        run: pnpm --filter @nocobase/app-plugin-enterprise-deployment --filter @nocobase/app-plugin-identity-hub --filter @nocobase/app-plugin-releases lint
+
+      - name: Typecheck stabilization packages
+        run: pnpm --filter @nocobase/app-plugin-enterprise-deployment --filter @nocobase/app-plugin-identity-hub --filter @nocobase/app-plugin-releases typecheck
+
+      - name: Record that quality is not the Gate
+        run: |
+          set -euo pipefail
+          {
+            echo "## quality"
+            echo ""
+            echo "Lint and typecheck finished for enterprise-deployment, identity-hub, and releases."
+            echo ""
+            echo "This job is not Stabilization Gate PASS. M1 stays locked."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  unit-contract:
+    name: unit-contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: nocobase
+          POSTGRES_PASSWORD: nocobase
+          POSTGRES_DB: nocobase_collection_builder
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U nocobase -d nocobase_collection_builder"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      NOCOBASE_TEST_DB_DIALECT: postgres
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: 15432
+      POSTGRES_USER: nocobase
+      POSTGRES_PASSWORD: nocobase
+      POSTGRES_DATABASE: nocobase_collection_builder
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared development config
+        run: pnpm dev-config:build
+
+      - name: Run enterprise-deployment and identity-hub contract tests on PostgreSQL
+        run: |
+          set -euo pipefail
+          while IFS= read -r name; do
+            unset "$name"
+          done < <(env | awk -F= '/^DB_/ {print $1}')
+          unset PROXY_TARGET_URL
+          unset DEBUG
+          pnpm --filter @nocobase/app-plugin-enterprise-deployment test
+          pnpm --filter @nocobase/app-plugin-identity-hub test
+
+  integration-db-http:
+    name: integration-db-http
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: nocobase
+          POSTGRES_PASSWORD: nocobase
+          POSTGRES_DB: nocobase_collection_builder
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U nocobase -d nocobase_collection_builder"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      NOCOBASE_TEST_DB_DIALECT: postgres
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: 15432
+      POSTGRES_USER: nocobase
+      POSTGRES_PASSWORD: nocobase
+      POSTGRES_DATABASE: nocobase_collection_builder
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared development config
+        run: pnpm dev-config:build
+
+      # Package Vitest is the in-repo DB and HTTP coverage. Identity Hub refuses SQLite.
+      # A 10k outbox pressure run is not this job. acceptance-report stays BLOCKED without it.
+      - name: Run enterprise-deployment and identity-hub tests against the PostgreSQL service
+        run: |
+          set -euo pipefail
+          while IFS= read -r name; do
+            unset "$name"
+          done < <(env | awk -F= '/^DB_/ {print $1}')
+          unset PROXY_TARGET_URL
+          unset DEBUG
+          pnpm --filter @nocobase/app-plugin-enterprise-deployment test
+          pnpm --filter @nocobase/app-plugin-identity-hub test
+
+  build-attest:
+    name: build-attest
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Fail closed when trusted attestation is not available
+        env:
+          IDENTITY_HUB_ATTESTATION_TRUST_POLICY: ${{ secrets.IDENTITY_HUB_ATTESTATION_TRUST_POLICY }}
+          IDENTITY_HUB_ATTESTATION_PUBLIC_KEY: ${{ secrets.IDENTITY_HUB_ATTESTATION_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## build-attest"
+            echo ""
+            echo "BLOCKED: this job does not build a Gate attestation."
+            echo ""
+            echo "This workflow does not request id-token, so it cannot present a trusted GitHub Actions OIDC identity."
+            echo ""
+            echo "A same-job ephemeral key is not Stabilization Gate PASS."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "${IDENTITY_HUB_ATTESTATION_TRUST_POLICY}" ] || [ -z "${IDENTITY_HUB_ATTESTATION_PUBLIC_KEY}" ]; then
+            echo "BLOCKED: attestation trust policy or trusted public key secret is missing." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "BLOCKED: trust secrets are present, and this skeleton still does not issue or bind a trusted attestation. Secret presence is not PASS." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "Stabilization Gate NOT PASS. M1 is not unlocked." | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+  identity-verify:
+    name: identity-verify
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Fail closed when Identity Hub verification is not available
+        env:
+          IDENTITY_HUB_URL: ${{ secrets.IDENTITY_HUB_URL }}
+          IDENTITY_HUB_ATTESTATION_TRUST_POLICY: ${{ secrets.IDENTITY_HUB_ATTESTATION_TRUST_POLICY }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## identity-verify"
+            echo ""
+            echo "BLOCKED: Identity Hub did not verify a real CI artifact on a trusted policy."
+            echo ""
+            echo "No trusted GitHub Actions OIDC positive path is executed here."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "${IDENTITY_HUB_URL}" ] || [ -z "${IDENTITY_HUB_ATTESTATION_TRUST_POLICY}" ]; then
+            echo "BLOCKED: IDENTITY_HUB_URL or attestation trust policy secret is missing." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "BLOCKED: Hub URL and trust policy secrets are present, and this skeleton still does not verify a real artifact. Secret presence is not PASS." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "Stabilization Gate NOT PASS. M1 is not unlocked." | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+  integration-e2e:
+    name: integration-e2e
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run the STAB-09 harness
+        env:
+          STABILIZATION_CONTROL_URL: ${{ secrets.STABILIZATION_CONTROL_URL }}
+          STABILIZATION_WORKER_URL: ${{ secrets.STABILIZATION_WORKER_URL }}
+          STABILIZATION_IDENTITY_HUB_URL: ${{ secrets.STABILIZATION_IDENTITY_HUB_URL }}
+          STABILIZATION_POSTGRES_URL: ${{ secrets.STABILIZATION_POSTGRES_URL }}
+          STABILIZATION_HOST_DOCKER: ${{ secrets.STABILIZATION_HOST_DOCKER }}
+        run: |
+          set -euo pipefail
+          node scripts/stabilization-e2e.mjs
+
+  acceptance-report:
+    name: acceptance-report
+    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+    needs:
+      - quality
+      - unit-contract
+      - integration-db-http
+      - build-attest
+      - identity-verify
+      - integration-e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Write BLOCKED acceptance evidence and fail the Gate
+        env:
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          UNIT_CONTRACT_RESULT: ${{ needs.unit-contract.result }}
+          INTEGRATION_DB_HTTP_RESULT: ${{ needs.integration-db-http.result }}
+          BUILD_ATTEST_RESULT: ${{ needs.build-attest.result }}
+          IDENTITY_VERIFY_RESULT: ${{ needs.identity-verify.result }}
+          INTEGRATION_E2E_RESULT: ${{ needs.integration-e2e.result }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## acceptance-report"
+            echo ""
+            echo "BLOCKED: Stabilization Gate is NOT PASS. M1 is not unlocked."
+            echo ""
+            echo "BLOCKED: no Docker Host is part of a trusted pre-production topology for this Gate."
+            echo ""
+            echo "BLOCKED: no trusted GitHub Actions OIDC attestation is accepted as Gate evidence."
+            echo ""
+            echo "BLOCKED: no pre-production E2E topology (Control + Worker + Identity Hub + PostgreSQL + Host Docker) has been accepted."
+            echo ""
+            echo "BLOCKED: 10k outbox pressure was not run."
+            echo ""
+            echo "BLOCKED: required checks are not claimed green."
+            echo ""
+            echo "| Job | Result |"
+            echo "| --- | --- |"
+            echo "| quality | ${QUALITY_RESULT} |"
+            echo "| unit-contract | ${UNIT_CONTRACT_RESULT} |"
+            echo "| integration-db-http | ${INTEGRATION_DB_HTTP_RESULT} |"
+            echo "| build-attest | ${BUILD_ATTEST_RESULT} |"
+            echo "| identity-verify | ${IDENTITY_VERIFY_RESULT} |"
+            echo "| integration-e2e | ${INTEGRATION_E2E_RESULT} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
