@@ -937,6 +937,10 @@ const admissionAttestation = z.strictObject({
   buildTimestamp: z.string().optional(),
   signature: z.string().optional(),
   keyId: z.string().optional(),
+  /** Unsigned. The Hub rejects it when it disagrees with the signed builder. */
+  issuer: z.string().optional(),
+  /** Unsigned. The Hub rejects it when it disagrees with the signed branch. */
+  ref: z.string().optional(),
 });
 
 /**

@@ -15,6 +15,13 @@ const { publicKey, privateKey } = generateKeyPairSync('ed25519');
 process.env.IDENTITY_HUB_ATTESTATION_PUBLIC_KEY = publicKey
   .export({ type: 'spki', format: 'pem' })
   .toString();
+process.env.IDENTITY_HUB_ATTESTATION_TRUST_POLICY = JSON.stringify({
+  policyRevision: 'test-1',
+  issuers: ['github-actions'],
+  repositories: [REPO],
+  workflowIds: ['v3-app-artifact-attestation'],
+  refs: ['main'],
+});
 const privatePem = privateKey
   .export({ type: 'pkcs8', format: 'pem' })
   .toString();
@@ -59,6 +66,7 @@ const snapshot = {
     currentReleaseId: 'rel-1',
     allowedHosts: ['host-1'],
     allowedArtifactSources: [REPO],
+    environment: 'prod',
   },
 };
 

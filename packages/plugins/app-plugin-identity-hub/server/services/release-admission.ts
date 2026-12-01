@@ -3,8 +3,14 @@ import type { DatabaseConnection } from '@nocobase/db';
 import { hubError } from '../errors.js';
 import type { ActorContext, Page, PageQuery } from '../model.js';
 import {
-  attestationPublicKeyFromEnv,
-  verifyBuildAttestationSignature,
+  attestationTrustPolicyFromEnv,
+  evaluateAttestationTrust,
+  isProductionLikeEnvironment,
+  type AttestationTrustPolicy,
+} from './attestation-trust-policy.js';
+import {
+  attestationVerifierFromEnv,
+  type BuildAttestationVerifier,
 } from './build-attestation.js';
 import { pageWindow } from '../model.js';
 import {
@@ -54,7 +60,9 @@ export const ADMISSION_DECISION_TTL_MS: number = 5 * 60 * 1000;
  * `capacityOk`, `buildAttestation.verified`) remain only so an older caller
  * still receives a defined result. Control must send the refs. A missing ref
  * and a missing boolean both fail that check. A partial attestation object
- * fails even when `verified` is true.
+ * fails even when `verified` is true. A production-like admission also fails
+ * closed when the attestation trust policy is not configured. The signed
+ * builder, repository, workflow, and branch must be on that policy.
  */
 export interface ReleaseAdmissionInput {
   readonly deploymentId: string;
@@ -112,6 +120,10 @@ export interface ReleaseAdmissionInput {
       readonly buildTimestamp?: string;
       readonly signature?: string;
       readonly keyId?: string;
+      /** Unsigned. Rejected when it disagrees with the signed builder. */
+      readonly issuer?: string;
+      /** Unsigned. Rejected when it disagrees with the signed branch. */
+      readonly ref?: string;
     };
   };
   readonly host?: {
@@ -208,6 +220,15 @@ interface RegistryDeployment {
   readonly currentReleaseId: string | null;
   readonly allowedHosts: readonly string[];
   readonly allowedArtifactSources: readonly string[];
+  /** Missing means the environment cannot be shown to be dev or test. */
+  readonly environment?: string | null;
+}
+
+export interface AttestationVerificationOptions {
+  /** `undefined` loads the policy from the environment. `null` means absent. */
+  readonly policy?: AttestationTrustPolicy | null;
+  readonly verifier?: BuildAttestationVerifier;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 interface RegistrySnapshot {
@@ -404,6 +425,7 @@ export class ReleaseAdmissionService {
       .select([
         'deploymentId',
         'appId',
+        'environment',
         'status',
         'releaseEligible',
         'currentReleaseId',
@@ -455,6 +477,7 @@ export class ReleaseAdmissionService {
 export function evaluateReleaseChecks(
   snapshot: RegistrySnapshot,
   input: ReleaseAdmissionInput,
+  attestation?: AttestationVerificationOptions,
 ): readonly AdmissionCheckView[] {
   return [
     registryExists(snapshot),
@@ -463,7 +486,7 @@ export function evaluateReleaseChecks(
     releaseEligible(snapshot),
     sourceMatch(snapshot, input),
     manifestDigest(input),
-    trustedSource(snapshot, input),
+    trustedSource(snapshot, input, attestation),
     packageIdentity(snapshot, input),
     versionRelation(snapshot, input),
     hostHealthy(snapshot, input),
@@ -631,11 +654,9 @@ function manifestDigest(input: ReleaseAdmissionInput): AdmissionCheckView {
 function trustedSource(
   snapshot: RegistrySnapshot,
   input: ReleaseAdmissionInput,
+  options?: AttestationVerificationOptions,
 ): AdmissionCheckView {
   const allowed = snapshot.deployment?.allowedArtifactSources ?? [];
-  const attestation = input.artifact?.buildAttestation;
-  const attested = filled(attestation?.source);
-  const trusted = filled(input.artifact?.trustedSource);
   if (!snapshot.deployment || allowed.length === 0) {
     return check(
       'trustedSource',
@@ -643,58 +664,25 @@ function trustedSource(
       'Allowed artifact sources are not configured.',
     );
   }
-  const structured = attestationShape(attestation);
-  if (structured !== 'present' || !attestation) {
-    return check(
-      'trustedSource',
-      false,
-      'Build attestation is missing or incomplete. A verified flag is not evidence.',
-    );
-  }
-  const digest = filled(input.artifact?.artifactDigest);
-  const attestedDigest = filled(attestation.artifactSha256);
-  if (!digest || attestedDigest !== digest) {
-    return check(
-      'trustedSource',
-      false,
-      'Attested artifact digest does not match the artifact digest.',
-    );
-  }
-  const repository = filled(attestation.repository);
-  if (!repository || !allowed.includes(repository)) {
-    return check(
-      'trustedSource',
-      false,
-      'Attested repository is not an allowed artifact source.',
-    );
-  }
-  const publicKey = attestationPublicKeyFromEnv();
-  if (!publicKey) {
-    return check(
-      'trustedSource',
-      false,
-      'Trusted attestation public key is not configured.',
-    );
-  }
-  if (!verifyBuildAttestationSignature(attestation, publicKey)) {
-    return check(
-      'trustedSource',
-      false,
-      'Build attestation signature is not valid.',
-    );
-  }
-  if (attested && trusted && attested !== trusted && attested !== repository) {
-    return check(
-      'trustedSource',
-      false,
-      'Attested source does not match the trusted source.',
-    );
-  }
-  return check(
-    'trustedSource',
-    true,
-    'Build attestation signature is valid and the repository is allowed.',
-  );
+  const env = options?.env ?? process.env;
+  const policy =
+    options && options.policy !== undefined
+      ? options.policy
+      : attestationTrustPolicyFromEnv(env);
+  const decision = evaluateAttestationTrust({
+    attestation: input.artifact?.buildAttestation,
+    artifactDigest: input.artifact?.artifactDigest,
+    selfReportedSource:
+      filled(input.artifact?.trustedSource) ??
+      filled(input.artifact?.buildAttestation?.source),
+    policy,
+    verifier: options?.verifier ?? attestationVerifierFromEnv(env),
+    productionLike: isProductionLikeEnvironment(
+      snapshot.deployment.environment,
+    ),
+    allowedRepositories: allowed,
+  });
+  return check('trustedSource', decision.pass, decision.detail);
 }
 
 function packageIdentity(
@@ -968,6 +956,7 @@ function toRegistryDeployment(
     currentReleaseId: strOrNull(row.currentReleaseId),
     allowedHosts: stringList(row.allowedHosts),
     allowedArtifactSources: stringList(row.allowedArtifactSources),
+    environment: strOrNull(row.environment),
   };
 }
 
@@ -1030,36 +1019,6 @@ function decisionExpired(row: Record<string, unknown>, now: Date): boolean {
   const expiresAt = toDate(row.expiresAt);
   if (Number.isNaN(expiresAt.getTime())) return true;
   return expiresAt.getTime() <= now.getTime();
-}
-
-type AttestationShape = 'absent' | 'incomplete' | 'present';
-
-function attestationShape(
-  attestation:
-    | NonNullable<
-        NonNullable<ReleaseAdmissionInput['artifact']>['buildAttestation']
-      >
-    | undefined,
-): AttestationShape {
-  if (!attestation) return 'absent';
-  const markers = [
-    attestation.repository,
-    attestation.commitSha,
-    attestation.signature,
-    attestation.keyId,
-    attestation.artifactSha256,
-    attestation.builder,
-    attestation.workflowId,
-  ];
-  if (!markers.some((value) => filled(value))) return 'absent';
-  const required = [
-    attestation.repository,
-    attestation.commitSha,
-    attestation.artifactSha256,
-    attestation.signature,
-    attestation.keyId,
-  ];
-  return required.every((value) => filled(value)) ? 'present' : 'incomplete';
 }
 
 function toDecision(row: Record<string, unknown>): AdmissionDecisionView {

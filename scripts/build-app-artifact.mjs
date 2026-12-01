@@ -293,11 +293,19 @@ async function main() {
     catalog,
     buildAttestation: ciBuildAttestation(),
   });
-  const attested = published.manifest.buildAttestation != null;
+  const attestation = published.manifest.buildAttestation;
+  const signature =
+    attestation &&
+    typeof attestation === 'object' &&
+    typeof attestation.signature === 'string'
+      ? attestation.signature.trim()
+      : '';
   console.error(
-    attested
-      ? 'buildAttestation was filled from the CI environment.'
-      : 'buildAttestation is null. Phase 2 CI fills it; this local build records attestation as NOT RUN.',
+    signature
+      ? 'buildAttestation was signed with the configured private key.'
+      : attestation != null
+        ? 'buildAttestation was filled from the CI environment and is unsigned. An unsigned attestation is not Gate PASS evidence.'
+        : 'buildAttestation is null. Phase 2 CI fills it; this local build records attestation as NOT RUN.',
   );
   console.log(
     JSON.stringify(
@@ -306,7 +314,11 @@ async function main() {
         appId: app.appKey,
         artifactDir: published.artifactDir,
         artifactDigest: published.artifactDigest,
-        buildAttestation: attested ? 'signed' : 'NOT RUN',
+        buildAttestation: signature
+          ? 'signed'
+          : attestation != null
+            ? 'unsigned'
+            : 'NOT RUN',
       },
       null,
       2,

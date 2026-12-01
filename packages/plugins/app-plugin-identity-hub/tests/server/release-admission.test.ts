@@ -45,6 +45,13 @@ const ATTESTATION_PRIVATE_KEY = privateKey
   .export({ type: 'pkcs8', format: 'pem' })
   .toString();
 process.env.IDENTITY_HUB_ATTESTATION_PUBLIC_KEY = ATTESTATION_PUBLIC_KEY;
+process.env.IDENTITY_HUB_ATTESTATION_TRUST_POLICY = JSON.stringify({
+  policyRevision: 'test-1',
+  issuers: ['github-actions'],
+  repositories: [REPO],
+  workflowIds: ['v3-app-artifact-attestation'],
+  refs: ['main'],
+});
 
 function signedAttestation(
   overrides: Record<string, string> = {},
@@ -195,6 +202,7 @@ test('approves a release when every admission check has evidence', async ({
     ...RELEASE_ADMISSION_CHECK_NAMES,
   ]);
   expect(decision.checks.every((item) => item.pass)).toBe(true);
+  expect(named(decision, 'trustedSource').detail).toContain('test-1');
   const stored = await services.releaseAdmission.getDecision(
     decision.decisionId,
   );
@@ -718,6 +726,84 @@ test('a partial attestation fails even when verified is true', async ({
   );
   expect(decision.outcome).toBe('rejected');
   expect(named(decision, 'trustedSource').pass).toBe(false);
+  expect(named(decision, 'trustedSource').detail).toContain(
+    'A verified flag is not evidence.',
+  );
+});
+
+test('T08 rejects a verified flag with no signature', async ({ database }) => {
+  const services = hub(database);
+  await registerTarget(services);
+  const decision = await services.releaseAdmission.evaluateReleaseAdmission(
+    fullInput({
+      artifact: {
+        ...fullInput().artifact,
+        trustedSource: REPO,
+        buildAttestation: { verified: true },
+      },
+    }),
+  );
+  expect(decision.outcome).toBe('rejected');
+  expect(named(decision, 'trustedSource').detail).toBe(
+    'A verified flag is not evidence.',
+  );
+});
+
+test('T08 rejects an untrusted repository and workflow', async ({
+  database,
+}) => {
+  const services = hub(database);
+  await registerTarget(services);
+  const otherRepo = 'git@example.com:org/other.git';
+  const untrustedRepo =
+    await services.releaseAdmission.evaluateReleaseAdmission(
+      fullInput({
+        operationId: 'op-untrusted-repo',
+        artifact: {
+          ...fullInput().artifact,
+          buildAttestation: signedAttestation({ repository: otherRepo }),
+        },
+      }),
+    );
+  expect(named(untrustedRepo, 'trustedSource').detail).toBe(
+    'Attested repository is not allowed by the trust policy.',
+  );
+  const untrustedWorkflow =
+    await services.releaseAdmission.evaluateReleaseAdmission(
+      fullInput({
+        operationId: 'op-untrusted-workflow',
+        artifact: {
+          ...fullInput().artifact,
+          buildAttestation: signedAttestation({
+            workflowId: 'untrusted.yml',
+          }),
+        },
+      }),
+    );
+  expect(named(untrustedWorkflow, 'trustedSource').detail).toBe(
+    'Attested workflow is not allowed by the trust policy.',
+  );
+});
+
+test('T08 fails closed when a production deployment has no trust policy', async ({
+  database,
+}) => {
+  const previous = process.env.IDENTITY_HUB_ATTESTATION_TRUST_POLICY;
+  delete process.env.IDENTITY_HUB_ATTESTATION_TRUST_POLICY;
+  try {
+    const services = hub(database);
+    await registerTarget(services);
+    const decision =
+      await services.releaseAdmission.evaluateReleaseAdmission(fullInput());
+    expect(decision.outcome).toBe('rejected');
+    expect(named(decision, 'trustedSource').detail).toContain('fails closed');
+  } finally {
+    if (previous === undefined) {
+      delete process.env.IDENTITY_HUB_ATTESTATION_TRUST_POLICY;
+    } else {
+      process.env.IDENTITY_HUB_ATTESTATION_TRUST_POLICY = previous;
+    }
+  }
 });
 
 test('an unprotected environment does not require approval', async ({
