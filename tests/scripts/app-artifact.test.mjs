@@ -199,6 +199,124 @@ test('secret scan rejects env files, config.yml, storage, leaked names, and clea
   assert.deepEqual(dependencyEnv.forbidden, []);
 });
 
+test('minified JavaScript credential fields can reference values and compare identifiers', () => {
+  const entries = entriesOf({
+    'dist/client/assets/login.js':
+      'import{r}from"./react-runtime.js";const[value1,setValue1]=r.useState("");send({email:user.email,password:value1}).then(done2);',
+    'dist/client/assets/security.js':
+      'function view({value2}){return session.token===value2?row.content1:row.content2}',
+  });
+  assert.deepEqual(inspectTarEntries(entries), { forbidden: [], secrets: [] });
+});
+
+test('JavaScript scanning still rejects literals and notices later assignments in a chunk', () => {
+  const fake = 'FixtureCredential1A2B3C4D';
+  const cases = [
+    `send({password:"${fake}"});`,
+    `send({"password":"${fake}"});`,
+    `session['token']='${fake}';`,
+    `const token=\`${fake}\`;`,
+    `check(session.token==="${fake}");`,
+    `check(session.token===id2&&password="${fake}");`,
+    `send({password:id2});password="${fake}";`,
+    `const a='${fake}',b=a; send({password:b});`,
+    `let a; a='${fake}'; send({password:a});`,
+    `const [value1] = ['${fake}']; send({password:value1}).then(done2);`,
+    `const value1 = 'A1' + '${fake}'; send({password:value1}).then(done2);`,
+    `function view({value2='${fake}'}){return session.token===value2?row.content1:row.content2}`,
+    `import{r}from"./react-runtime.js";let[value1]=r.useState("");value1='X1'+'${fake}';send({password:value1}).then(done2);`,
+    `send({password:unbound12}).then(done3);`,
+    `const =; send({password:value12}).then(done4);`,
+  ];
+  for (const [index, content] of cases.entries()) {
+    const name = `dist/client/assets/leaked-${index}.js`;
+    assert.deepEqual(
+      inspectTarEntries(entriesOf({ [name]: content })).secrets,
+      [`${name} contains a credential assignment`],
+    );
+  }
+});
+
+test('only known dependency source directories get a narrow path exception', () => {
+  const server = 'dist/node_modules/@nocobase/app-server/dist/secrets';
+  const cli = 'dist/node_modules/@nocobase/app-cli/dist/commands/secrets';
+  const auth = 'dist/node_modules/better-auth/dist/plugins/one-time-token';
+  assert.deepEqual(
+    inspectTarEntries(
+      entriesOf({
+        [`${server}/service.js`]: 'export const store = getStore();',
+        [`${cli}/rotate.d.ts.map`]: '{"version":3}',
+        [`${auth}/index.mjs`]: 'export { issue };',
+      }),
+    ),
+    { forbidden: [], secrets: [] },
+  );
+  const bad = {
+    [`${server}/secret.txt`]: 'private data',
+    [`${server}/payload.js`]: 'export { value };',
+    [`${server}/config.js`]: ' '.repeat(256 * 1024 + 1),
+    [`${server}/nested/token.js`]: 'export { value };',
+    'dist/client/vendor/@nocobase/app-server/dist/secrets/service.js':
+      'export { value };',
+    'dist/node_modules/another-dependency/dist/secrets/index.js':
+      'export { value };',
+  };
+  for (const name of Object.keys(bad)) {
+    assert.equal(
+      inspectTarEntries(entriesOf({ [name]: bad[name] })).secrets.length,
+      1,
+    );
+  }
+  const privateKey = `${server}/service.js`;
+  const literal = `${auth}/utils.mjs`;
+  const findings = inspectTarEntries(
+    entriesOf({
+      [privateKey]: 'export const key = "-----BEGIN PRIVATE KEY-----";',
+      [literal]: 'const data = { token: "FixtureCredential1A2B3C4D" };',
+    }),
+  );
+  assert.deepEqual(
+    new Set(findings.secrets),
+    new Set([
+      `${privateKey} contains a private key block`,
+      `${literal} contains a credential assignment`,
+    ]),
+  );
+});
+
+test('dependency hardlinks in either direction must point at a matching scanned regular member', () => {
+  const target = 'dist/node_modules/@nocobase/app-server/dist/secrets/index.js';
+  const name = 'dist/vendor/@nocobase/app-server/dist/secrets/index.js';
+  const regular = entriesOf({ [target]: 'export const enable = true;' });
+  const alias = {
+    name,
+    type: 'hardlink',
+    linkTarget: target,
+    size: 0,
+    content: Buffer.alloc(0),
+  };
+  assert.deepEqual(inspectTarEntries([...regular, alias]), {
+    forbidden: [],
+    secrets: [],
+  });
+  const reverse = entriesOf({ [name]: 'export const enable = true;' });
+  assert.deepEqual(
+    inspectTarEntries([
+      ...reverse,
+      { ...alias, name: target, linkTarget: `./${name}` },
+    ]),
+    { forbidden: [], secrets: [] },
+  );
+  for (const item of [
+    [alias],
+    [...regular, ...regular, alias],
+    [...regular, { ...alias, type: 'other' }],
+    [...regular, { ...alias, linkTarget: 'dist/server/leak.js' }],
+  ]) {
+    assert.equal(inspectTarEntries(item).secrets.length, 1);
+  }
+});
+
 test('publishBundleArtifact writes a manifest verify accepts', async () => {
   const destination = mkdtempSync(path.join(tmpdir(), 'app-artifact-ok-'));
   try {

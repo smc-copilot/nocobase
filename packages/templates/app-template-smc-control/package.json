@@ -184,6 +184,7 @@
     "@nocobase/app-plugin-users": "workspace:^",
     "@nocobase/app-server": "workspace:^",
     "@nocobase/config": "workspace:^",
+    "@nocobase/audit": "workspace:*",
     "@nocobase/db": "workspace:^",
     "@nocobase/db-postgres": "workspace:^",
     "@nocobase/db-sqlite": "workspace:^",

@@ -1620,6 +1620,9 @@ importers:
       '@nocobase/config':
         specifier: workspace:*
         version: link:../../libs/config
+      '@nocobase/audit':
+        specifier: workspace:*
+        version: link:../../libs/audit
       '@nocobase/db':
         specifier: workspace:*
         version: link:../../libs/db
@@ -1972,6 +1975,9 @@ importers:
       '@nocobase/config':
         specifier: workspace:^
         version: link:../../libs/config
+      '@nocobase/audit':
+        specifier: workspace:*
+        version: link:../../libs/audit
       '@nocobase/db':
         specifier: workspace:^
         version: link:../../libs/db
@@ -2315,6 +2321,9 @@ importers:
       '@nocobase/config':
         specifier: workspace:^
         version: link:../../libs/config
+      '@nocobase/audit':
+        specifier: workspace:*
+        version: link:../../libs/audit
       '@nocobase/db':
         specifier: workspace:^
         version: link:../../libs/db
@@ -9189,6 +9198,9 @@ importers:
       '@nocobase/config':
         specifier: workspace:^
         version: link:../../libs/config
+      '@nocobase/audit':
+        specifier: workspace:*
+        version: link:../../libs/audit
       '@nocobase/db':
         specifier: workspace:^
         version: link:../../libs/db

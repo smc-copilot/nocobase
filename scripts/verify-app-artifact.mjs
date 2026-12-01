@@ -56,7 +56,8 @@ function printHelp() {
 
 Checks a bundle artifact directory:
   - dist.tar.gz has no .env*, config.yml, or storage/ outside dependency trees
-  - member names and small text files do not contain a clear secret (password, secret, token, or a private key block); dependency package names that contain those words are ignored
+  - member names and small text files do not contain a clear secret (password, secret, token, or a private key block); known dependency code paths still have their contents checked
+  - JavaScript syntax checks use the workspace TypeScript from pnpm install --frozen-lockfile; without it heuristic findings stay errors
   - SHA-256 of dist.tar.gz matches manifest.artifactDigest
   - manifest.json has every PRD field; buildAttestation may be null (local builds, attestation NOT RUN)
   - when buildAttestation is present, its fields and signature are checked with APP_ARTIFACT_ATTESTATION_PUBLIC_KEY

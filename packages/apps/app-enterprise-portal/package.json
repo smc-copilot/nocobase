@@ -191,6 +191,7 @@
     "@nocobase/caching": "workspace:*",
     "@nocobase/concurrency": "workspace:*",
     "@nocobase/config": "workspace:*",
+    "@nocobase/audit": "workspace:*",
     "@nocobase/db": "workspace:*",
     "@nocobase/db-postgres": "workspace:*",
     "@nocobase/db-sqlite": "workspace:*",

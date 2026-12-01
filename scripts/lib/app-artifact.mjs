@@ -8,6 +8,7 @@ import {
 } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
@@ -308,6 +309,34 @@ const SECRET_NAME_PATTERN = /password|secret|token|begin .*private key/i;
 const PEM_PATTERN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 const CREDENTIAL_ASSIGNMENT =
   /(?:^|[^A-Za-z0-9_])(?:password|secret|token)\s*[:=]\s*(?:(["'])([\s\S]*?)\1|([^\s#,"']+))/gi;
+// The lookahead keeps a match from consuming later credential fields in a minified chunk.
+const SCRIPT_CREDENTIAL_CANDIDATE =
+  /(?:^|[^A-Za-z0-9_])(?=(?:password|secret|token)\s*[:=]\s*(?:(["'])([\s\S]*?)\1|([^\s#,"']+)))/gi;
+const CREDENTIAL_FIELD = /^(?:password|secret|token)$/i;
+const JAVASCRIPT_EXTENSION = /\.[cm]?js$/i;
+
+// Match only the observed dependency code directories, not arbitrary secrets/ directories.
+const DEPENDENCY_CODE_DIRECTORIES = [
+  {
+    prefix: '@nocobase/app-server/dist/secrets',
+    filenames:
+      /^(?:config|index|provider|service|table-store|token)\.(?:js(?:\.map)?|d\.ts\.map)$/,
+    vendored: true,
+  },
+  {
+    prefix: '@nocobase/app-cli/dist/commands/secrets',
+    filenames: /^(?:rotate|status)\.(?:js(?:\.map)?|d\.ts\.map)$/,
+    vendored: true,
+  },
+  {
+    prefix: 'better-auth/dist/plugins/one-time-token',
+    filenames: /^(?:client|index|utils)\.mjs$/,
+    vendored: false,
+  },
+].map(({ prefix, ...rest }) => ({ parts: prefix.split('/'), ...rest }));
+const require = createRequire(import.meta.url);
+/** @type {typeof import('typescript') | null | undefined} */
+let javascriptParser;
 
 export class AppArtifactError extends Error {
   /**
@@ -527,11 +556,13 @@ export function packTarGz(files) {
  * @param {Buffer} buffer
  */
 export function readTar(buffer) {
-  /** @type {Array<{ name: string, type: 'file' | 'directory' | 'other', size: number, content: Buffer }>} */
+  /** @type {ArtifactTarEntry[]} */
   const entries = [];
   let offset = 0;
   /** @type {string | undefined} */
   let nextName;
+  /** @type {string | undefined} */
+  let nextLink;
   /** @type {number | undefined} */
   let nextSize;
   while (offset + 512 <= buffer.length) {
@@ -561,26 +592,36 @@ export function readTar(buffer) {
     const data = buffer.subarray(offset, dataEnd);
     offset += Math.ceil(size / 512) * 512;
     if (typeflag === 'L' || typeflag === 'K') {
-      nextName = data.toString('utf8').replace(/\0.*$/s, '');
+      const value = data.toString('utf8').replace(/\0.*$/s, '');
+      if (typeflag === 'L') nextName = value;
+      else nextLink = value;
       continue;
     }
     if (typeflag === 'x' || typeflag === 'g') {
       const records = parsePax(data.toString('utf8'));
       if (records.path) nextName = records.path;
+      if (records.linkpath) nextLink = records.linkpath;
       if (records.size) nextSize = Number(records.size);
       continue;
     }
     const name = normalizeTarPath(nextName ?? combined);
+    const linkTarget = nextLink ?? readCString(header, 157, 100);
     nextName = undefined;
+    nextLink = undefined;
     const type =
-      typeflag === '5' || combined.endsWith('/')
-        ? 'directory'
-        : typeflag === '0' || typeflag === '\0'
-          ? 'file'
-          : 'other';
+      typeflag === '1'
+        ? 'hardlink'
+        : typeflag === '5'
+          ? 'directory'
+          : typeflag === '0' || typeflag === '\0'
+            ? combined.endsWith('/')
+              ? 'directory'
+              : 'file'
+            : 'other';
     entries.push({
       name,
       type,
+      ...(type === 'hardlink' && { linkTarget }),
       size,
       content:
         type === 'file' && size <= MAX_TEXT_SCAN_BYTES
@@ -660,6 +701,270 @@ function hasClearCredentialAssignment(text) {
 }
 
 /**
+ * @param {string} text
+ * @param {boolean} clientAsset
+ */
+function hasScriptCredential(text, clientAsset) {
+  if (!/password|secret|token/i.test(text)) return false;
+  const candidates = [...text.matchAll(SCRIPT_CREDENTIAL_CANDIDATE)].filter(
+    (match) => !isPlaceholderSecret(match[2] ?? match[3] ?? ''),
+  );
+  if (javascriptParser === undefined) {
+    try {
+      javascriptParser = require('typescript');
+    } catch (error) {
+      if (error?.code !== 'MODULE_NOT_FOUND') throw error;
+      javascriptParser = null;
+    }
+  }
+  const ts = javascriptParser;
+  // With no parser, or invalid JavaScript, don't suppress any heuristic findings.
+  if (!ts) return candidates.length > 0;
+  const source = ts.createSourceFile(
+    'artifact.js',
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JS,
+  );
+  if (source.parseDiagnostics.length > 0) return candidates.length > 0;
+  const dynamicFields = new Map();
+  const credentialReferences = [];
+  const assignments = [];
+  let hasLiteral = false;
+  const fieldName = (node) =>
+    ts.isIdentifier(node) || ts.isStringLiteralLike(node) ? node.text : '';
+  const clearLiteral = (value) =>
+    value && ts.isStringLiteralLike(value) && !isPlaceholderSecret(value.text);
+  const checkLiteral = (field, value) => {
+    if (!CREDENTIAL_FIELD.test(field) || !value) return;
+    if (ts.isIdentifier(value)) credentialReferences.push(value);
+    else if (clearLiteral(value)) hasLiteral = true;
+  };
+  const visit = (node) => {
+    if (ts.isPropertyAssignment(node) || ts.isVariableDeclaration(node)) {
+      checkLiteral(fieldName(node.name), node.initializer);
+      if (
+        clientAsset &&
+        ts.isPropertyAssignment(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === 'password' &&
+        ts.isIdentifier(node.initializer)
+      ) {
+        dynamicFields.set(node.name.getStart(source), {
+          mode: 'state',
+          value: node.initializer,
+        });
+      }
+    } else if (ts.isBinaryExpression(node)) {
+      const { left, right, operatorToken } = node;
+      const field = ts.isPropertyAccessExpression(left)
+        ? fieldName(left.name)
+        : ts.isElementAccessExpression(left) &&
+            ts.isStringLiteralLike(left.argumentExpression)
+          ? left.argumentExpression.text
+          : ts.isIdentifier(left)
+            ? left.text
+            : '';
+      if (
+        operatorToken.kind === ts.SyntaxKind.EqualsToken ||
+        operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
+      ) {
+        checkLiteral(field, right);
+      }
+      if (
+        operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+        ts.isIdentifier(left)
+      ) {
+        assignments.push({ left, literal: clearLiteral(right) });
+      }
+      if (
+        clientAsset &&
+        operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+        ts.isPropertyAccessExpression(left) &&
+        left.name.text === 'token' &&
+        ts.isIdentifier(right)
+      ) {
+        dynamicFields.set(left.name.getStart(source), {
+          mode: 'parameter',
+          value: right,
+        });
+      }
+    }
+    if (!hasLiteral) ts.forEachChild(node, visit);
+  };
+  visit(source);
+  if (hasLiteral) return true;
+  if (
+    candidates.some(
+      (match) => !dynamicFields.has(match.index + match[0].length),
+    )
+  ) {
+    return true;
+  }
+  if (credentialReferences.length === 0) return false;
+
+  // Resolve local bindings without following imports or loading anything from the archive.
+  const options = { allowJs: true, noResolve: true, noLib: true, noEmit: true };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = (name) =>
+    name === source.fileName ? source : undefined;
+  host.fileExists = (name) => name === source.fileName;
+  host.readFile = (name) => (name === source.fileName ? text : undefined);
+  const checker = ts
+    .createProgram([source.fileName], options, host)
+    .getTypeChecker();
+  const assignedSymbols = new Set(
+    assignments.map(({ left }) => checker.getSymbolAtLocation(left)),
+  );
+  const literalSymbols = new Set(
+    assignments
+      .filter(({ literal }) => literal)
+      .map(({ left }) => checker.getSymbolAtLocation(left)),
+  );
+  literalSymbols.delete(undefined);
+  const isRuntimeInput = ({ mode, value }) => {
+    const symbol = checker.getSymbolAtLocation(value);
+    if (
+      !symbol ||
+      assignedSymbols.has(symbol) ||
+      symbol.declarations?.length !== 1
+    )
+      return false;
+    const [decl] = symbol.declarations;
+    if (!ts.isBindingElement(decl) || decl.initializer || decl.dotDotDotToken)
+      return false;
+    const binding = decl.parent;
+    const declaration = binding.parent;
+    if (mode === 'parameter') {
+      return (
+        ts.isObjectBindingPattern(binding) &&
+        ts.isParameter(declaration) &&
+        !declaration.initializer
+      );
+    }
+    if (
+      !ts.isArrayBindingPattern(binding) ||
+      binding.elements[0] !== decl ||
+      !ts.isVariableDeclaration(declaration) ||
+      !declaration.initializer ||
+      !ts.isCallExpression(declaration.initializer)
+    )
+      return false;
+    const { expression, arguments: args } = declaration.initializer;
+    if (
+      !ts.isPropertyAccessExpression(expression) ||
+      expression.name.text !== 'useState' ||
+      !ts.isIdentifier(expression.expression) ||
+      args.length !== 1 ||
+      !ts.isStringLiteral(args[0]) ||
+      args[0].text !== ''
+    )
+      return false;
+    return (
+      checker
+        .getSymbolAtLocation(expression.expression)
+        ?.declarations?.some(
+          (item) =>
+            ts.isImportSpecifier(item) ||
+            ts.isNamespaceImport(item) ||
+            ts.isImportClause(item),
+        ) === true
+    );
+  };
+  const hasLiteralBinding = (node, seen = new Set()) => {
+    const symbol = checker.getSymbolAtLocation(node);
+    if (!symbol || seen.has(symbol)) return false;
+    if (literalSymbols.has(symbol)) return true;
+    seen.add(symbol);
+    return (
+      symbol.declarations?.some((decl) => {
+        if (
+          !ts.isVariableDeclaration(decl) &&
+          !ts.isBindingElement(decl) &&
+          !ts.isParameter(decl)
+        )
+          return false;
+        return (
+          clearLiteral(decl.initializer) ||
+          (decl.initializer &&
+            ts.isIdentifier(decl.initializer) &&
+            hasLiteralBinding(decl.initializer, seen))
+        );
+      }) ?? false
+    );
+  };
+  return (
+    credentialReferences.some((node) => hasLiteralBinding(node)) ||
+    candidates.some(
+      (match) =>
+        !isRuntimeInput(dynamicFields.get(match.index + match[0].length)),
+    )
+  );
+}
+
+/**
+ * @typedef {{ name: string, type: string, size: number, content: Buffer, linkTarget?: string }} ArtifactTarEntry
+ */
+
+/**
+ * @param {ArtifactTarEntry} entry
+ */
+function isScannableDependencyCodeFile(entry) {
+  return (
+    entry.type === 'file' &&
+    entry.size <= MAX_TEXT_SCAN_BYTES &&
+    entry.content.length === entry.size &&
+    entry.content.length > 0 &&
+    !entry.content.subarray(0, 8192).includes(0)
+  );
+}
+
+/**
+ * @param {ArtifactTarEntry} entry
+ * @param {string[]} parts
+ * @param {ReadonlySet<string>} regularFiles
+ * @returns {number}
+ */
+function dependencyCodeDirectoryIndex(entry, parts, regularFiles) {
+  if (
+    parts[0] !== 'dist' ||
+    !DEPENDENCY_ROOTS.has(parts[1]) ||
+    parts.join('/') !== normalizeTarPath(entry.name)
+  )
+    return -1;
+  for (const {
+    parts: prefix,
+    filenames,
+    vendored,
+  } of DEPENDENCY_CODE_DIRECTORIES) {
+    if (
+      (!vendored && parts[1] === 'vendor') ||
+      !prefix.every((segment, index) => parts[index + 2] === segment)
+    )
+      continue;
+    const index = prefix.length + 1;
+    if (parts.length === index + 1 && entry.type === 'directory') return index;
+    if (parts.length !== index + 2 || !filenames.test(parts[index + 1]))
+      continue;
+    if (isScannableDependencyCodeFile(entry)) return index;
+    const peerRoot = parts[1] === 'vendor' ? 'node_modules' : 'vendor';
+    const counterpart = ['dist', peerRoot, ...parts.slice(2)].join('/');
+    if (
+      entry.type === 'hardlink' &&
+      vendored &&
+      entry.size === 0 &&
+      entry.linkTarget?.replace(/^\.\//, '') === counterpart &&
+      regularFiles.has(counterpart)
+    ) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+/**
  * @param {string} name
  */
 function isBinaryName(name) {
@@ -667,10 +972,11 @@ function isBinaryName(name) {
 }
 
 /**
- * @param {{ name: string, type: string, size: number, content: Buffer }} entry
+ * @param {ArtifactTarEntry} entry
+ * @param {ReadonlySet<string>} [regularFiles]
  * @returns {{ forbidden: string[], secrets: string[] }}
  */
-export function inspectTarEntry(entry) {
+export function inspectTarEntry(entry, regularFiles = new Set()) {
   const parts = splitTarPath(entry.name);
   /** @type {string[]} */
   const forbidden = [];
@@ -692,6 +998,12 @@ export function inspectTarEntry(entry) {
     }
   }
   const skip = dependencyNameIndexes(parts);
+  const dependencyCodeIndex = dependencyCodeDirectoryIndex(
+    entry,
+    parts,
+    regularFiles,
+  );
+  if (dependencyCodeIndex !== -1) skip.add(dependencyCodeIndex);
   const base = parts.at(-1) ?? '';
   const allowBasename = SOURCE_BASENAME_EXTENSIONS.has(
     path.posix.extname(base).toLowerCase(),
@@ -708,7 +1020,7 @@ export function inspectTarEntry(entry) {
   }
   if (
     entry.type === 'file' &&
-    !isInsideDependencyTree(parts) &&
+    (!isInsideDependencyTree(parts) || dependencyCodeIndex !== -1) &&
     !isBinaryName(entry.name) &&
     entry.size <= MAX_TEXT_SCAN_BYTES &&
     entry.content.length > 0 &&
@@ -717,7 +1029,14 @@ export function inspectTarEntry(entry) {
     const text = entry.content.toString('utf8');
     if (PEM_PATTERN.test(text)) {
       secrets.push(`${entry.name} contains a private key block`);
-    } else if (hasClearCredentialAssignment(text)) {
+    } else if (
+      JAVASCRIPT_EXTENSION.test(entry.name)
+        ? hasScriptCredential(
+            text,
+            /^dist\/client\/assets\/[^/]+\.js$/.test(entry.name),
+          )
+        : hasClearCredentialAssignment(text)
+    ) {
       secrets.push(`${entry.name} contains a credential assignment`);
     }
   }
@@ -725,15 +1044,25 @@ export function inspectTarEntry(entry) {
 }
 
 /**
- * @param {Array<{ name: string, type: string, size: number, content: Buffer }>} entries
+ * @param {ArtifactTarEntry[]} entries
  */
 export function inspectTarEntries(entries) {
   /** @type {string[]} */
   const forbidden = [];
   /** @type {string[]} */
   const secrets = [];
+  const regularFiles = new Set();
+  const names = new Set();
+  const duplicates = new Set();
+  for (const { name } of entries) {
+    if (names.has(name)) duplicates.add(name);
+    names.add(name);
+  }
   for (const entry of entries) {
-    const finding = inspectTarEntry(entry);
+    const finding = inspectTarEntry(entry, regularFiles);
+    if (isScannableDependencyCodeFile(entry) && !duplicates.has(entry.name)) {
+      regularFiles.add(entry.name);
+    }
     forbidden.push(...finding.forbidden);
     secrets.push(...finding.secrets);
   }
