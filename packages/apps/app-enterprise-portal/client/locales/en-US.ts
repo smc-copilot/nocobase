@@ -16,13 +16,13 @@ const enUS = {
   portal: {
     title: 'Employee application portal',
     description:
-      'Open the applications Casdoor has authorized for this account.',
-    isolationTitle: 'Local isolation test — not a live Casdoor integration',
+      'Open internal NocoBase apps admitted by Identity Hub Membership. External HTTPS, Octop, and Weknora keep independent rules.',
+    isolationTitle: 'Local isolation test — not a production IAM switch',
     isolationBody:
-      'Authorized cards below come from contractFixture grants and sample catalog rows. Tokens and secrets are not shown.',
+      'Cards below are isolation fixtures. Identity Hub Membership is the admission authority for internal NocoBase apps. Tokens and secrets are not shown.',
     authorized: 'Authorized applications',
     authorizedHint:
-      'Launch re-checks Casdoor access, enabled state and health.',
+      'Internal NocoBase launch re-checks Identity Hub Membership, enablement and health. Catalog registration does not grant access.',
     autoLaunchDisabled: 'No auto-open',
     autoLaunchIfSingle: 'Open if only one app',
     autoLaunchDefault: 'Open default app',
@@ -58,9 +58,9 @@ const enUS = {
       disabledBody:
         'Portal routing is turned off for this deployment. Use the employee portal home page instead.',
     },
-    catalogAuthorityTitle: 'Casdoor applications are authoritative',
+    catalogAuthorityTitle: 'Catalog registration does not grant access',
     catalogAuthorityBody:
-      'This page maintains portal launch URLs and enablement. Authorization still lives in Casdoor permissions.',
+      'Internal NocoBase apps use Identity Hub Membership. This page stores launch URLs and enablement. External HTTPS, Octop, and Weknora keep independent Casdoor rules and must not share that path.',
     catalogNeedUrl: 'Enter a valid http(s) launch URL before saving.',
     catalogImported: 'Application imported into the portal catalog',
     catalogSaved: 'Catalog application saved',

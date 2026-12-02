@@ -20,7 +20,7 @@ The current Casdoor plugin can provision a local user inside the app that comple
 
 App Membership answers one question: may this Person open this app in this environment. Permission sets answer a different question, inside that app: what may the local user do.
 
-The Hub grants and revokes membership. The Hub does not assign application roles, and it does not grant a platform superuser. A group or claim may map onto a permission set only through an explicit per-app allow list. That mapping is configured separately from membership. It never targets `root`. It may revoke only grants that the same rule created and still owns. Grants an administrator made by hand stay in place. Membership alone does not add a permission set.
+The Hub grants and revokes membership. NB-IAM-PRD-001 V1.1 revises the earlier “Hub does not manage application roles” exit: Hub now registers permission manifests, App Roles, and Role Assignments, and publishes policy revisions. Business apps still execute those roles as native Permission Sets. The Hub does not grant a platform superuser. A group or claim may map onto a permission set only through an explicit per-app allow list. That mapping is configured separately from membership. It never targets `root`. It may revoke only grants that the same rule created and still owns. Grants an administrator made by hand stay in place. Membership alone does not add a permission set.
 
 Default posture is closed. A new Person receives no app until a grant or an explicit group rule says so.
 
@@ -80,7 +80,7 @@ The message-broker README describes retry without a dead-letter state. A row tha
 
 PRD 11.4 asks for a dead-letter record, manual replay, per-app reconciliation, and failure alerts. Those gaps stay open. P2 must not invent a second outbox table to paper over them. Acceptable later answers are an extension of `@nocobase/app-plugin-message-broker`, or a Hub audit row that an operator uses as the source when they publish a new message with a new `messageId`. Neither answer is selected here.
 
-Other open transport facts: the production middleware behind the broker is not chosen, and an in-process memory backend is not durable. Cross-app delivery from a future identity-center process to Portal and Meeting is therefore undesigned. Several relay instances need a shared lock backend; process-local locks duplicate delivery, which the inbox deduplicates.
+Other open transport facts: the production middleware behind the broker is not chosen, and an in-process memory backend is not durable. Cross-app delivery from a future Identity Hub process to Portal and Meeting is therefore undesigned. HTTP pull/ack plus the Identity Client inbox is the current path; the in-memory broker is same-process only. Several relay instances need a shared lock backend; process-local locks duplicate delivery, which the inbox deduplicates.
 
 ## Consequences
 

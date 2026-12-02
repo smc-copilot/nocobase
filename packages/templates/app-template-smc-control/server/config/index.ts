@@ -29,6 +29,7 @@ import knowledge from './knowledge.js';
 import releases from './releases.js';
 import enterpriseDeployment from './enterprise-deployment.js';
 import casdoorIdentity from './casdoor-identity.js';
+import enterpriseIdentityClient from './enterprise-identity-client.js';
 import agentAuthorization from './agent-authorization.js';
 
 const defaultConfigs: AppConfigFactory<{
@@ -59,6 +60,7 @@ const defaultConfigs: AppConfigFactory<{
   releases: ReturnType<typeof releases>;
   enterpriseDeployment: ReturnType<typeof enterpriseDeployment>;
   casdoorIdentity: ReturnType<typeof casdoorIdentity>;
+  enterpriseIdentityClient: ReturnType<typeof enterpriseIdentityClient>;
   agentAuthorization: ReturnType<typeof agentAuthorization>;
 }> = defaultAppConfigs({
   mailers,
@@ -88,6 +90,7 @@ const defaultConfigs: AppConfigFactory<{
   releases,
   enterpriseDeployment,
   casdoorIdentity,
+  enterpriseIdentityClient,
   agentAuthorization,
 });
 

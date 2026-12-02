@@ -1,5 +1,5 @@
 ---
-'@superice/app-identity-center': minor
+'@superice/app-identity-hub': minor
 ---
 
-Add the Identity Center application that hosts the Identity Hub management console on an independent PostgreSQL database.
+Add the Identity Hub application that hosts the Identity Hub management console on an independent PostgreSQL database.

@@ -1,10 +1,10 @@
 # Identity Hub App Plugin
 
-The Identity Hub plugin is the provider-neutral record of persons, linked identities, identity providers, organizations, applications, and per-application memberships. It does not install itself into an application (`pluginPolicy: do-not-preinstall`) and it does not replace the Casdoor identity plugin.
+The Identity Hub plugin is the provider-neutral record of persons, linked identities, identity providers, organizations, applications, memberships, permission manifests, roles, role assignments, and policy delivery. It does not install itself into an application (`pluginPolicy: do-not-preinstall`) and it does not replace the Casdoor identity plugin. Casdoor remains authentication/SSO only.
 
 Register the Server and Client entries only in an application that is ready to own enterprise identity master data. This package does not register itself into Portal or Meeting. Authentication and Authorization are peers: administration routes require a session and an `identityHub.*` settings grant. `POST /api/identityHub/resolve` is the exception: it accepts `x-identity-hub-deployment-key` and does not create a session. Migrations live in `database/migrations` and run against the installing application's default connection.
 
-Writes commit the row, an `identityHubAuditEvents` record, and an outbox message in one database transaction. This cut publishes through an `OutboxPublisher` port. The production adapter should call message-broker `publisher('identity-hub').publish(message, { transaction })`. The default publisher is a no-op so the hub does not create a second outbox table. See `reports/identity-hub/p2-core-report.md`.
+Writes commit the row, an `identityHubAuditEvents` record, and an outbox message in one database transaction. Production requires `@nocobase/app-plugin-message-broker`; the default no-op OutboxPublisher is not a production delivery path. The in-memory broker adapter is same-process only. Cross-app consumers pull policy through `GET /api/identityHub/deployments/:deploymentId/sync` and acknowledge with `POST /api/identityHub/projections/ack`. Already-issued tokens are not claimed to be revoked.
 
 ## Casdoor OIDC browser harness (OIDC-010 / OIDC-011)
 

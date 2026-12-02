@@ -9,6 +9,7 @@ import {
   KeyRound,
   ScrollText,
   ShieldCheck,
+  Shield,
   TriangleAlert,
   UserRound,
   Users,
@@ -39,6 +40,10 @@ export const ADMISSION_DECISIONS_ROUTE_ID =
   '@nocobase/app-plugin-identity-hub:admissionDecisions';
 export const AUDIT_ROUTE_ID = '@nocobase/app-plugin-identity-hub:audit';
 export const CONFLICTS_ROUTE_ID = '@nocobase/app-plugin-identity-hub:conflicts';
+export const ROLES_ROUTE_ID = '@nocobase/app-plugin-identity-hub:roles';
+export const ASSIGNMENTS_ROUTE_ID =
+  '@nocobase/app-plugin-identity-hub:assignments';
+export const POLICIES_ROUTE_ID = '@nocobase/app-plugin-identity-hub:policies';
 
 const settings = (
   id:
@@ -50,7 +55,10 @@ const settings = (
     | 'identityHub.audit'
     | 'identityHub.conflicts'
     | 'identityHub.admission'
-    | 'identityHub.organizations',
+    | 'identityHub.organizations'
+    | 'identityHub.roles'
+    | 'identityHub.assignments'
+    | 'identityHub.policies',
   action: 'read' | 'manage' = 'read',
 ): AppClientRouteAuthz => ({
   resource: { type: 'settings', id },
@@ -65,9 +73,12 @@ const organizations = settings('identityHub.organizations');
 const audit = settings('identityHub.audit');
 const admission = settings('identityHub.admission');
 const conflicts = settings('identityHub.conflicts');
+const roles = settings('identityHub.roles');
+const assignments = settings('identityHub.assignments');
+const policies = settings('identityHub.policies');
 
 /**
- * Primary navigation for the Identity Center console. Each page checks a settings grant;
+ * Primary navigation for the Identity Hub console. Each page checks a settings grant;
  * the server repeats that check on `/api/identityHub/*`.
  */
 const routes: AppClientRouteContribution = defineAppRoutes([
@@ -200,6 +211,48 @@ const routes: AppClientRouteContribution = defineAppRoutes([
     },
     breadcrumb: { title: 'navigation.memberships' },
     componentLoader: () => import('./pages/memberships/page.js'),
+  },
+  {
+    name: 'roles',
+    path: '/roles',
+    auth: 'required',
+    authz: roles,
+    navigation: {
+      order: 51,
+      title: 'navigation.roles',
+      description: 'navigation.rolesDescription',
+      icon: Shield,
+    },
+    breadcrumb: { title: 'navigation.roles' },
+    componentLoader: () => import('./pages/roles/page.js'),
+  },
+  {
+    name: 'assignments',
+    path: '/assignments',
+    auth: 'required',
+    authz: assignments,
+    navigation: {
+      order: 52,
+      title: 'navigation.assignments',
+      description: 'navigation.assignmentsDescription',
+      icon: KeyRound,
+    },
+    breadcrumb: { title: 'navigation.assignments' },
+    componentLoader: () => import('./pages/assignments/page.js'),
+  },
+  {
+    name: 'policies',
+    path: '/policies',
+    auth: 'required',
+    authz: policies,
+    navigation: {
+      order: 53,
+      title: 'navigation.policies',
+      description: 'navigation.policiesDescription',
+      icon: ScrollText,
+    },
+    breadcrumb: { title: 'navigation.policies' },
+    componentLoader: () => import('./pages/policies/page.js'),
   },
   {
     name: 'admissionDecisions',

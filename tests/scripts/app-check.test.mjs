@@ -25,7 +25,7 @@ function run(args) {
 
 test('app:check gate targets are the three product apps', () => {
   assert.deepEqual(RELEASE_GATE_APP_KEYS, [
-    'identity-center',
+    'identity-hub',
     'enterprise-portal',
     'meeting',
   ]);
@@ -40,11 +40,11 @@ test('app-check --dry-run records e2e as NOT RUN and skips enterprise-demo', () 
     assert.equal(summary.ok, true);
     assert.deepEqual(
       summary.apps.map((app) => app.appId),
-      ['identity-center', 'enterprise-portal', 'meeting'],
+      ['identity-hub', 'enterprise-portal', 'meeting'],
     );
     assert.deepEqual(readdirSync(reportDir).sort(), [
       'enterprise-portal.md',
-      'identity-center.md',
+      'identity-hub.md',
       'meeting.md',
     ]);
     const report = readFileSync(path.join(reportDir, 'meeting.md'), 'utf8');

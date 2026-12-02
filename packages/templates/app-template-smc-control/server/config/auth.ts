@@ -75,7 +75,11 @@ const auth: AppConfigFactory<AuthConfig> = defineAuthConfig({
             ]
           : []),
       ],
-      emailAndPassword: { enabled: true, autoSignIn: true },
+      emailAndPassword: {
+        enabled: true,
+        autoSignIn: true,
+        disableSignUp: true,
+      },
       session: { storeSessionInDatabase: true },
       account: {
         encryptOAuthTokens: true,

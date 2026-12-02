@@ -209,7 +209,7 @@ process.exit(127);
   const text = readFileSync(report, 'utf8');
   assert.match(text, /BLOCKED/);
   assert.equal(text.includes('| PASS |'), false);
-  assert.match(text, /identity-center/);
+  assert.match(text, /identity-hub/);
   assert.match(text, /enterprise-portal/);
   assert.match(text, /\| meeting \|/);
   assert.match(text, /docker: not found/);

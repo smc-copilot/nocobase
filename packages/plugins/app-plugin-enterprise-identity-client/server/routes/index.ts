@@ -23,6 +23,8 @@ import {
   BindingSchema,
   CallbackQuerySchema,
   HealthSchema,
+  IdentityEventBodySchema,
+  IdentityEventResultSchema,
   LoginQuerySchema,
   LogoutSchema,
   ReconcileSchema,
@@ -201,6 +203,32 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
       async (context) => {
         await service().logout(userId(context));
         return context.json({ data: null });
+      },
+    );
+
+    router.post(
+      '/identityClient/events',
+      requireReconcile(),
+      describeRoute({
+        tags,
+        summary: 'Ingest an Identity Hub lifecycle event',
+        operationId: 'identityClientIngestEvent',
+        description:
+          "Requires manage on identityClient.reconcile. Idempotent on eventId. Person disable and membership revoke revoke this app's sessions. Already-issued tokens are not claimed to be invalidated.",
+        responses: {
+          200: dataResponse(IdentityEventResultSchema),
+          ...apiErrorResponses,
+        },
+      }),
+      apiValidator('json', IdentityEventBodySchema),
+      async (context) => {
+        const body = context.req.valid('json') as {
+          eventId: string;
+          eventType: string;
+          personId?: string | null;
+          payload?: Record<string, unknown>;
+        };
+        return context.json({ data: await service().ingestEvent(body) });
       },
     );
 

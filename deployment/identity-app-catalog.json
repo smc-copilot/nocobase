@@ -20,13 +20,13 @@
       "deploymentProfile": "portal"
     },
     {
-      "appId": "identity-center",
-      "sourcePath": "packages/apps/app-identity-center",
-      "packageName": "@superice/app-identity-center",
+      "appId": "identity-hub",
+      "sourcePath": "packages/apps/app-identity-hub",
+      "packageName": "@superice/app-identity-hub",
       "sourceVersion": "0.1.0-beta.0",
       "appKind": "system",
       "releaseEligible": true,
-      "deploymentProfile": "identity-center"
+      "deploymentProfile": "identity-hub"
     },
     {
       "appId": "meeting",

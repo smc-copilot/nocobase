@@ -2,6 +2,7 @@ import { portalError } from '../errors.js';
 import type { AccessIdentity } from './casdoor-application-access.js';
 import type { ApplicationCatalogService } from './application-catalog.js';
 import type { CasdoorApplicationAccessAdapter } from './casdoor-application-access.js';
+import type { HubMembershipAdmission } from './hub-membership-admission.js';
 import type { AccessAuditLog } from './access-audit.js';
 import type { HealthProbeService } from './health-probe.js';
 import type { UserPreferenceService } from './user-preferences.js';
@@ -30,6 +31,7 @@ export class ApplicationLaunchService {
   constructor(
     private readonly catalog: ApplicationCatalogService,
     private readonly access: CasdoorApplicationAccessAdapter,
+    private readonly hubAdmission: HubMembershipAdmission,
     private readonly health: HealthProbeService,
     private readonly preferences: UserPreferenceService,
     private readonly audit: AccessAuditLog,
@@ -50,13 +52,29 @@ export class ApplicationLaunchService {
     readonly suggestedAppCode: string | null;
     readonly isolationNotice: boolean;
   }> {
-    const decision = await this.access.listAuthorizedAppKeys(identity, {
-      requireBinding: options.requireBinding,
-    });
     const catalog = await this.catalog.list();
-    const authorized = catalog.filter(
-      (record) => record.enabled && decision.appKeys.includes(record.appCode),
-    );
+    const enabled = catalog.filter((record) => record.enabled);
+    const internal = enabled.filter((record) => record.appType === 'nocobase');
+    const external = enabled.filter((record) => record.appType !== 'nocobase');
+    const decision =
+      external.length > 0
+        ? await this.access.listAuthorizedAppKeys(identity, {
+            requireBinding: options.requireBinding,
+          })
+        : { appKeys: [] as const, source: 'unconfigured' as const };
+    let internalCodes: readonly string[] = [];
+    if (internal.length > 0) {
+      try {
+        internalCodes = await this.hubAdmission.listAuthorizedAppCodes(
+          identity,
+          internal,
+        );
+      } catch (error) {
+        if (external.length === 0) throw error;
+      }
+    }
+    const allowed = new Set<string>([...decision.appKeys, ...internalCodes]);
+    const authorized = enabled.filter((record) => allowed.has(record.appCode));
     const health = await this.health.probeMany(authorized);
     const prefs = await this.preferences.get(identity.userId);
     const suggested = suggestAutoLaunch(
@@ -149,7 +167,11 @@ export class ApplicationLaunchService {
       );
     }
     try {
-      await this.access.assertAuthorized(identity, appCode, options);
+      if (record.appType === 'nocobase') {
+        await this.hubAdmission.assertAuthorized(identity, record);
+      } else {
+        await this.access.assertAuthorized(identity, appCode, options);
+      }
     } catch (error) {
       await this.audit.record({
         actorUserId: identity.userId,

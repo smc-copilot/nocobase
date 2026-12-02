@@ -87,7 +87,7 @@ export class IdentityAuditLog {
         reason: row.reason,
         requestId: row.requestId,
         details: writeJson(details),
-        createdAt: this.runtime.now(),
+        createdAt: new Date(row.createdAt),
       })
       .execute();
     await this.runtime.outbox.publish(

@@ -13,12 +13,14 @@ const zhCN: AppResource = {
   },
   portal: {
     title: '员工应用门户',
-    description: '打开 Casdoor 已授权给当前账号的应用。',
-    isolationTitle: '本地隔离测试 — 非真实 Casdoor 联调',
+    description:
+      '打开 Identity Hub 成员关系已准入的内部 NocoBase 应用。外部 HTTPS、Octop、Weknora 仍走独立规则。',
+    isolationTitle: '本地隔离测试 — 非生产 IAM 切换',
     isolationBody:
-      '下方授权卡片来自 contractFixture 授权和示例目录，不展示 token 或 secret。',
+      '下方卡片为隔离夹具。内部 NocoBase 应用以 Identity Hub 成员关系为唯一准入权威。不展示 token 或 secret。',
     authorized: '已授权应用',
-    authorizedHint: '打开前会再次核对 Casdoor 授权、启用状态和健康检查。',
+    authorizedHint:
+      '内部 NocoBase 打开前会再核 Identity Hub 成员关系、启用状态和健康检查。目录登记不授予访问权。',
     autoLaunchDisabled: '不自动打开',
     autoLaunchIfSingle: '仅一个应用时打开',
     autoLaunchDefault: '打开默认应用',
@@ -50,9 +52,9 @@ const zhCN: AppResource = {
       disabledTitle: 'Router 入口未启用',
       disabledBody: '本部署未开启门户路由。请改用员工门户首页进入应用。',
     },
-    catalogAuthorityTitle: '以 Casdoor 应用为准',
+    catalogAuthorityTitle: '目录登记不授予访问权',
     catalogAuthorityBody:
-      '本页维护门户 Launch URL 与启用状态。授权仍由 Casdoor Permission 控制。',
+      '内部 NocoBase 应用以 Identity Hub 成员关系为准。本页只保存 Launch URL 与启用状态。外部 HTTPS、Octop、Weknora 仍走独立 Casdoor 规则，不得与内部路径混用。',
     catalogNeedUrl: '请先填写合格的 http(s) Launch URL 再保存。',
     catalogImported: '已导入到门户目录',
     catalogSaved: '已保存目录应用',

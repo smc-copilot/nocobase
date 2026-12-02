@@ -15,12 +15,12 @@
       "releaseEligible": true,
       "deploymentProfile": "meeting"
     },
-    "identity-center": {
-      "path": "packages/apps/app-identity-center",
-      "packageName": "@superice/app-identity-center",
+    "identity-hub": {
+      "path": "packages/apps/app-identity-hub",
+      "packageName": "@superice/app-identity-hub",
       "appKind": "system",
       "releaseEligible": true,
-      "deploymentProfile": "identity-center"
+      "deploymentProfile": "identity-hub"
     },
     "enterprise-demo": {
       "path": "packages/apps/app-enterprise-demo",

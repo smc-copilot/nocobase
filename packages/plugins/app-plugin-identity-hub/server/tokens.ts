@@ -22,6 +22,8 @@ import type { ProviderRegistry } from './services/providers.js';
 import type { OidcFlowService } from './services/oidc-flow.js';
 import type { OidcPersonResolveService } from './services/oidc-resolve.js';
 import type { ReleaseAdmissionService } from './services/release-admission.js';
+import type { AppIdAliasService } from './services/app-aliases.js';
+import type { IdentityIamService } from './services/iam.js';
 import type { DeploymentResolveService } from './services/resolve.js';
 import type { IdentitySyncService } from './services/sync.js';
 import type { ControlBridgeAuthenticator } from './control-bridge.js';
@@ -91,3 +93,9 @@ export const brokerProvisioningServiceToken: ServiceToken<BrokerProvisioningServ
 
 export const controlBridgeAuthenticatorToken: ServiceToken<ControlBridgeAuthenticator> =
   createServiceToken<ControlBridgeAuthenticator>(`${namespace}/control-bridge`);
+
+export const identityIamServiceToken: ServiceToken<IdentityIamService> =
+  createServiceToken<IdentityIamService>(`${namespace}/iam`);
+
+export const appIdAliasServiceToken: ServiceToken<AppIdAliasService> =
+  createServiceToken<AppIdAliasService>(`${namespace}/app-id-aliases`);

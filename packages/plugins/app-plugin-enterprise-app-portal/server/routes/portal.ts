@@ -92,10 +92,12 @@ function identityOf(context: Context<PortalEnv>): AccessIdentity {
     id: string;
     username?: string | null;
     name?: string | null;
+    personId?: unknown;
   };
   return {
     userId: user.id,
     username: user.username ?? user.name ?? null,
+    personId: typeof user.personId === 'string' ? user.personId : null,
   };
 }
 
@@ -138,7 +140,7 @@ export function createPortalRouter(
       operationId: 'enterpriseAppPortalListAuthorizedApplications',
       ...cliRoute(false),
       description:
-        'Casdoor application access is re-checked on every request. An unconfigured adapter answers 503 `CASDOOR_AUTHORIZATION_UNAVAILABLE`.',
+        'Internal NocoBase apps are admitted by Identity Hub Membership only. External HTTPS/Octop/Weknora apps keep independent Casdoor rules. Catalog registration does not grant access.',
       responses: {
         200: dataResponse(EmployeeCatalogSchema),
         ...apiErrorResponses,

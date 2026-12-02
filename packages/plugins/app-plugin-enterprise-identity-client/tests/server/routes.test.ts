@@ -32,7 +32,7 @@ describe('@nocobase/app-plugin-enterprise-identity-client routes', () => {
     expect(findApiDocumentSchemaProblems(router as never)).toEqual([]);
   });
 
-  it('keeps me, logout, and reconcile behind authentication', async () => {
+  it('keeps me, logout, events, and reconcile behind authentication', async () => {
     const { router, logout } = await createRouter({
       authenticated: false,
       allowed: true,
@@ -41,6 +41,18 @@ describe('@nocobase/app-plugin-enterprise-identity-client routes', () => {
     expect(
       (await router.request('/identityClient/logout', { method: 'POST' }))
         .status,
+    ).toBe(401);
+    expect(
+      (
+        await router.request('/identityClient/events', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            eventId: 'evt-1',
+            eventType: 'person.disabled',
+          }),
+        })
+      ).status,
     ).toBe(401);
     expect(
       (await router.request('/identityClient/reconcile', { method: 'POST' }))
@@ -201,6 +213,7 @@ async function createRouter(options: {
       bindings: 1,
     }),
     reconcile,
+    ingestEvent: vi.fn(async () => ({ duplicate: false, processed: true })),
   } as unknown as EnterpriseIdentityClientService);
   const router = await apiRoutes.createRouter({
     appName: 'test',

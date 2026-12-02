@@ -39,6 +39,10 @@ import {
   requireDeploymentKey,
 } from '../services/resolve.js';
 import { registerControlBridgeRoutes } from './control-bridge.js';
+import {
+  registerIamDeploymentKeyRoutes,
+  registerIamSessionRoutes,
+} from './iam.js';
 import type { HubEnv } from './hub-env.js';
 import {
   registerReleaseAdmissionEvaluate,
@@ -317,6 +321,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
       },
     );
 
+    registerIamDeploymentKeyRoutes(router, container);
     registerControlBridgeRoutes(router as never, container);
     registerReleaseAdmissionEvaluate(router, container, {
       requireSession: authentication.required(),
@@ -324,6 +329,7 @@ export const apiRoutes: AppApiRouteContribution<AppPluginApplication> =
     });
 
     router.use('*', authentication.required(), authorization.middleware());
+    registerIamSessionRoutes(router, container);
     registerReleaseAdmissionReads(router, container, admissionRead);
 
     router.get(

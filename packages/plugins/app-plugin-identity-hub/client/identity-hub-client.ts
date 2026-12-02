@@ -48,6 +48,17 @@ export const MEMBERSHIP_STATUSES = [
   'revoked',
 ] as const;
 export const CONFLICT_STATUSES = ['open', 'resolved', 'rejected'] as const;
+export const ROLE_STATUSES = ['active', 'disabled'] as const;
+export const ASSIGNMENT_SUBJECT_TYPES = ['person', 'department'] as const;
+export const ASSIGNMENT_STATUSES = ['active', 'revoked', 'expired'] as const;
+export const ASSIGNMENT_SOURCES = ['iam', 'migration', 'emergency'] as const;
+export const POLICY_DELIVERY_STATUSES = [
+  'pending',
+  'delivered',
+  'acknowledged',
+  'failed',
+  'stale',
+] as const;
 
 export type PersonStatus = (typeof PERSON_STATUSES)[number];
 export type ProviderType = (typeof PROVIDER_TYPES)[number];
@@ -59,6 +70,11 @@ export type AppKind = (typeof APP_KINDS)[number];
 export type MembershipSource = (typeof MEMBERSHIP_SOURCES)[number];
 export type MembershipStatus = (typeof MEMBERSHIP_STATUSES)[number];
 export type ConflictStatus = (typeof CONFLICT_STATUSES)[number];
+export type RoleStatus = (typeof ROLE_STATUSES)[number];
+export type AssignmentSubjectType = (typeof ASSIGNMENT_SUBJECT_TYPES)[number];
+export type AssignmentStatus = (typeof ASSIGNMENT_STATUSES)[number];
+export type AssignmentSource = (typeof ASSIGNMENT_SOURCES)[number];
+export type PolicyDeliveryStatus = (typeof POLICY_DELIVERY_STATUSES)[number];
 
 export interface PageQuery {
   readonly page?: number;
@@ -412,6 +428,131 @@ export interface HubConflict {
   readonly providerId: string | null;
   readonly createdAt: string;
   readonly resolvedAt: string | null;
+}
+
+export interface PermissionActionInput {
+  readonly key: string;
+  readonly name: string;
+}
+
+export interface PermissionResourceInput {
+  readonly resource: string;
+  readonly name: string;
+  readonly actions: readonly PermissionActionInput[];
+  readonly scopes?: readonly string[];
+}
+
+export interface ManifestBody {
+  readonly packageName: string;
+  readonly appVersion?: string;
+  readonly manifestVersion: number;
+  readonly permissions: readonly PermissionResourceInput[];
+}
+
+export interface HubManifest {
+  readonly manifestId: string;
+  readonly appId: string;
+  readonly packageName: string;
+  readonly appVersion: string;
+  readonly manifestVersion: number;
+  readonly digest: string;
+  readonly payload: unknown;
+  readonly status: string;
+  readonly createdBy: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface RolePermissionInput {
+  readonly resourceKey: string;
+  readonly actionKey: string;
+  readonly dataScope?: string | null;
+  readonly fieldScope?: readonly string[] | null;
+}
+
+export interface RoleBody {
+  readonly roleKey: string;
+  readonly displayName: string;
+  readonly status?: RoleStatus;
+  readonly permissions: readonly RolePermissionInput[];
+}
+
+export interface HubRolePermission {
+  readonly bindingId: string;
+  readonly resourceKey: string;
+  readonly actionKey: string;
+  readonly dataScope: string | null;
+  readonly fieldScope: readonly string[] | null;
+  readonly status: string;
+}
+
+export interface HubRole {
+  readonly roleId: string;
+  readonly appId: string;
+  readonly roleKey: string;
+  readonly displayName: string;
+  readonly status: RoleStatus;
+  readonly revision: number;
+  readonly permissions: readonly HubRolePermission[];
+  readonly createdBy: string | null;
+  readonly updatedBy: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface AssignmentBody {
+  readonly roleKey: string;
+  readonly subjectType: AssignmentSubjectType;
+  readonly subjectId: string;
+  readonly source?: AssignmentSource;
+  readonly validFrom?: string | null;
+  readonly validTo?: string | null;
+  readonly reason?: string | null;
+}
+
+export interface HubAssignment {
+  readonly assignmentId: string;
+  readonly appId: string;
+  readonly roleKey: string;
+  readonly subjectType: AssignmentSubjectType;
+  readonly subjectId: string;
+  readonly status: AssignmentStatus;
+  readonly source: AssignmentSource;
+  readonly validFrom: string | null;
+  readonly validTo: string | null;
+  readonly revision: number;
+  readonly reason: string | null;
+  readonly createdBy: string | null;
+  readonly updatedBy: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface HubPolicy {
+  readonly policyId: string;
+  readonly appId: string;
+  readonly deploymentId: string;
+  readonly policyRevision: number;
+  readonly manifestVersion: number;
+  readonly policyDigest: string;
+  readonly payload: unknown;
+  readonly publishedBy: string | null;
+  readonly reason: string | null;
+  readonly publishedAt: string;
+}
+
+export interface HubPolicyDelivery {
+  readonly deliveryId: string;
+  readonly policyId: string;
+  readonly deploymentId: string;
+  readonly status: PolicyDeliveryStatus;
+  readonly attempts: number;
+  readonly lastError: string | null;
+  readonly acknowledgedRevision: number | null;
+  readonly acknowledgedAt: string | null;
+  readonly lastAttemptAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
 }
 
 interface DataResponse<T> {
@@ -799,6 +940,91 @@ export class IdentityHubClient {
       `identityHub/conflicts/${segment(conflictId)}/resolve`,
       'POST',
       { status },
+    );
+  }
+
+  getManifest(appId: string): Promise<HubManifest> {
+    return this.getData(`identityHub/apps/${segment(appId)}/manifest`);
+  }
+
+  registerManifest(appId: string, input: ManifestBody): Promise<HubManifest> {
+    return this.send(
+      `identityHub/apps/${segment(appId)}/manifest`,
+      'POST',
+      input,
+    );
+  }
+
+  listRoles(appId: string, input: PageQuery = {}): Promise<Page<HubRole>> {
+    return this.list(`identityHub/apps/${segment(appId)}/roles`, input);
+  }
+
+  createRole(appId: string, input: RoleBody): Promise<HubRole> {
+    return this.send(`identityHub/apps/${segment(appId)}/roles`, 'POST', input);
+  }
+
+  updateRole(
+    appId: string,
+    roleKey: string,
+    input: Partial<Omit<RoleBody, 'roleKey'>>,
+  ): Promise<HubRole> {
+    return this.send(
+      `identityHub/apps/${segment(appId)}/roles/${segment(roleKey)}`,
+      'PATCH',
+      input,
+    );
+  }
+
+  listAssignments(
+    appId: string,
+    input: PageQuery & {
+      readonly subjectId?: string;
+      readonly roleKey?: string;
+      readonly status?: AssignmentStatus;
+    } = {},
+  ): Promise<Page<HubAssignment>> {
+    return this.list(`identityHub/apps/${segment(appId)}/assignments`, input);
+  }
+
+  assignRole(appId: string, input: AssignmentBody): Promise<HubAssignment> {
+    return this.send(
+      `identityHub/apps/${segment(appId)}/assignments`,
+      'POST',
+      input,
+    );
+  }
+
+  revokeAssignment(
+    appId: string,
+    assignmentId: string,
+  ): Promise<HubAssignment> {
+    return this.send(
+      `identityHub/apps/${segment(appId)}/assignments/${segment(assignmentId)}`,
+      'DELETE',
+    );
+  }
+
+  listPolicies(
+    appId: string,
+    input: PageQuery & { readonly deploymentId?: string } = {},
+  ): Promise<Page<HubPolicy>> {
+    return this.list(`identityHub/apps/${segment(appId)}/policies`, input);
+  }
+
+  publishPolicy(
+    appId: string,
+    input: {
+      readonly deploymentId?: string;
+      readonly reason?: string | null;
+    } = {},
+  ): Promise<{
+    readonly policies: readonly HubPolicy[];
+    readonly deliveries: readonly HubPolicyDelivery[];
+  }> {
+    return this.send(
+      `identityHub/apps/${segment(appId)}/policies/publish`,
+      'POST',
+      input,
     );
   }
 

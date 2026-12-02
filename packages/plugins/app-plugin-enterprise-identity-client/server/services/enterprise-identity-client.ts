@@ -32,6 +32,7 @@ import {
 } from '../rows.js';
 import { tables } from '../tables.js';
 import { newBindingId, profileFor, type LocalAccounts } from './accounts.js';
+import { PolicyProjectionService } from './policy.js';
 
 const BINDINGS = tables.bindings;
 const TRANSACTIONS = tables.transactions;
@@ -118,6 +119,7 @@ export class EnterpriseIdentityClientService {
   private readonly now: () => Date;
   private readonly id: () => string;
   private readonly verify: NonNullable<EnterpriseIdentityClientDeps['verify']>;
+  private readonly policies: PolicyProjectionService;
 
   public constructor(private readonly deps: EnterpriseIdentityClientDeps) {
     this.fetchImpl = deps.fetch ?? globalThis.fetch.bind(globalThis);
@@ -132,6 +134,11 @@ export class EnterpriseIdentityClientService {
           nonce: expected.nonce,
           getKey: createRemoteJWKSet(new URL(expected.jwksUri)),
         }));
+    this.policies = new PolicyProjectionService(
+      deps.database,
+      this.fetchImpl,
+      this.now,
+    );
   }
 
   public async startLogin(input: {
@@ -279,6 +286,7 @@ export class EnterpriseIdentityClientService {
     const binding = await this.locked(person.personId, () =>
       this.project(config, verified, person, stored.linkLocalUserId),
     );
+    await this.applyPolicyQuietly(config, binding.localUserId, person.personId);
     const session = await this.deps
       .accounts()
       .signIn(binding.localUserId, input.request);
@@ -290,6 +298,33 @@ export class EnterpriseIdentityClientService {
 
   public async logout(localUserId: string): Promise<void> {
     await this.deps.accounts().revokeSessions(localUserId);
+  }
+
+  public async ingestEvent(input: {
+    readonly eventId: string;
+    readonly eventType: string;
+    readonly personId?: string | null;
+    readonly payload?: Readonly<Record<string, unknown>>;
+  }): Promise<{ readonly duplicate: boolean; readonly processed: boolean }> {
+    return this.policies.ingestEvent({
+      eventId: input.eventId,
+      eventType: input.eventType,
+      personId: input.personId ?? null,
+      payload: input.payload ?? {},
+      revokeSessions: (userId) => this.deps.accounts().revokeSessions(userId),
+    });
+  }
+
+  private async applyPolicyQuietly(
+    config: ResolvedEnterpriseIdentityConfig,
+    localUserId: string,
+    personId: string,
+  ): Promise<void> {
+    try {
+      await this.policies.applyForUser({ config, localUserId, personId });
+    } catch {
+      // Membership already decided entry. Policy retry happens on reconcile.
+    }
   }
 
   public async me(localUserId: string): Promise<BindingView> {
@@ -349,6 +384,7 @@ export class EnterpriseIdentityClientService {
           'active',
         );
         active += 1;
+        await this.applyPolicyQuietly(config, row.localUserId, row.personId);
         continue;
       }
       await this.touchBinding(row.bindingId, undefined, 'revoked');

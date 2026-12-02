@@ -30,6 +30,7 @@ export interface PortalApplicationInput {
   readonly targetPath?: string;
   readonly healthUrl?: string | null;
   readonly casdoorAppKey?: string | null;
+  readonly hubAppId?: string | null;
   readonly enabled?: boolean;
   readonly sortOrder?: number;
   readonly agentGrantsEnabled?: boolean;
@@ -57,6 +58,7 @@ export interface PortalApplicationRecord {
   readonly targetPath: string;
   readonly healthUrl: string | null;
   readonly casdoorAppKey: string | null;
+  readonly hubAppId: string | null;
   readonly enabled: boolean;
   readonly sortOrder: number;
   readonly agentGrantsEnabled: boolean;
@@ -91,6 +93,7 @@ function toRecord(row: Record<string, unknown>): PortalApplicationRecord {
     targetPath: str(row.targetPath) || '/',
     healthUrl: strOrNull(row.healthUrl),
     casdoorAppKey: strOrNull(row.casdoorAppKey),
+    hubAppId: strOrNull(row.hubAppId),
     enabled: toBool(row.enabled),
     sortOrder: Number(row.sortOrder ?? 0),
     agentGrantsEnabled: toBool(row.agentGrantsEnabled),
@@ -205,6 +208,7 @@ export class ApplicationCatalogService {
         targetPath: parseRelativeTargetPath(input.targetPath),
         healthUrl: input.healthUrl ? new URL(input.healthUrl).toString() : null,
         casdoorAppKey: input.casdoorAppKey ?? null,
+        hubAppId: input.hubAppId ?? null,
         enabled: input.enabled ?? true,
         sortOrder: input.sortOrder ?? 0,
         agentGrantsEnabled: input.agentGrantsEnabled ?? false,
@@ -259,6 +263,7 @@ export class ApplicationCatalogService {
         targetPath: parseRelativeTargetPath(next.targetPath),
         healthUrl: next.healthUrl ? new URL(next.healthUrl).toString() : null,
         casdoorAppKey: next.casdoorAppKey,
+        hubAppId: next.hubAppId,
         enabled: next.enabled,
         sortOrder: next.sortOrder,
         agentGrantsEnabled: next.agentGrantsEnabled,

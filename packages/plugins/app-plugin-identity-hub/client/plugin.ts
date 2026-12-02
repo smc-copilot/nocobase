@@ -6,7 +6,7 @@ import {
 import locales from './locales/index.js';
 import routes from './routes.js';
 
-/** Registers the Identity Center console. An application lists this factory in its client plugins. */
+/** Registers the Identity Hub console. An application lists this factory in its client plugins. */
 const identityHub: AppClientPluginFactory = defineClientPlugin({
   packageName: '@nocobase/app-plugin-identity-hub',
   locales,

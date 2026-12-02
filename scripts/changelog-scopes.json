@@ -501,6 +501,21 @@
     "zh": "会议",
     "ja": "会議"
   },
+  "identity-hub": {
+    "en": "Identity Hub",
+    "zh": "身份中枢",
+    "ja": "Identity Hub"
+  },
+  "app-identity-hub": {
+    "en": "Identity Hub",
+    "zh": "身份中枢",
+    "ja": "Identity Hub"
+  },
+  "app-plugin-identity-hub": {
+    "en": "Identity Hub",
+    "zh": "身份中枢",
+    "ja": "Identity Hub"
+  },
   "casdoor-identity": {
     "en": "Casdoor identity",
     "zh": "Casdoor 身份",

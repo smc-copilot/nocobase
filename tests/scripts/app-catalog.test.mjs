@@ -268,15 +268,15 @@ test('repository catalog resolves classified apps', async () => {
   assert.deepEqual(Object.keys(catalog.apps).sort(), [
     'enterprise-demo',
     'enterprise-portal',
-    'identity-center',
+    'identity-hub',
     'meeting',
   ]);
-  assert.deepEqual(catalog.apps['identity-center'], {
-    path: 'packages/apps/app-identity-center',
-    packageName: '@superice/app-identity-center',
+  assert.deepEqual(catalog.apps['identity-hub'], {
+    path: 'packages/apps/app-identity-hub',
+    packageName: '@superice/app-identity-hub',
     appKind: 'system',
     releaseEligible: true,
-    deploymentProfile: 'identity-center',
+    deploymentProfile: 'identity-hub',
   });
   assert.equal(catalog.apps['enterprise-portal'].appKind, 'business');
   assert.equal(catalog.apps['enterprise-portal'].releaseEligible, true);

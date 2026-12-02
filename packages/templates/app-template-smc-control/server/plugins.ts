@@ -23,6 +23,7 @@ import mail from '@nocobase/app-plugin-mail/server';
 import releases from '@nocobase/app-plugin-releases/server';
 import enterpriseDeployment from '@nocobase/app-plugin-enterprise-deployment/server';
 import casdoorIdentity from '@nocobase/app-plugin-casdoor-identity/server';
+import enterpriseIdentityClient from '@nocobase/app-plugin-enterprise-identity-client/server';
 
 const serverPlugins: AppServerPlugins = defineServerPlugins([
   concurrency,
@@ -46,6 +47,7 @@ const serverPlugins: AppServerPlugins = defineServerPlugins([
   mail,
   // Control owns identity for its own operators; Business UI Adapter stays on Demo Apps.
   casdoorIdentity,
+  enterpriseIdentityClient,
   // Release management reads the caller's roles through `releasesAccessToken`, which
   // `server/providers/releases-access.ts` binds from the authorization plugin, so it is
   // contributed after authentication and authorization.

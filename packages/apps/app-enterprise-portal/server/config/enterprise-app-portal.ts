@@ -18,6 +18,8 @@ import {
   DEFAULT_ROUTE_ENTRY_PATH,
   DEFAULT_ROUTE_ISSUER,
   DEFAULT_ROUTE_TICKET_TTL_SECONDS,
+  IDENTITY_HUB_PORTAL_ADMISSION_KEY_ENV,
+  IDENTITY_HUB_URL_ENV,
   OCTOP_API_ALLOW_HTTP_ENV,
   OCTOP_API_ALLOW_PRIVATE_DNS_ENV,
   OCTOP_API_HOST_ALLOWLIST_ENV,
@@ -76,6 +78,9 @@ const enterpriseAppPortal: AppConfigFactory<EnterpriseAppPortalConfig> =
         requireBinding: true,
         recheckEnforceOnRedeem: true,
         identityIssuerEnv: CASDOOR_ISSUER_ENV,
+      },
+      identityHub: {
+        admissionKeyRef: `env:${IDENTITY_HUB_PORTAL_ADMISSION_KEY_ENV}`,
       },
     }),
     env: {
@@ -170,6 +175,20 @@ const enterpriseAppPortal: AppConfigFactory<EnterpriseAppPortalConfig> =
         required: false,
         description: 'JWS kid for Route Ticket signatures.',
       }),
+      [IDENTITY_HUB_URL_ENV]: envString('identityHub.identityHubUrl', {
+        required: false,
+        description:
+          'Identity Hub origin for internal NocoBase Membership admission. Not a Casdoor URL.',
+      }),
+      [IDENTITY_HUB_PORTAL_ADMISSION_KEY_ENV]: envString(
+        'identityHub.admissionKey',
+        {
+          required: false,
+          secret: true,
+          description:
+            'Portal admission key for Identity Hub authorizedApps. Write-only; never echo.',
+        },
+      ),
     },
   });
 

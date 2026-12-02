@@ -16,6 +16,9 @@ export const SETTINGS_ORGANIZATIONS = 'identityHub.organizations';
 export const SETTINGS_AUDIT = 'identityHub.audit';
 export const SETTINGS_CONFLICTS = 'identityHub.conflicts';
 export const SETTINGS_ADMISSION = 'identityHub.admission';
+export const SETTINGS_ROLES = 'identityHub.roles';
+export const SETTINGS_ASSIGNMENTS = 'identityHub.assignments';
+export const SETTINGS_POLICIES = 'identityHub.policies';
 
 const read = { name: 'read', title: 'View' } as const;
 const manage = { name: 'manage', title: 'Change' } as const;
@@ -74,6 +77,21 @@ export function registerIdentityHubSettings(authz: AppAuthorization): void {
     {
       id: SETTINGS_ADMISSION,
       title: 'Identity Hub admission',
+      actions: [read, manage],
+    },
+    {
+      id: SETTINGS_ROLES,
+      title: 'Identity Hub roles',
+      actions: [read, manage],
+    },
+    {
+      id: SETTINGS_ASSIGNMENTS,
+      title: 'Identity Hub role assignments',
+      actions: [read, manage],
+    },
+    {
+      id: SETTINGS_POLICIES,
+      title: 'Identity Hub policy publication',
       actions: [read, manage],
     },
   ] as const;

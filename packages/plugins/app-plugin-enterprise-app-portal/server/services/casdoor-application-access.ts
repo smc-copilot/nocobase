@@ -17,6 +17,8 @@ import {
 export interface AccessIdentity {
   readonly userId: string;
   readonly username?: string | null;
+  /** Identity Hub person id when the local user is bound. */
+  readonly personId?: string | null;
   /**
    * Verified Casdoor Enforce subject (`owner/name`), resolved from
    * `externalIdentities` — never guessed from username alone.

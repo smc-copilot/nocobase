@@ -225,12 +225,27 @@ export interface EnterpriseAppPortalConfig {
   };
   readonly access?: EnterpriseAppPortalAccessConfig;
   readonly routing?: EnterpriseAppPortalRoutingConfig;
+  /**
+   * Identity Hub Membership admission for internal NocoBase apps.
+   * External HTTPS/Octop/Weknora apps keep their own Casdoor rules.
+   */
+  readonly identityHub?: HubAdmissionConfig;
+}
+
+export interface HubAdmissionConfig {
+  readonly identityHubUrl?: string;
+  readonly admissionKey?: string;
+  /** Environment variable holding the portal admission key. */
+  readonly admissionKeyRef?: string;
 }
 
 export const PORTAL_ROUTE_SIGNING_KEY_ENV = 'PORTAL_ROUTE_ED25519_PRIVATE_KEY';
 export const PORTAL_ROUTE_REDEEM_TOKEN_ENV =
   'PORTAL_ROUTE_REDEEM_SERVICE_TOKEN';
 export const CASDOOR_ISSUER_ENV = 'CASDOOR_ISSUER';
+export const IDENTITY_HUB_URL_ENV = 'IDENTITY_HUB_URL';
+export const IDENTITY_HUB_PORTAL_ADMISSION_KEY_ENV =
+  'IDENTITY_HUB_PORTAL_ADMISSION_KEY';
 export const DEFAULT_ROUTE_ISSUER = 'nocobase-enterprise-portal';
 export const DEFAULT_ROUTE_AUDIENCE = 'octop-router';
 export const DEFAULT_ROUTE_ENTRY_PATH = '/main/route-entry';

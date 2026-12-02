@@ -52,6 +52,7 @@ export const CatalogCreateInput: z.ZodType<{
   targetPath?: string;
   healthUrl?: string | null;
   casdoorAppKey?: string | null;
+  hubAppId?: string | null;
   enabled?: boolean;
   sortOrder?: number;
   agentGrantsEnabled?: boolean;
@@ -78,6 +79,7 @@ export const CatalogCreateInput: z.ZodType<{
   targetPath: z.string().max(512).optional(),
   healthUrl: z.string().url().max(512).nullable().optional(),
   casdoorAppKey: z.string().max(128).nullable().optional(),
+  hubAppId: z.string().max(128).nullable().optional(),
   enabled: z.boolean().optional(),
   sortOrder: z.number().int().optional(),
   agentGrantsEnabled: z.boolean().optional(),
@@ -99,6 +101,7 @@ export const CatalogUpdateInput: z.ZodType<{
   targetPath?: string;
   healthUrl?: string | null;
   casdoorAppKey?: string | null;
+  hubAppId?: string | null;
   enabled?: boolean;
   sortOrder?: number;
   agentGrantsEnabled?: boolean;
@@ -118,6 +121,7 @@ export const CatalogUpdateInput: z.ZodType<{
   targetPath: z.string().max(512).optional(),
   healthUrl: z.string().url().max(512).nullable().optional(),
   casdoorAppKey: z.string().max(128).nullable().optional(),
+  hubAppId: z.string().max(128).nullable().optional(),
   enabled: z.boolean().optional(),
   sortOrder: z.number().int().optional(),
   agentGrantsEnabled: z.boolean().optional(),
@@ -159,6 +163,7 @@ export const CatalogApplicationSchema: z.ZodType<
     targetPath: z.string(),
     healthUrl: z.string().nullable(),
     casdoorAppKey: z.string().nullable(),
+    hubAppId: z.string().nullable(),
     enabled: z.boolean(),
     sortOrder: z.number(),
     agentGrantsEnabled: z.boolean(),

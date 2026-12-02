@@ -12,6 +12,7 @@ import { AgentGrantsService, octopGuardOptionsFrom } from './agent-grants.js';
 import { ApplicationCatalogService } from './application-catalog.js';
 import { ApplicationLaunchService } from './application-launch.js';
 import { CasdoorApplicationAccessAdapter } from './casdoor-application-access.js';
+import { HubMembershipAdmission } from './hub-membership-admission.js';
 import { CasdoorApplicationGrants } from './casdoor-application-grants.js';
 import { createCasdoorClientSource } from './casdoor-management-client.js';
 import { CasdoorSubjectResolver } from './casdoor-subject-resolver.js';
@@ -28,6 +29,7 @@ import { UserPreferenceService } from './user-preferences.js';
 export interface EnterprisePortalServices {
   readonly catalog: ApplicationCatalogService;
   readonly access: CasdoorApplicationAccessAdapter;
+  readonly hubAdmission: HubMembershipAdmission;
   readonly launch: ApplicationLaunchService;
   readonly preferences: UserPreferenceService;
   readonly health: HealthProbeService;
@@ -96,9 +98,28 @@ export function createEnterprisePortalServices(
     options.now,
   );
   const preferences = new UserPreferenceService(database);
+  const hubAdmission = new HubMembershipAdmission(
+    () => config().identityHub ?? {},
+    env,
+    options.fetchImpl ?? fetch,
+    async (userId) => {
+      try {
+        const row = await database()
+          .connection()
+          .query.selectFrom('appUserBindings')
+          .select('personId')
+          .where('localUserId', '=', userId)
+          .executeTakeFirst();
+        return row ? String(row.personId) : null;
+      } catch {
+        return null;
+      }
+    },
+  );
   const launch = new ApplicationLaunchService(
     catalog,
     access,
+    hubAdmission,
     health,
     preferences,
     audit,
@@ -159,6 +180,7 @@ export function createEnterprisePortalServices(
   return {
     catalog,
     access,
+    hubAdmission,
     launch,
     preferences,
     health,

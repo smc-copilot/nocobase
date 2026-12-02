@@ -2,14 +2,19 @@ import { z } from 'zod';
 
 import {
   APP_KINDS,
+  ASSIGNMENT_SOURCES,
+  ASSIGNMENT_STATUSES,
+  ASSIGNMENT_SUBJECT_TYPES,
   CONFLICT_STATUSES,
   DEPLOYMENT_ENVIRONMENTS,
   MEMBERSHIP_SOURCES,
   MEMBERSHIP_STATUSES,
   ORGANIZATION_STATUSES,
   PERSON_STATUSES,
+  POLICY_DELIVERY_STATUSES,
   PROVIDER_TYPES,
   REGISTRY_STATUSES,
+  ROLE_STATUSES,
   RUNTIME_STATUSES,
 } from '../model.js';
 
@@ -1092,3 +1097,295 @@ export const ResolveResultSchema: z.ZodType = z
     status: z.literal('active'),
   })
   .meta({ ref: 'IdentityHubResolveResult' });
+
+export const PermissionActionInputSchema: z.ZodType = z
+  .object({
+    key: z.string().min(1).max(64),
+    name: z.string().min(1).max(255),
+  })
+  .meta({ ref: 'IdentityHubPermissionActionInput' });
+
+export const PermissionResourceInputSchema: z.ZodType = z
+  .object({
+    resource: z.string().min(1).max(64),
+    name: z.string().min(1).max(255),
+    actions: z.array(PermissionActionInputSchema).min(1),
+    scopes: z.array(z.string().min(1)).optional(),
+  })
+  .meta({ ref: 'IdentityHubPermissionResourceInput' });
+
+export const ManifestBodySchema: z.ZodType = z
+  .object({
+    packageName: z.string().min(1).max(255),
+    appVersion: z.string().min(1).max(64).optional(),
+    manifestVersion: z.number().int().min(1),
+    permissions: z.array(PermissionResourceInputSchema).min(1),
+  })
+  .meta({ ref: 'IdentityHubManifestBody' });
+
+export const ManifestSchema: z.ZodType = z
+  .object({
+    manifestId: z.string(),
+    appId: z.string(),
+    packageName: z.string(),
+    appVersion: z.string(),
+    manifestVersion: z.number().int(),
+    digest: z.string(),
+    payload: z.unknown(),
+    status: z.string(),
+    createdBy: z.string().nullable(),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'IdentityHubManifest' });
+
+export const RolePermissionInputSchema: z.ZodType = z
+  .object({
+    resourceKey: z.string().min(1).max(64),
+    actionKey: z.string().min(1).max(64),
+    dataScope: z.string().max(64).nullable().optional(),
+    fieldScope: z.array(z.string().min(1)).nullable().optional(),
+  })
+  .meta({ ref: 'IdentityHubRolePermissionInput' });
+
+export const RoleBodySchema: z.ZodType = z
+  .object({
+    roleKey: z.string().min(1).max(64),
+    displayName: z.string().min(1).max(255),
+    status: z.enum(ROLE_STATUSES).optional(),
+    permissions: z.array(RolePermissionInputSchema).min(1),
+  })
+  .meta({ ref: 'IdentityHubRoleBody' });
+
+export const RolePatchSchema: z.ZodType = z
+  .object({
+    displayName: z.string().min(1).max(255).optional(),
+    status: z.enum(ROLE_STATUSES).optional(),
+    permissions: z.array(RolePermissionInputSchema).min(1).optional(),
+  })
+  .meta({ ref: 'IdentityHubRolePatch' });
+
+export const RoleParamsSchema: z.ZodType = z
+  .object({
+    appId: z.string().min(1),
+    roleKey: z.string().min(1),
+  })
+  .meta({ ref: 'IdentityHubRoleParams' });
+
+export const RolePermissionSchema: z.ZodType = z
+  .object({
+    bindingId: z.string(),
+    resourceKey: z.string(),
+    actionKey: z.string(),
+    dataScope: z.string().nullable(),
+    fieldScope: z.array(z.string()).nullable(),
+    status: z.string(),
+  })
+  .meta({ ref: 'IdentityHubRolePermission' });
+
+export const RoleSchema: z.ZodType = z
+  .object({
+    roleId: z.string(),
+    appId: z.string(),
+    roleKey: z.string(),
+    displayName: z.string(),
+    status: z.enum(ROLE_STATUSES),
+    revision: z.number().int(),
+    permissions: z.array(RolePermissionSchema),
+    createdBy: z.string().nullable(),
+    updatedBy: z.string().nullable(),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'IdentityHubRole' });
+
+export const AssignmentBodySchema: z.ZodType = z
+  .object({
+    roleKey: z.string().min(1),
+    subjectType: z.enum(ASSIGNMENT_SUBJECT_TYPES),
+    subjectId: z.string().min(1),
+    source: z.enum(ASSIGNMENT_SOURCES).optional(),
+    validFrom: z.iso.datetime().nullable().optional(),
+    validTo: z.iso.datetime().nullable().optional(),
+    reason: z.string().max(512).nullable().optional(),
+  })
+  .meta({ ref: 'IdentityHubAssignmentBody' });
+
+export const AssignmentParamsSchema: z.ZodType = z
+  .object({
+    appId: z.string().min(1),
+    assignmentId: z.string().min(1),
+  })
+  .meta({ ref: 'IdentityHubAssignmentParams' });
+
+export const AssignmentListQuerySchema: z.ZodType = z
+  .object({
+    page,
+    pageSize,
+    subjectId: z.string().min(1).optional(),
+    roleKey: z.string().min(1).optional(),
+    status: z.enum(ASSIGNMENT_STATUSES).optional(),
+  })
+  .meta({ ref: 'IdentityHubAssignmentListQuery' });
+
+export const AssignmentSchema: z.ZodType = z
+  .object({
+    assignmentId: z.string(),
+    appId: z.string(),
+    roleKey: z.string(),
+    subjectType: z.enum(ASSIGNMENT_SUBJECT_TYPES),
+    subjectId: z.string(),
+    status: z.enum(ASSIGNMENT_STATUSES),
+    source: z.enum(ASSIGNMENT_SOURCES),
+    validFrom: z.iso.datetime().nullable(),
+    validTo: z.iso.datetime().nullable(),
+    revision: z.number().int(),
+    reason: z.string().nullable(),
+    createdBy: z.string().nullable(),
+    updatedBy: z.string().nullable(),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'IdentityHubAssignment' });
+
+export const PolicyPublishBodySchema: z.ZodType = z
+  .object({
+    deploymentId: z.string().min(1).optional(),
+    reason: z.string().max(512).nullable().optional(),
+  })
+  .meta({ ref: 'IdentityHubPolicyPublishBody' });
+
+export const PolicyListQuerySchema: z.ZodType = z
+  .object({
+    page,
+    pageSize,
+    deploymentId: z.string().min(1).optional(),
+  })
+  .meta({ ref: 'IdentityHubPolicyListQuery' });
+
+export const PolicySchema: z.ZodType = z
+  .object({
+    policyId: z.string(),
+    appId: z.string(),
+    deploymentId: z.string(),
+    policyRevision: z.number().int(),
+    manifestVersion: z.number().int(),
+    policyDigest: z.string(),
+    payload: z.unknown(),
+    publishedBy: z.string().nullable(),
+    reason: z.string().nullable(),
+    publishedAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'IdentityHubPolicy' });
+
+export const PolicyDeliverySchema: z.ZodType = z
+  .object({
+    deliveryId: z.string(),
+    policyId: z.string(),
+    deploymentId: z.string(),
+    status: z.enum(POLICY_DELIVERY_STATUSES),
+    attempts: z.number().int(),
+    lastError: z.string().nullable(),
+    acknowledgedRevision: z.number().int().nullable(),
+    acknowledgedAt: z.iso.datetime().nullable(),
+    lastAttemptAt: z.iso.datetime().nullable(),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'IdentityHubPolicyDelivery' });
+
+export const PolicyPublishResultSchema: z.ZodType = z
+  .object({
+    policies: z.array(PolicySchema),
+    deliveries: z.array(PolicyDeliverySchema),
+  })
+  .meta({ ref: 'IdentityHubPolicyPublishResult' });
+
+export const PolicySyncSchema: z.ZodType = z
+  .object({
+    deploymentId: z.string(),
+    latest: PolicySchema.nullable(),
+    delivery: PolicyDeliverySchema.nullable(),
+  })
+  .meta({ ref: 'IdentityHubPolicySync' });
+
+export const PolicyAckBodySchema: z.ZodType = z
+  .object({
+    deploymentId: z.string().min(1),
+    policyRevision: z.number().int().min(1),
+    policyDigest: z.string().min(1),
+    status: z.enum(['acknowledged', 'failed']),
+    error: z.string().max(2000).nullable().optional(),
+  })
+  .meta({ ref: 'IdentityHubPolicyAckBody' });
+
+export const AuthorizedAppSchema: z.ZodType = z
+  .object({
+    appId: z.string(),
+    deploymentId: z.string(),
+    displayName: z.string(),
+    publicOrigin: z.string().nullable(),
+    membershipStatus: z.string(),
+    personStatus: z.string(),
+  })
+  .meta({ ref: 'IdentityHubAuthorizedApp' });
+
+export const PortalAuthorizedAppsBodySchema: z.ZodType = z
+  .object({
+    personId: z.string().min(1),
+  })
+  .meta({ ref: 'IdentityHubPortalAuthorizedAppsBody' });
+
+export const AppIdAliasSchema: z.ZodType = z
+  .object({
+    aliasAppId: z.string(),
+    canonicalAppId: z.string(),
+    aliasPackageName: z.string().nullable(),
+    canonicalPackageName: z.string().nullable(),
+    batchId: z.string(),
+    actorId: z.string().nullable(),
+    reason: z.string().nullable(),
+    effectiveAt: z.iso.datetime(),
+  })
+  .meta({ ref: 'IdentityHubAppIdAlias' });
+
+export const AppIdMigrateBodySchema: z.ZodType = z
+  .object({
+    dryRun: z.boolean().optional(),
+  })
+  .meta({ ref: 'IdentityHubAppIdMigrateBody' });
+
+export const AppIdMigrateResultSchema: z.ZodType = z
+  .object({
+    batchId: z.string(),
+    action: z.enum([
+      'create-canonical',
+      'rename-alias',
+      'already-canonical',
+      'conflict',
+    ]),
+    aliasAppId: z.string(),
+    canonicalAppId: z.string(),
+    idempotent: z.boolean(),
+  })
+  .meta({ ref: 'IdentityHubAppIdMigrateResult' });
+
+export const AppIdMigratePreviewSchema: z.ZodType = z
+  .object({
+    alias: z.object({
+      aliasAppId: z.string(),
+      canonicalAppId: z.string(),
+      aliasPackageName: z.string(),
+      canonicalPackageName: z.string(),
+    }),
+    currentAppId: z.string().nullable(),
+    canonicalAppId: z.string().nullable(),
+    action: z.enum([
+      'create-canonical',
+      'rename-alias',
+      'already-canonical',
+      'conflict',
+    ]),
+    message: z.string(),
+  })
+  .meta({ ref: 'IdentityHubAppIdMigratePreview' });

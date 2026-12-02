@@ -341,3 +341,78 @@ test('rejects a snapshot whose source path does not match the app id', async ({
     reason: 'IDENTITY_HUB_APP_NOT_FOUND',
   });
 });
+
+test('refuses a catalog snapshot that still uses the legacy Identity Hub id', async ({
+  database,
+}) => {
+  const services = hub(database);
+  const summary = await services.catalogSync.sync({
+    apps: [
+      {
+        appId: 'identity-center',
+        sourcePath: 'packages/apps/app-identity-center',
+        packageName: '@superice/app-identity-hub',
+        sourceVersion: '0.1.0',
+        sourceCommit: COMMIT,
+      },
+    ],
+  });
+  expect(summary.created).toEqual([]);
+  expect(summary.conflicts[0]).toMatchObject({
+    appId: 'identity-center',
+    reason: 'PACKAGE_NAME_MISMATCH',
+  });
+  await expect(services.apps.get('identity-center')).rejects.toMatchObject({
+    reason: 'IDENTITY_HUB_APP_NOT_FOUND',
+  });
+});
+
+test('refuses to create identity-hub while identity-center still exists', async ({
+  database,
+}) => {
+  const services = hub(database);
+  const now = new Date('2026-11-01T00:00:00.000Z');
+  await database
+    .connection()
+    .query.insertInto('identityHubApps')
+    .values({
+      appId: 'identity-center',
+      displayName: 'Identity Center',
+      packageName: '@superice/app-identity-center',
+      sourcePath: 'packages/apps/app-identity-center',
+      sourceVersion: '0.1.0',
+      sourceCommit: COMMIT,
+      appKind: 'system',
+      repository: null,
+      releaseEligible: true,
+      status: 'active',
+      owner: null,
+      metadata: null,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .execute();
+  const summary = await services.catalogSync.sync({
+    apps: [
+      {
+        appId: 'identity-hub',
+        sourcePath: 'packages/apps/app-identity-hub',
+        packageName: '@superice/app-identity-hub',
+        sourceVersion: '0.1.0',
+        sourceCommit: COMMIT,
+        appKind: 'system',
+        releaseEligible: true,
+        deploymentProfile: 'identity-hub',
+      },
+    ],
+  });
+  expect(summary.created).toEqual([]);
+  expect(summary.conflicts[0]).toMatchObject({
+    appId: 'identity-hub',
+    reason: 'PACKAGE_NAME_OWNED',
+    existingAppId: 'identity-center',
+  });
+  await expect(services.apps.get('identity-hub')).rejects.toMatchObject({
+    reason: 'IDENTITY_HUB_APP_NOT_FOUND',
+  });
+});

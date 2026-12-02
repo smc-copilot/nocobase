@@ -10,8 +10,11 @@ import {
   APP_DETAIL_ROUTE_ID,
   APPS_ROUTE_ID,
   AUDIT_ROUTE_ID,
+  ASSIGNMENTS_ROUTE_ID,
   CONFLICTS_ROUTE_ID,
   MEMBERSHIPS_ROUTE_ID,
+  POLICIES_ROUTE_ID,
+  ROLES_ROUTE_ID,
   ORGANIZATIONS_ROUTE_ID,
   PERSON_AUDIT_ROUTE_ID,
   PERSON_BASICS_ROUTE_ID,
@@ -28,7 +31,7 @@ const flatten = (
   routes.flatMap((route) => [route, ...flatten(route.children ?? [])]);
 
 describe('@nocobase/app-plugin-identity-hub client', () => {
-  it('registers the Identity Center console routes with settings grants', () => {
+  it('registers the Identity Hub console routes with settings grants', () => {
     const registration = identityHub();
     expect(registration.packageName).toBe('@nocobase/app-plugin-identity-hub');
     const routes = flatten(
@@ -71,6 +74,13 @@ describe('@nocobase/app-plugin-identity-hub client', () => {
     expect(byId.get(MEMBERSHIPS_ROUTE_ID)?.authz).toMatchObject({
       resource: { id: 'identityHub.memberships' },
     });
+    expect(byId.get(ROLES_ROUTE_ID)?.authz).toMatchObject({
+      resource: { id: 'identityHub.roles' },
+    });
+    expect(byId.get(ASSIGNMENTS_ROUTE_ID)?.path).toBe('/assignments');
+    expect(byId.get(POLICIES_ROUTE_ID)?.authz).toMatchObject({
+      resource: { id: 'identityHub.policies' },
+    });
     expect(byId.get(ADMISSION_DECISIONS_ROUTE_ID)).toMatchObject({
       path: '/admission-decisions',
       auth: 'required',
@@ -93,6 +103,9 @@ describe('@nocobase/app-plugin-identity-hub client', () => {
       '/organizations',
       '/apps',
       '/memberships',
+      '/roles',
+      '/assignments',
+      '/policies',
       '/admission-decisions',
       '/audit',
       '/conflicts',

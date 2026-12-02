@@ -148,6 +148,9 @@ auth:
   emailAndPassword:
     enabled: true
     autoSignIn: true
+    # Enterprise identity mode: employees sign in through Identity Hub. Local
+    # self-registration and an independent password signup path stay closed.
+    disableSignUp: true
   session:
     storeSessionInDatabase: true
 

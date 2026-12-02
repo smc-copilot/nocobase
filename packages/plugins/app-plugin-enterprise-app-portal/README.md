@@ -1,12 +1,12 @@
 # Enterprise App Portal
 
-Employee application catalog, Casdoor fail-closed access, launch, preferences, health and audit for NocoBase 3.
+Employee application catalog, Identity Hub Membership admission for internal NocoBase apps, Casdoor rules for external HTTPS/Octop/Weknora, launch, preferences, health and audit for NocoBase 3.
 
 Pages that render this API belong to the installing application (`@superice/app-enterprise-portal`). This plugin does not ship Client routes.
 
 ## Authorization
 
-Casdoor is the application-access authority. The administrator catalog and local Permission Sets never grant launch. `enterpriseAppPortal.access.source` defaults to `unconfigured` and answers `503` with reason `CASDOOR_AUTHORIZATION_UNAVAILABLE`.
+Internal `appType=nocobase` rows use Identity Hub Membership as the only admission authority (`POST /api/identityHub/portal/authorizedApps` with `IDENTITY_HUB_PORTAL_ADMISSION_KEY`). Catalog registration does not grant access. External HTTPS, Octop, and Weknora rows may keep independent Casdoor rules and must not share that path. Local Permission Sets never grant launch. `enterpriseAppPortal.access.source` defaults to `unconfigured` and answers `503` with reason `CASDOOR_AUTHORIZATION_UNAVAILABLE` for those external rows.
 
 `contractFixture` is isolation-only. Do not point it at a live IdP.
 

@@ -118,7 +118,7 @@ export function defineEnterpriseIdentityClientConfig(
       }),
       ENTERPRISE_IDENTITY_HUB_URL: envString('identityHubUrl', {
         description:
-          'Identity Center base URL, for example http://127.0.0.1:13010/main.',
+          'Identity Hub base URL, for example http://127.0.0.1:13010/main.',
       }),
       ENTERPRISE_IDENTITY_DEPLOYMENT_ID: envString('deploymentId', {
         description: 'Deployment id this business app authenticates as.',
@@ -133,7 +133,7 @@ export function defineEnterpriseIdentityClientConfig(
           'Environment variable name, or env:NAME, that holds the deployment key.',
       }),
       ENTERPRISE_IDENTITY_APP_ID: envString('appId', {
-        description: 'Logical application id in the Identity Center.',
+        description: 'Logical application id in Identity Hub.',
       }),
       ENTERPRISE_IDENTITY_CALLBACK_PATH: envString('callbackPath', {
         description:

@@ -598,3 +598,26 @@ test('link mode off still creates a local user when no binding exists', async ({
     localUserId: 'user-1',
   });
 });
+
+test('inbox person.disabled revokes this application session only', async ({
+  database,
+}) => {
+  const harness = createHarness(database);
+  await signIn(harness);
+  const first = await harness.service.ingestEvent({
+    eventId: 'evt-1',
+    eventType: 'person.disabled',
+    personId: 'person-1',
+    payload: { reason: 'left' },
+  });
+  expect(first).toEqual({ duplicate: false, processed: true });
+  expect(harness.revoked).toEqual(['user-1']);
+  const again = await harness.service.ingestEvent({
+    eventId: 'evt-1',
+    eventType: 'person.disabled',
+    personId: 'person-1',
+    payload: { reason: 'left' },
+  });
+  expect(again).toEqual({ duplicate: true, processed: true });
+  expect(harness.revoked).toEqual(['user-1']);
+});

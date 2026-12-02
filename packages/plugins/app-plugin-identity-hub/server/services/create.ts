@@ -3,12 +3,14 @@ import { createEnvSecretResolver } from '../adapters/secret-resolver.js';
 import type { AdapterDependencies } from '../adapters/types.js';
 import { AdapterRegistry } from '../adapters/registry.js';
 import type { HubRuntime } from '../runtime.js';
+import { AppIdAliasService } from './app-aliases.js';
 import { AppCatalogSyncService } from './app-catalog-sync.js';
 import {
   AppRegistryService,
   DeploymentService,
   MembershipService,
 } from './apps.js';
+import { IdentityIamService } from './iam.js';
 import { IdentityAuditLog } from './audit.js';
 import { BrokerProvisioningService } from './broker.js';
 import { ConflictQueue } from './conflicts.js';
@@ -42,6 +44,8 @@ export interface IdentityHubServices {
   readonly oidcFlow: OidcFlowService;
   readonly resolve: DeploymentResolveService;
   readonly broker: BrokerProvisioningService;
+  readonly aliases: AppIdAliasService;
+  readonly iam: IdentityIamService;
 }
 
 export function createIdentityHubServices(
@@ -55,6 +59,7 @@ export function createIdentityHubServices(
   const persons = new PersonService(runtime, audit, conflicts, organizations);
   const apps = new AppRegistryService(runtime, audit);
   const catalogSync = new AppCatalogSyncService(runtime, audit);
+  const aliases = new AppIdAliasService(runtime, audit);
   const deployments = new DeploymentService(runtime, audit, apps);
   const memberships = new MembershipService(
     runtime,
@@ -125,5 +130,7 @@ export function createIdentityHubServices(
     oidcFlow,
     resolve,
     broker,
+    aliases,
+    iam: new IdentityIamService(runtime, audit, apps, deployments, aliases),
   };
 }

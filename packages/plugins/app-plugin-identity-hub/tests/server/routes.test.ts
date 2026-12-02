@@ -15,13 +15,16 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   SETTINGS_ADMISSION,
   SETTINGS_APPS,
+  SETTINGS_ASSIGNMENTS,
   SETTINGS_AUDIT,
   SETTINGS_CONFLICTS,
   SETTINGS_IDENTITIES,
   SETTINGS_MEMBERSHIPS,
   SETTINGS_ORGANIZATIONS,
   SETTINGS_PERSONS,
+  SETTINGS_POLICIES,
   SETTINGS_PROVIDERS,
+  SETTINGS_ROLES,
 } from '../../server/authorization.js';
 import { hashDeploymentKey } from '../../server/deployment-key.js';
 import { apiRoutes } from '../../server/routes/index.js';
@@ -30,8 +33,10 @@ import type {
   DeploymentService,
   MembershipService,
 } from '../../server/services/apps.js';
+import type { AppIdAliasService } from '../../server/services/app-aliases.js';
 import type { AppCatalogSyncService } from '../../server/services/app-catalog-sync.js';
 import type { IdentityAuditLog } from '../../server/services/audit.js';
+import type { IdentityIamService } from '../../server/services/iam.js';
 import type { BrokerProvisioningService } from '../../server/services/broker.js';
 import type { ConflictQueue } from '../../server/services/conflicts.js';
 import type { IdentityLinkService } from '../../server/services/identities.js';
@@ -43,8 +48,10 @@ import type { ProviderRegistry } from '../../server/services/providers.js';
 import type { ReleaseAdmissionService } from '../../server/services/release-admission.js';
 import {
   appCatalogSyncServiceToken,
+  appIdAliasServiceToken,
   controlBridgeAuthenticatorToken,
   appRegistryServiceToken,
+  identityIamServiceToken,
   brokerProvisioningServiceToken,
   conflictQueueToken,
   deploymentResolveServiceToken,
@@ -69,6 +76,9 @@ const settingsIds = [
   SETTINGS_AUDIT,
   SETTINGS_CONFLICTS,
   SETTINGS_ADMISSION,
+  SETTINGS_ROLES,
+  SETTINGS_ASSIGNMENTS,
+  SETTINGS_POLICIES,
 ];
 
 describe('@nocobase/app-plugin-identity-hub routes', () => {
@@ -772,6 +782,24 @@ describe('@nocobase/app-plugin-identity-hub routes', () => {
         'identityHubMembershipStatus',
         'identityHubStartOidcTest',
         'identityHubGetOidcTestSession',
+        'identityHubGetManifest',
+        'identityHubRegisterManifest',
+        'identityHubListRoles',
+        'identityHubCreateRole',
+        'identityHubUpdateRole',
+        'identityHubListAssignments',
+        'identityHubAssignRole',
+        'identityHubRevokeAssignment',
+        'identityHubPublishPolicy',
+        'identityHubListPolicies',
+        'identityHubReconcilePolicy',
+        'identityHubSyncPolicy',
+        'identityHubAckPolicy',
+        'identityHubPortalAuthorizedApps',
+        'identityHubAuthorizedApps',
+        'identityHubListAppIdAliases',
+        'identityHubPreviewAppIdMigrate',
+        'identityHubMigrateAppId',
       ]),
     );
     for (const id of settingsIds) {
@@ -1021,6 +1049,46 @@ async function createRouter(options: {
       pageSize: 20,
     }),
   } as unknown as ReleaseAdmissionService);
+  container.instance(identityIamServiceToken, {
+    getManifest: async () => ({ appId: 'meeting', digest: 'd'.repeat(64) }),
+    registerManifest: async () => ({ appId: 'meeting' }),
+    listRoles: page,
+    createRole: async () => ({ roleKey: 'viewer' }),
+    updateRole: async () => ({ roleKey: 'viewer' }),
+    listAssignments: page,
+    assign: async () => ({ assignmentId: 'asg-1' }),
+    revokeAssignment: async () => ({ assignmentId: 'asg-1' }),
+    publishPolicy: async () => ({ policies: [], deliveries: [] }),
+    listPolicies: page,
+    latestPolicy: async () => null,
+    syncStatus: async () => ({
+      deploymentId: 'portal-production',
+      latest: null,
+      delivery: null,
+    }),
+    acknowledge: async () => ({ deliveryId: 'del-1' }),
+    authorizedApps: async () => [],
+  } as unknown as IdentityIamService);
+  container.instance(appIdAliasServiceToken, {
+    list: async () => [],
+    preview: async () => ({
+      alias: {
+        aliasAppId: 'identity-center',
+        canonicalAppId: 'identity-hub',
+      },
+      currentAppId: null,
+      canonicalAppId: null,
+      action: 'create-canonical',
+      message: 'preview',
+    }),
+    migrate: async () => ({
+      batchId: 'batch-1',
+      action: 'already-canonical',
+      aliasAppId: 'identity-center',
+      canonicalAppId: 'identity-hub',
+      idempotent: true,
+    }),
+  } as unknown as AppIdAliasService);
   container.instance(oidcFlowServiceToken, {
     start: startOidc,
     callback: completeOidc,

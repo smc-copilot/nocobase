@@ -18,7 +18,9 @@ import {
   adapterRegistryToken,
   admissionPolicyToken,
   appCatalogSyncServiceToken,
+  appIdAliasServiceToken,
   appRegistryServiceToken,
+  identityIamServiceToken,
   brokerProvisioningServiceToken,
   conflictQueueToken,
   controlBridgeAuthenticatorToken,
@@ -42,7 +44,14 @@ export class IdentityHubProvider extends ServiceProvider<AppPluginApplication> {
 
   public override register(): void {
     const { container } = this.app;
-    const outbox: OutboxPublisher = container.has(messageBrokerServiceToken)
+    const production = process.env.NODE_ENV === 'production';
+    const hasBroker = container.has(messageBrokerServiceToken);
+    if (production && !hasBroker) {
+      throw new Error(
+        'Identity Hub production requires @nocobase/app-plugin-message-broker. The default no-op OutboxPublisher is not a production delivery path (SYNC-07).',
+      );
+    }
+    const outbox: OutboxPublisher = hasBroker
       ? new MessageBrokerOutboxPublisher(() =>
           container.resolve(messageBrokerServiceToken),
         )
@@ -111,6 +120,11 @@ export class IdentityHubProvider extends ServiceProvider<AppPluginApplication> {
     container.singleton(
       brokerProvisioningServiceToken,
       () => resolveServices().broker,
+    );
+    container.singleton(identityIamServiceToken, () => resolveServices().iam);
+    container.singleton(
+      appIdAliasServiceToken,
+      () => resolveServices().aliases,
     );
   }
 }

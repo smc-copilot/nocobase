@@ -90,3 +90,27 @@ describeMigration('enterprise_identity_client_202611290002_link_mode', {
     ).not.toHaveField('linkLocalUserId');
   },
 });
+
+describeMigration('enterprise_identity_client_202612020001_policy_inbox', {
+  sources: [
+    {
+      packageName: '@nocobase/app-plugin-enterprise-identity-client',
+      directory: fileURLToPath(
+        new URL('../../database/migrations', import.meta.url),
+      ),
+    },
+  ],
+  up: async ({ expectCollection }) => {
+    await expectCollection('enterpriseIdentityInbox').toExist();
+    await expectCollection('enterpriseIdentityPolicyProjections').toHaveField(
+      'policyDigest',
+      { type: 'string', nullable: false, length: 128 },
+    );
+    await expectCollection('enterpriseIdentityRoleGrants').toExist();
+  },
+  down: async ({ expectCollection }) => {
+    await expectCollection('enterpriseIdentityInbox').not.toExist();
+    await expectCollection('enterpriseIdentityPolicyProjections').not.toExist();
+    await expectCollection('enterpriseIdentityRoleGrants').not.toExist();
+  },
+});

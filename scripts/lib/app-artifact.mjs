@@ -216,7 +216,7 @@ export function attestationErrors(
 
 /** Product apps gated by `pnpm app:check` when `--app` is omitted. */
 export const RELEASE_GATE_APP_KEYS = [
-  'identity-center',
+  'identity-hub',
   'enterprise-portal',
   'meeting',
 ];

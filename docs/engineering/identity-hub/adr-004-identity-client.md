@@ -32,7 +32,7 @@ Under the preferred ADR-002 contract, `sub` is the Hub `personId`. The client us
 
 If a Broker cannot set `sub` to `personId`, the Hub mapping mode applies. The client then reads a signed `person_id` claim whose value is the Hub `personId`, and it treats `sub` as the Broker subject that must already exist in the Hub mapping. Email, employee number, and display name are never accepted as `personId`. Optional claims (`employee_no`, `organization_id`, `department_id`, `groups`, `person_version`, `membership_revision`, `identity_source`) update projection hints only. They do not select the Person.
 
-An end user cannot edit `personId` on the binding. Membership and Person status are taken from the token claims plus a Hub check when the client is configured to re-read status. The token alone is not the long-term revoke mechanism (ADR-003).
+An end user cannot edit `personId` on the binding. Membership and Person status are taken from the token claims plus a Hub check when the client is configured to re-read status. The token alone is not the long-term revoke mechanism (ADR-003). The client pulls policy revisions with the deployment key, maps Hub roles onto native Permission Sets (never `root`), acknowledges the digest, and stores Hub-owned grants separately so administrator grants stay in place. Inbox processing of `person.disabled` and `app.membership.revoked` revokes this application's sessions only.
 
 ### Passwordless local user
 

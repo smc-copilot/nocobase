@@ -169,6 +169,7 @@ auth:
   emailAndPassword:
     enabled: true
     autoSignIn: true
+    disableSignUp: true
   session:
     storeSessionInDatabase: true
 
@@ -176,6 +177,18 @@ auth:
 # CASDOOR_CLIENT_ID and CASDOOR_CLIENT_SECRET together; omit all three to keep
 # local password sign-in only. Register the redirect URI
 # <origin>/<base path>/api/auth/oauth2/callback/casdoor in the Casdoor application.
+# Identity Hub client for Control operators. Casdoor remains SSO only.
+# ENTERPRISE_IDENTITY_* overrides these fields. Do not commit secrets.
+# enterpriseIdentityClient:
+#   issuer: https://issuer.example.com
+#   clientId: replace-with-the-client-id
+#   clientSecretRef: ENTERPRISE_IDENTITY_CLIENT_SECRET
+#   identityHubUrl: http://127.0.0.1:13010/main
+#   deploymentId: replace-with-the-deployment-id
+#   deploymentKeyRef: ENTERPRISE_IDENTITY_DEPLOYMENT_KEY
+#   appId: smc-control
+#   linkMode: true
+
 # casdoorIdentity:
 #   issuer: https://sso.example.com
 #   audience: smc-control

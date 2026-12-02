@@ -140,10 +140,10 @@ const settings = {
     'Test the server-side Casdoor management connection and sample users or applications. Secrets never leave the server.',
   portalCasdoorGrants: 'Application grants',
   portalCasdoorGrantsDescription:
-    'Browse the Casdoor organization group tree, pick an employee, and grant direct portal application access.',
+    'Casdoor direct grants apply only to external HTTPS, Octop, and Weknora. Internal NocoBase apps use Identity Hub Membership.',
   portalCatalog: 'Application catalog',
   portalCatalogDescription:
-    'Casdoor applications are authoritative. This page maintains portal launch URL overrides, enablement and sort order.',
+    'Catalog rows do not grant access. Internal NocoBase apps use Identity Hub Membership; this page stores launch URLs and enablement.',
   portalAudit: 'Portal access audit',
   portalAuditDescription:
     'Launch, catalog and denial events. Secrets and tokens are never stored.',

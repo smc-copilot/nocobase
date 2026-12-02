@@ -400,7 +400,7 @@ test('artifact scripts print help', () => {
 test('build-app-artifact --from-tar assembles a real app manifest without building', () => {
   const identityPackage = JSON.parse(
     readFileSync(
-      path.join(root, 'packages/apps/app-identity-center/package.json'),
+      path.join(root, 'packages/apps/app-identity-hub/package.json'),
       'utf8',
     ),
   );
@@ -430,7 +430,7 @@ test('build-app-artifact --from-tar assembles a real app manifest without buildi
   try {
     const built = run(buildScript, [
       '--app',
-      'identity-center',
+      'identity-hub',
       '--target',
       'linux-x64',
       '--from-tar',
@@ -445,7 +445,7 @@ test('build-app-artifact --from-tar assembles a real app manifest without buildi
     const manifest = JSON.parse(
       readFileSync(path.join(out, 'manifest.json'), 'utf8'),
     );
-    assert.equal(manifest.appId, 'identity-center');
+    assert.equal(manifest.appId, 'identity-hub');
     assert.equal(manifest.packageName, identityPackage.name);
     assert.equal(manifest.appVersion, identityPackage.version);
     assert.equal(

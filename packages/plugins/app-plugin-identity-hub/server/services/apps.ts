@@ -16,6 +16,7 @@ import type {
   RegistryStatus,
   RuntimeStatus,
 } from '../model.js';
+import { isLegacyAppId, IDENTITY_HUB_APP_ID } from '../canonical-app.js';
 import {
   RUNTIME_STATUSES,
   isAppKind,
@@ -214,6 +215,14 @@ export class AppRegistryService {
         'INVALID_ARGUMENT',
         'IDENTITY_HUB_APP_ID_REQUIRED',
         'An application needs an id.',
+      );
+    }
+    if (isLegacyAppId(appId)) {
+      throw hubError(
+        'FAILED_PRECONDITION',
+        'IDENTITY_HUB_APP_ID_RENAMED',
+        `Application id "${appId}" was renamed to "${IDENTITY_HUB_APP_ID}". Write requests must use the canonical id.`,
+        { aliasAppId: appId, canonicalAppId: IDENTITY_HUB_APP_ID },
       );
     }
     try {

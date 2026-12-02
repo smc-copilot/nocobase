@@ -1,7 +1,7 @@
 {
   "name": "@nocobase/app-plugin-identity-hub",
   "displayName": "Identity Hub App Plugin",
-  "description": "Provider-neutral enterprise identity hub: persons, linked identities, providers, apps, and memberships.",
+  "description": "Provider-neutral enterprise identity hub: persons, linked identities, providers, apps, memberships, roles, and authorization.",
   "version": "0.0.1",
   "type": "module",
   "prettier": "@nocobase/dev-config/prettier",
@@ -15,8 +15,8 @@
       "zh-CN": "身份中心"
     },
     "description": {
-      "en-US": "Persons, linked identities, providers, and application memberships.",
-      "zh-CN": "人员、关联身份、身份源和应用成员关系。"
+      "en-US": "Persons, linked identities, providers, application memberships, roles, and authorization.",
+      "zh-CN": "人员、关联身份、身份源、应用成员关系、角色与授权。"
     }
   },
   "sideEffects": false,
@@ -50,7 +50,8 @@
   "files": [
     "dist",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "skills"
   ],
   "publishConfig": {
     "access": "public",

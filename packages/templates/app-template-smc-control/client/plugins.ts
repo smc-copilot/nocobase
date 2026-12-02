@@ -19,6 +19,7 @@ import scheduler from '@nocobase/app-plugin-scheduler/client';
 import file from '@nocobase/app-plugin-file/client';
 import mail from '@nocobase/app-plugin-mail/client';
 import releases from '@nocobase/app-plugin-releases/client';
+import enterpriseIdentityClient from '@nocobase/app-plugin-enterprise-identity-client/client';
 
 // Array order is contribution order. A plugin is enabled by appearing in this
 // list; removing its entry and its import disables it.
@@ -40,6 +41,7 @@ const clientPlugins: AppClientPlugins = defineClientPlugins([
   mail(),
   // Apps at /releases, environments at /release-environments.
   releases(),
+  enterpriseIdentityClient(),
   foundation(),
 ]);
 

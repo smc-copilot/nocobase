@@ -1370,6 +1370,27 @@ describeMigration('identity_hub_202611300004_deployment_runtime', {
   },
 });
 
+describeMigration('identity_hub_202612020001_iam_registry', {
+  sources: migrations,
+  up: async ({ expectCollection }) => {
+    await expectCollection('identityHubPermissionManifests').toExist();
+    await expectCollection('identityHubRoles').toHaveField('roleKey', {
+      type: 'string',
+      nullable: false,
+      length: 128,
+    });
+    await expectCollection('identityHubRoleAssignments').toExist();
+    await expectCollection('identityHubPolicyRevisions').toExist();
+    await expectCollection('identityHubPolicyDeliveries').toExist();
+    await expectCollection('identityHubAppIdAliases').toExist();
+  },
+  down: async ({ expectCollection }) => {
+    await expectCollection('identityHubPermissionManifests').not.toExist();
+    await expectCollection('identityHubRoles').not.toExist();
+    await expectCollection('identityHubAppIdAliases').not.toExist();
+  },
+});
+
 describeMigration('identity_hub_202611300005_admission_lease_generation', {
   sources: migrations,
   up: async ({ expectCollection }) => {

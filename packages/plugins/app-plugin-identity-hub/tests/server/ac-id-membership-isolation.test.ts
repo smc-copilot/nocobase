@@ -168,8 +168,10 @@ test('AC-ID-05 membership grant writes membership and audit only', async ({
   });
 
   const schemaTables = await tablesInHubSchema(database);
-  const permissionTables = schemaTables.filter((table) =>
-    PERMISSION_TABLE_NAME.test(table.tableName),
+  const permissionTables = schemaTables.filter(
+    (table) =>
+      !table.tableName.startsWith('identity_hub_') &&
+      PERMISSION_TABLE_NAME.test(table.tableName),
   );
   expect(permissionTables).toEqual([]);
   for (const name of PERMISSION_TABLES) {

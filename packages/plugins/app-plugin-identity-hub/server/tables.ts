@@ -16,4 +16,13 @@ export const tables = {
   oidcTransactions: 'identityHubOidcTransactions',
   brokerSubjects: 'identityHubBrokerSubjects',
   admissionDecisions: 'identityHubAdmissionDecisions',
+  permissionManifests: 'identityHubPermissionManifests',
+  permissionResources: 'identityHubPermissionResources',
+  permissionActions: 'identityHubPermissionActions',
+  roles: 'identityHubRoles',
+  rolePermissions: 'identityHubRolePermissions',
+  roleAssignments: 'identityHubRoleAssignments',
+  policyRevisions: 'identityHubPolicyRevisions',
+  policyDeliveries: 'identityHubPolicyDeliveries',
+  appIdAliases: 'identityHubAppIdAliases',
 } as const;

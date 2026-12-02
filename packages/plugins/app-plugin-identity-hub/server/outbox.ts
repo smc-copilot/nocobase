@@ -5,7 +5,7 @@ import type {
 } from '@nocobase/message-broker';
 
 /**
- * Logical publisher Identity Center binds under `messageBroker.backends.*.publishers`.
+ * Logical publisher Identity Hub binds under `messageBroker.backends.*.publishers`.
  * Production publishes with `messageBroker.publisher('identity-hub').publish(message, { transaction })`.
  */
 export const IDENTITY_HUB_PUBLISHER = 'identity-hub';
@@ -86,6 +86,12 @@ const AUDIT_ACTION_EVENT_TYPES: Readonly<Record<string, string>> = {
   'membership.suspended': 'app.membership.suspended',
   'app.admission.approved': 'app.admission.approved',
   'app.admission.rejected': 'app.admission.rejected',
+  'app.manifest.updated': 'app.manifest.updated',
+  'role.created': 'app.role.updated',
+  'role.updated': 'app.role.updated',
+  'role.assigned': 'app.role.assigned',
+  'role.revoked': 'app.role.revoked',
+  'app.policy.published': 'app.policy.published',
 };
 
 export function auditActionEventType(action: string): string {

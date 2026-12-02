@@ -43,7 +43,7 @@ export const CallbackQuerySchema: z.ZodType<{
 export const BindingSchema: z.ZodType<BindingView> = z
   .object({
     bindingId: z.string().meta({ description: 'Local binding id.' }),
-    personId: z.string().meta({ description: 'Identity Center person id.' }),
+    personId: z.string().meta({ description: 'Identity Hub person id.' }),
     localUserId: z.string().meta({ description: 'Local user id.' }),
     appId: z.string().meta({ description: 'Logical application id.' }),
     deploymentId: z.string().meta({ description: 'Deployment id.' }),
@@ -94,3 +94,19 @@ export const ReconcileSchema: z.ZodType<ReconcileView> = z
       .meta({ description: 'Bindings revoked during this run.' }),
   })
   .meta({ ref: 'EnterpriseIdentityClientReconcile' });
+
+export const IdentityEventBodySchema: z.ZodType = z
+  .object({
+    eventId: z.string().min(1),
+    eventType: z.string().min(1),
+    personId: z.string().min(1).nullable().optional(),
+    payload: z.record(z.string(), z.unknown()).optional(),
+  })
+  .meta({ ref: 'EnterpriseIdentityClientEvent' });
+
+export const IdentityEventResultSchema: z.ZodType = z
+  .object({
+    duplicate: z.boolean(),
+    processed: z.boolean(),
+  })
+  .meta({ ref: 'EnterpriseIdentityClientEventResult' });

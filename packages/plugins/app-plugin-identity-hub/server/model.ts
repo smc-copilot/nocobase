@@ -127,6 +127,48 @@ export const CONFLICT_STATUSES = ['open', 'resolved', 'rejected'] as const;
 
 export type ConflictStatus = (typeof CONFLICT_STATUSES)[number];
 
+export const ROLE_STATUSES = ['active', 'disabled'] as const;
+export type RoleStatus = (typeof ROLE_STATUSES)[number];
+
+export const ASSIGNMENT_SUBJECT_TYPES = ['person', 'department'] as const;
+export type AssignmentSubjectType = (typeof ASSIGNMENT_SUBJECT_TYPES)[number];
+
+export const ASSIGNMENT_STATUSES = ['active', 'revoked', 'expired'] as const;
+export type AssignmentStatus = (typeof ASSIGNMENT_STATUSES)[number];
+
+export const ASSIGNMENT_SOURCES = ['iam', 'migration', 'emergency'] as const;
+export type AssignmentSource = (typeof ASSIGNMENT_SOURCES)[number];
+
+export const POLICY_DELIVERY_STATUSES = [
+  'pending',
+  'delivered',
+  'acknowledged',
+  'failed',
+  'stale',
+] as const;
+export type PolicyDeliveryStatus = (typeof POLICY_DELIVERY_STATUSES)[number];
+
+export const MANIFEST_STATUSES = ['active', 'superseded', 'rejected'] as const;
+export type ManifestStatus = (typeof MANIFEST_STATUSES)[number];
+
+export function isRoleStatus(value: string): value is RoleStatus {
+  return (ROLE_STATUSES as readonly string[]).includes(value);
+}
+
+export function isAssignmentSubjectType(
+  value: string,
+): value is AssignmentSubjectType {
+  return (ASSIGNMENT_SUBJECT_TYPES as readonly string[]).includes(value);
+}
+
+export function isAssignmentStatus(value: string): value is AssignmentStatus {
+  return (ASSIGNMENT_STATUSES as readonly string[]).includes(value);
+}
+
+export function isAssignmentSource(value: string): value is AssignmentSource {
+  return (ASSIGNMENT_SOURCES as readonly string[]).includes(value);
+}
+
 export interface ActorContext {
   readonly actorId?: string | null;
   readonly requestId?: string | null;

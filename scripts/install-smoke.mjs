@@ -30,7 +30,7 @@ import { AppCatalogError, resolveAppFromRepo } from './lib/app-catalog.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-export const DEFAULT_APPS = ['identity-center', 'enterprise-portal', 'meeting'];
+export const DEFAULT_APPS = ['identity-hub', 'enterprise-portal', 'meeting'];
 export const HEALTH_PATH = '/main/api/healthz';
 export const INSTALLER_PACKAGE = '@nocobase/app-installer@beta';
 export const RUNTIME_IMAGE = 'nocobase-install-smoke:node24';
@@ -157,7 +157,7 @@ export function parseArgs(argv) {
 export function printHelp() {
   console.log(`Usage: node scripts/install-smoke.mjs [--app <key>]... [--dry-run] [--from-tar <dist.tar.gz>] [--report <path>] [--keep] [--target linux-x64]
 
-Installs identity-center, enterprise-portal, and meeting from a deployment archive into Ubuntu 24.04 (Node 24 and pm2) with a temporary postgres:16 container. The installer is \`npx --yes ${INSTALLER_PACKAGE}\`. The database password is supplied with --set-from-env ${DB_PASSWORD_VARIABLE}. The probe is ${HEALTH_PATH} and expects ok === true.
+Installs identity-hub, enterprise-portal, and meeting from a deployment archive into Ubuntu 24.04 (Node 24 and pm2) with a temporary postgres:16 container. The installer is \`npx --yes ${INSTALLER_PACKAGE}\`. The database password is supplied with --set-from-env ${DB_PASSWORD_VARIABLE}. The probe is ${HEALTH_PATH} and expects ok === true.
 
 A later repack of the same archive is upgraded. A repack whose server entry throws must roll back (installer exit 3) and leave health ok. Each app then rolls back on its own directory.
 
@@ -513,7 +513,7 @@ export function archiveMountNote(manifest) {
 export function basePathParagraphs() {
   return [
     'The app-installer skill (`.agents/skills/nocobase-app-installer/SKILL.md`) says `APP_BASE_PATH` is compiled into the client at build time, defaults to `/main` when unset, and cannot be changed afterwards by editing `app.env`.',
-    'The application Dockerfiles (`packages/apps/app-identity-center/Dockerfile`, `packages/apps/app-enterprise-portal/Dockerfile`, and `packages/apps/app-meeting/Dockerfile`) say the client is not tied to a mount path. Their build stage refuses a `dist/` whose `nocobase.relocatable` is not true, and the runtime image sets `ENV APP_BASE_PATH=/main` so a container can override it with `-e APP_BASE_PATH=<path>`. That image starts `node dist/server/standalone.js` and does not run app-installer.',
+    'The application Dockerfiles (`packages/apps/app-identity-hub/Dockerfile`, `packages/apps/app-enterprise-portal/Dockerfile`, and `packages/apps/app-meeting/Dockerfile`) say the client is not tied to a mount path. Their build stage refuses a `dist/` whose `nocobase.relocatable` is not true, and the runtime image sets `ENV APP_BASE_PATH=/main` so a container can override it with `-e APP_BASE_PATH=<path>`. That image starts `node dist/server/standalone.js` and does not run app-installer.',
     'Current `@nocobase/app-installer` accepts `--base-path` and writes `APP_BASE_PATH` into `app.env`. A release with `nocobase.relocatable === true` can be mounted at another path. A release built before relocatable builds still runs only at the compiled path (`BASE_PATH_MISMATCH` in `packages/tools/app-installer/src/lib/mount-path.ts`). When `APP_BASE_PATH` is unset, the installer treats the server default as `/main` (`packages/tools/app-installer/src/lib/env-file.ts`).',
     'This smoke probes `/main/api/healthz` and passes `--base-path /main` at install time. The skill text still describes the pre-relocatable client. The Dockerfiles and the current installer agree for a relocatable archive: the mount path is chosen when the process starts, and `/main` is the default.',
   ];

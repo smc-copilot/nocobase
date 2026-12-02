@@ -128,10 +128,10 @@ const settings = {
     '测试服务端 Casdoor 管理连接，并试读用户与应用。Secret 不会下发到浏览器。',
   portalCasdoorGrants: '应用授权',
   portalCasdoorGrantsDescription:
-    '按 Casdoor 组织群组树选择员工，并勾选可进入员工门户的应用直接授权。',
+    'Casdoor 直接授权仅用于外部 HTTPS、Octop、Weknora。内部 NocoBase 应用以 Identity Hub 成员关系为准。',
   portalCatalog: '应用目录',
   portalCatalogDescription:
-    '以 Casdoor 应用为准。本页维护门户 Launch URL 覆盖、启用状态与排序。',
+    '目录登记不授予访问权。内部 NocoBase 应用以 Identity Hub 成员关系为准；本页只保存 Launch URL 与启用状态。',
   portalAudit: '门户访问审计',
   portalAuditDescription:
     '查看启动、目录变更和拒绝记录。不包含 secret 或 token。',

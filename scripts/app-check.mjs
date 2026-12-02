@@ -75,7 +75,7 @@ function parseArgs(argv) {
 function printHelp() {
   console.log(`Usage: node scripts/app-check.mjs [--app <key>] [--target linux-x64] [--report-dir <dir>] [--dry-run]
 
-Runs the enterprise platform gate. With no --app, the product apps are identity-center, enterprise-portal, and meeting. enterprise-demo is not a gate target unless --app demo (or --app enterprise-demo).
+Runs the enterprise platform gate. With no --app, the product apps are identity-hub, enterprise-portal, and meeting. enterprise-demo is not a gate target unless --app demo (or --app enterprise-demo).
 
 Order, once per invocation for the shared steps and then per app:
   1. pnpm install --frozen-lockfile

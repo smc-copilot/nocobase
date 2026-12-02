@@ -1,5 +1,10 @@
 import { isUniqueConstraintViolation } from '@nocobase/db';
 
+import {
+  CANONICAL_APP_ALIASES,
+  IDENTITY_HUB_APP_ID,
+  isLegacyAppId,
+} from '../canonical-app.js';
 import { hubError } from '../errors.js';
 import type { ActorContext } from '../model.js';
 import { writeJson } from '../rows.js';
@@ -111,6 +116,54 @@ export class AppCatalogSyncService {
         const updates: NormalizedApp[] = [];
 
         for (const item of snapshot.apps) {
+          if (isLegacyAppId(item.appId)) {
+            conflicts.push({
+              appId: item.appId,
+              packageName: item.packageName,
+              reason: 'PACKAGE_NAME_MISMATCH',
+              message: `Application id "${item.appId}" was renamed to "${IDENTITY_HUB_APP_ID}". Catalog writes must use the canonical id.`,
+              existingAppId: IDENTITY_HUB_APP_ID,
+              existingPackageName: item.packageName,
+            });
+            continue;
+          }
+          const rename = CANONICAL_APP_ALIASES.find(
+            (alias) => alias.canonicalAppId === item.appId,
+          );
+          if (
+            rename &&
+            byId.has(rename.aliasAppId) &&
+            byId.has(rename.canonicalAppId)
+          ) {
+            conflicts.push({
+              appId: item.appId,
+              packageName: item.packageName,
+              reason: 'PACKAGE_NAME_OWNED',
+              message:
+                'Both the legacy and canonical Identity Hub ids exist. Stop this batch; do not create a second App.',
+              existingAppId: rename.aliasAppId,
+              existingPackageName:
+                byId.get(rename.aliasAppId)?.packageName ?? null,
+            });
+            continue;
+          }
+          if (
+            rename &&
+            byId.has(rename.aliasAppId) &&
+            !byId.has(rename.canonicalAppId)
+          ) {
+            conflicts.push({
+              appId: item.appId,
+              packageName: item.packageName,
+              reason: 'PACKAGE_NAME_OWNED',
+              message:
+                'The legacy Identity Hub id still exists. Run the App ID migrate before catalog sync so only one writable Hub remains.',
+              existingAppId: rename.aliasAppId,
+              existingPackageName:
+                byId.get(rename.aliasAppId)?.packageName ?? null,
+            });
+            continue;
+          }
           const owner = packageOwners.get(item.packageName);
           if (owner !== undefined && owner !== item.appId) {
             conflicts.push({
