@@ -7,8 +7,9 @@ import {
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Route, Routes } from 'react-router';
+import { Link, Outlet, Route, Routes } from 'react-router';
 
+import { RouteChildPage } from '#components/route-child-page';
 import packageMetadata from '../../package.json' with { type: 'json' };
 import enUS from '../../client/locales/en-US.js';
 import MeetingOaPage from '../../client/pages/meetings/oa.js';
@@ -275,6 +276,316 @@ describe('OA workspace page', () => {
     );
     expect(putIndex).toBeGreaterThanOrEqual(0);
     expect(syncIndex).toBeGreaterThan(putIndex);
+  });
+
+  it('leaves for the operation page after OA sync without asking to discard draft edits', async () => {
+    await renderWithApp(
+      <Routes>
+        <Route
+          path='/meetings/:meetingId'
+          element={
+            <RouteChildPage>
+              <Link to='/meetings'>Meetings list</Link>
+              <Outlet />
+            </RouteChildPage>
+          }
+        >
+          <Route path='oa' element={<MeetingOaPage />} />
+        </Route>
+        <Route
+          path='/meeting-operations/:operationId'
+          element={<div>Operation ready</div>}
+        />
+        <Route path='/meetings' element={<div>Meetings list page</div>} />
+      </Routes>,
+      {
+        namespace: packageMetadata.name,
+        namespaces: { [packageMetadata.name]: enUS },
+        route: '/meetings/meet-1/oa',
+        fetch: answerApi(async ({ path, method, json }) => {
+          if (path === 'authorization/permissions') return grantPages();
+          if (path === 'meetingOa/identity') {
+            return {
+              data: {
+                userId: 'u1',
+                employeeNo: 'E1001',
+                canSync: true,
+                denyReason: null,
+                liveVerified: true,
+                liveVerifyReason: 'verified',
+              },
+            };
+          }
+          if (path === 'meetings/meet-1/oa-draft' && method !== 'PUT') {
+            return {
+              data: {
+                meetingId: 'meet-1',
+                version: 1,
+                title: 'Draft meeting',
+                startAt: null,
+                endAt: null,
+                location: null,
+                summary: 'Minutes',
+                tasks: [],
+                filledFromContentVersion: 0,
+                writesOa: false,
+                isolationAdapter: true,
+              },
+            };
+          }
+          if (path === 'meetings/meet-1/oa-draft' && method === 'PUT') {
+            const body = json as { expectedVersion: number; title: string };
+            return {
+              data: {
+                meetingId: 'meet-1',
+                version: body.expectedVersion + 1,
+                title: body.title,
+                summary: 'Minutes',
+                tasks: [],
+                writesOa: false,
+                isolationAdapter: true,
+              },
+            };
+          }
+          if (path === 'meetings/meet-1/content') {
+            return {
+              data: {
+                minutes: { text: 'Minutes', source: 'local' },
+                sourceTodos: [],
+                localMinutesEdited: false,
+                importStatus: 'empty',
+                lastImportError: null,
+                liveGatewayImport: 'unavailable',
+              },
+            };
+          }
+          if (path === 'meetingOa/operations' && method === 'POST') {
+            return { data: { id: 'op-1' } };
+          }
+          if (path.includes('supplementalFiles')) {
+            return { data: [], meta: { total: 0, totalBytes: 0 } };
+          }
+          return new Response(null, { status: 404 });
+        }),
+        services: (app) => {
+          app.container.singleton(
+            authorizationClientToken,
+            (resolver) =>
+              new AuthorizationClient(resolver.resolve(apiClientToken)),
+          );
+        },
+      },
+    );
+    const title = await screen.findByRole('textbox', {
+      name: enUS.meetingOa.fields.title,
+    });
+    await userEvent.clear(title);
+    await userEvent.type(title, 'Synced title');
+    await userEvent.click(
+      screen.getByRole('button', { name: enUS.meetingOa.submitSync }),
+    );
+    expect(
+      await screen.findByText('Operation ready', {}, { timeout: 3000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('leaves without asking after a successful draft save', async () => {
+    await renderWithApp(
+      <Routes>
+        <Route
+          path='/meetings/:meetingId'
+          element={
+            <RouteChildPage>
+              <Link to='/meetings'>Meetings list</Link>
+              <Outlet />
+            </RouteChildPage>
+          }
+        >
+          <Route path='oa' element={<MeetingOaPage />} />
+        </Route>
+        <Route path='/meetings' element={<div>Meetings list page</div>} />
+      </Routes>,
+      {
+        namespace: packageMetadata.name,
+        namespaces: { [packageMetadata.name]: enUS },
+        route: '/meetings/meet-1/oa',
+        fetch: answerApi(async ({ path, method, json }) => {
+          if (path === 'authorization/permissions') return grantPages();
+          if (path === 'meetingOa/identity') {
+            return {
+              data: {
+                userId: 'u1',
+                employeeNo: 'E1001',
+                canSync: true,
+                denyReason: null,
+                liveVerified: true,
+                liveVerifyReason: 'verified',
+              },
+            };
+          }
+          if (path === 'meetings/meet-1/oa-draft' && method !== 'PUT') {
+            return {
+              data: {
+                meetingId: 'meet-1',
+                version: 1,
+                title: 'Draft meeting',
+                startAt: null,
+                endAt: null,
+                location: null,
+                summary: 'Minutes',
+                tasks: [],
+                filledFromContentVersion: 0,
+                writesOa: false,
+                isolationAdapter: true,
+              },
+            };
+          }
+          if (path === 'meetings/meet-1/oa-draft' && method === 'PUT') {
+            const body = json as { expectedVersion: number; title: string };
+            return {
+              data: {
+                meetingId: 'meet-1',
+                version: body.expectedVersion + 1,
+                title: body.title,
+                summary: 'Minutes',
+                tasks: [],
+                writesOa: false,
+                isolationAdapter: true,
+              },
+            };
+          }
+          if (path === 'meetings/meet-1/content') {
+            return {
+              data: {
+                minutes: { text: 'Minutes', source: 'local' },
+                sourceTodos: [],
+                localMinutesEdited: false,
+                importStatus: 'empty',
+                lastImportError: null,
+                liveGatewayImport: 'unavailable',
+              },
+            };
+          }
+          if (path.includes('supplementalFiles')) {
+            return { data: [], meta: { total: 0, totalBytes: 0 } };
+          }
+          return new Response(null, { status: 404 });
+        }),
+        services: (app) => {
+          app.container.singleton(
+            authorizationClientToken,
+            (resolver) =>
+              new AuthorizationClient(resolver.resolve(apiClientToken)),
+          );
+        },
+      },
+    );
+    const title = await screen.findByRole('textbox', {
+      name: enUS.meetingOa.fields.title,
+    });
+    await userEvent.clear(title);
+    await userEvent.type(title, 'Saved title');
+    await userEvent.click(
+      screen.getByRole('button', { name: enUS.meetingOa.saveDraft }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: enUS.meetingOa.saveDraft }),
+      ).toBeEnabled();
+    });
+    await userEvent.click(screen.getByRole('link', { name: 'Meetings list' }));
+    expect(await screen.findByText('Meetings list page')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('asks to discard when leaving a draft OA workspace with unsaved edits', async () => {
+    await renderWithApp(
+      <Routes>
+        <Route
+          path='/meetings/:meetingId'
+          element={
+            <RouteChildPage>
+              <Link to='/meetings'>Meetings list</Link>
+              <Outlet />
+            </RouteChildPage>
+          }
+        >
+          <Route path='oa' element={<MeetingOaPage />} />
+        </Route>
+        <Route path='/meetings' element={<div>Meetings list page</div>} />
+      </Routes>,
+      {
+        namespace: packageMetadata.name,
+        namespaces: { [packageMetadata.name]: enUS },
+        route: '/meetings/meet-1/oa',
+        fetch: answerApi(async ({ path }) => {
+          if (path === 'authorization/permissions') return grantPages();
+          if (path === 'meetingOa/identity') {
+            return {
+              data: {
+                userId: 'u1',
+                employeeNo: 'E1001',
+                canSync: true,
+                denyReason: null,
+                liveVerified: true,
+                liveVerifyReason: 'verified',
+              },
+            };
+          }
+          if (path === 'meetings/meet-1/oa-draft') {
+            return {
+              data: {
+                meetingId: 'meet-1',
+                version: 1,
+                title: 'Draft meeting',
+                startAt: null,
+                endAt: null,
+                location: null,
+                summary: 'Minutes',
+                tasks: [],
+                filledFromContentVersion: 0,
+                writesOa: false,
+                isolationAdapter: true,
+              },
+            };
+          }
+          if (path === 'meetings/meet-1/content') {
+            return {
+              data: {
+                minutes: { text: 'Minutes', source: 'local' },
+                sourceTodos: [],
+                localMinutesEdited: false,
+                importStatus: 'empty',
+                lastImportError: null,
+                liveGatewayImport: 'unavailable',
+              },
+            };
+          }
+          if (path.includes('supplementalFiles')) {
+            return { data: [], meta: { total: 0, totalBytes: 0 } };
+          }
+          return new Response(null, { status: 404 });
+        }),
+        services: (app) => {
+          app.container.singleton(
+            authorizationClientToken,
+            (resolver) =>
+              new AuthorizationClient(resolver.resolve(apiClientToken)),
+          );
+        },
+      },
+    );
+    const title = await screen.findByRole('textbox', {
+      name: enUS.meetingOa.fields.title,
+    });
+    await userEvent.clear(title);
+    await userEvent.type(title, 'Unsaved title');
+    await userEvent.click(screen.getByRole('link', { name: 'Meetings list' }));
+    expect(
+      await screen.findByRole('alertdialog', { name: 'Discard changes?' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Meetings list page')).not.toBeInTheDocument();
   });
 
   it('keeps newly added tasks when submitting OA sync before draft GET reloads', async () => {

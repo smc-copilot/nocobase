@@ -8,6 +8,7 @@ import { useTranslation } from '@nocobase/i18n/client';
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { ChevronDownIcon } from 'lucide-react';
+import { FORM_SUBMIT_EVENT } from '#components/discard-guard';
 import { Alert, AlertDescription } from '#components/ui/alert';
 import { Button } from '#components/ui/button';
 import {
@@ -151,6 +152,19 @@ export default function MeetingOaPage(): ReactElement {
   const persistLockRef = useRef(false);
   const persistGenerationRef = useRef(0);
   const creatorLookupRef = useRef<string | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  // Remounts the plain `<form>` after a successful save so DiscardGuard drops its dirty snapshot; otherwise leaving
+  // after "Save draft" still asks, and OA sync's own navigate would too (FeedbackForm announces submit instead).
+  const [formEpoch, setFormEpoch] = useState(0);
+
+  const announceFormSubmit = (phase: 'start' | 'end'): void => {
+    formRef.current?.dispatchEvent(
+      new CustomEvent(FORM_SUBMIT_EVENT, {
+        bubbles: true,
+        detail: { phase },
+      }),
+    );
+  };
 
   const shownTitle = title ?? draft?.title ?? '';
   const shownPurpose = purpose ?? draft?.purpose ?? '';
@@ -277,6 +291,7 @@ export default function MeetingOaPage(): ReactElement {
     setBusy(true);
     try {
       await persistDraft(nextTasks);
+      setFormEpoch((epoch) => epoch + 1);
       toaster.show({ type: 'success', title: t('meetingOa.draftSaved') });
     } catch (error) {
       toaster.show({
@@ -296,6 +311,14 @@ export default function MeetingOaPage(): ReactElement {
     if (!draft || persistLockRef.current) return;
     persistLockRef.current = true;
     setBusy(true);
+    // Same signal FeedbackForm sends: while the save+navigate runs, the route overlay must not ask to discard.
+    announceFormSubmit('start');
+    let ended = false;
+    const endSubmit = (): void => {
+      if (ended) return;
+      ended = true;
+      announceFormSubmit('end');
+    };
     try {
       const saved = await persistDraft(shownTasks);
       if (!saved) return;
@@ -320,6 +343,8 @@ export default function MeetingOaPage(): ReactElement {
     } finally {
       persistLockRef.current = false;
       setBusy(false);
+      // One task later so the navigate started above can leave before dirty checking resumes.
+      setTimeout(endSubmit, 0);
     }
   };
 
@@ -398,6 +423,8 @@ export default function MeetingOaPage(): ReactElement {
       ) : null}
       {draft ? (
         <form
+          key={formEpoch}
+          ref={formRef}
           className='flex flex-col gap-6'
           onSubmit={(event) => {
             event.preventDefault();
