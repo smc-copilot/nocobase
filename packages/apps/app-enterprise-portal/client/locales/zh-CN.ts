@@ -313,6 +313,62 @@ const zhCN: AppResource = {
     portalAgentUsersManage: '管理',
     portalAgentUsersInitialize: '初始化',
     portalAgentUsersEmpty: '没有已授权员工。',
+    portalWeknora: 'WeKnora 资源管理',
+    portalWeknoraDescription:
+      '配置 WeKnora 管理连接并按能力检查。本模块只读取 Casdoor 授权结果，不改变应用授权。',
+    portalWeknoraInstance: '实例',
+    portalWeknoraApplications: 'WeKnora 应用',
+    portalWeknoraEmptyApplications:
+      '应用目录中没有 appType=weknora 的记录。请先在现有应用目录中创建。',
+    portalWeknoraSelectApplication: '请选择一个 WeKnora 应用。',
+    portalWeknoraReadOnly:
+      '当前仅可查看实例配置。保存和连接检查需要连接配置权限。',
+    portalWeknoraFrozen: '管理写入已冻结',
+    portalWeknoraFrozenHint:
+      '目录应用类型、Casdoor 映射或部署身份已漂移（{{reason}}）。确认仍为同一逻辑实例后再写入。Casdoor 授权和应用启动不受影响。',
+    portalWeknoraDeploymentKey: '部署标识',
+    portalWeknoraExpectedVersion: '期望版本',
+    portalWeknoraApiBaseUrl: '管理 API 地址',
+    portalWeknoraPlatformKeyRef: '平台 API Key 引用',
+    portalWeknoraSystemAdminRef: '系统管理员会话引用',
+    portalWeknoraTenantOperatorRef: '租户操作者引用',
+    portalWeknoraRefNone: '未配置',
+    portalWeknoraManagementEnabled: '允许管理写入',
+    portalWeknoraManagementEnabledHint:
+      '默认关闭。关闭后禁止新增远端写入，不改变 Casdoor 授权或应用启动。',
+    portalWeknoraSave: '保存连接',
+    portalWeknoraTestConnection: '运行能力检查',
+    portalWeknoraConfigSaved: 'WeKnora 连接已保存',
+    portalWeknoraConfigFailed: '无法保存 WeKnora 连接。',
+    portalWeknoraCheckDone: '能力检查已完成',
+    portalWeknoraCheckFailed: '无法运行 WeKnora 能力检查。',
+    portalWeknoraNoOverallHealthy:
+      '接口返回了总体健康标志，本模块不得展示该项。',
+    portalWeknoraChecks: '能力检查',
+    portalWeknoraChecksHint:
+      '结果按能力分项列出，没有总体健康状态。未知 RBAC 不能当成隔离已经生效。',
+    portalWeknoraCheckCategory: '能力',
+    portalWeknoraCheckVerdict: '结果',
+    portalWeknoraCheckSummary: '证据',
+    portalWeknoraCheckPending: '尚未检查。',
+    portalWeknoraCheck: {
+      network: '地址与网络',
+      version: '版本',
+      platformCredential: '平台凭据',
+      userManagement: '用户管理',
+      spaceOperations: '空间操作',
+      rbacEnforcement: '角色强制执行',
+      modelsAgents: '模型与智能体',
+      sharing: '共享',
+    },
+    portalWeknoraVerdict: {
+      passed: '已通过',
+      failed: '未通过',
+      unknown: '未知（未通过）',
+      notConfigured: '未配置',
+      pendingExecutionVerification: '待执行验证',
+      unavailable: '不可用',
+    },
   },
 };
 

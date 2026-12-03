@@ -137,6 +137,7 @@ describe('System settings navigation', () => {
       ['settingsPortalCasdoorGrants', '/settings/portal-grants'],
       ['settingsPortalAgentGrants', '/settings/portal-agent-grants'],
       ['settingsPortalAgentUsers', '/settings/portal-agent-users'],
+      ['settingsPortalWeknora', '/settings/portal-weknora'],
       ['settingsPortalCatalog', '/settings/portal-catalog'],
     ];
     const system = [['settingsPortalAudit', '/settings/portal-audit']];
@@ -175,6 +176,7 @@ describe('System settings navigation', () => {
         'settingsPortalCasdoorGrants',
         'settingsPortalAgentGrants',
         'settingsPortalAgentUsers',
+        'settingsPortalWeknoraInstance',
         'settingsPortalCatalog',
         'settingsPortalAudit',
       ].map((name) => routeKey(find(routes, name))),

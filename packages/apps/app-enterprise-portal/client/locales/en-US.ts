@@ -332,6 +332,62 @@ const enUS = {
     portalAgentUsersManage: 'Manage',
     portalAgentUsersInitialize: 'Initialize',
     portalAgentUsersEmpty: 'No authorized employees.',
+    portalWeknora: 'WeKnora resource management',
+    portalWeknoraDescription:
+      'Configure WeKnora management connections and per-capability checks. This module reads Casdoor grant results and does not change application authorization.',
+    portalWeknoraInstance: 'Instance',
+    portalWeknoraApplications: 'WeKnora applications',
+    portalWeknoraEmptyApplications:
+      'No catalog application has appType=weknora. Create the catalog record first.',
+    portalWeknoraSelectApplication: 'Select a WeKnora application.',
+    portalWeknoraReadOnly:
+      'You can view instance configuration. Saving and connection tests require connection-config permission.',
+    portalWeknoraFrozen: 'Management writes are frozen',
+    portalWeknoraFrozenHint:
+      'Catalog app type, Casdoor mapping, or deployment identity drifted ({{reason}}). Confirm the same logical instance before writing again. Casdoor grants and app launch are unchanged.',
+    portalWeknoraDeploymentKey: 'Deployment key',
+    portalWeknoraExpectedVersion: 'Expected version',
+    portalWeknoraApiBaseUrl: 'Management API base URL',
+    portalWeknoraPlatformKeyRef: 'Platform API key reference',
+    portalWeknoraSystemAdminRef: 'System-admin session reference',
+    portalWeknoraTenantOperatorRef: 'Tenant operator reference',
+    portalWeknoraRefNone: 'Not configured',
+    portalWeknoraManagementEnabled: 'Allow management writes',
+    portalWeknoraManagementEnabledHint:
+      'Off by default. Turning this off blocks new remote writes without changing Casdoor grants or application launch.',
+    portalWeknoraSave: 'Save connection',
+    portalWeknoraTestConnection: 'Run capability checks',
+    portalWeknoraConfigSaved: 'WeKnora connection saved',
+    portalWeknoraConfigFailed: 'Unable to save the WeKnora connection.',
+    portalWeknoraCheckDone: 'Capability checks finished',
+    portalWeknoraCheckFailed: 'Unable to run WeKnora capability checks.',
+    portalWeknoraNoOverallHealthy:
+      'The API returned an overall healthy flag, which this module must not display.',
+    portalWeknoraChecks: 'Capability checks',
+    portalWeknoraChecksHint:
+      'Results are listed by category. There is no overall healthy status. Unknown RBAC is not isolation in effect.',
+    portalWeknoraCheckCategory: 'Capability',
+    portalWeknoraCheckVerdict: 'Result',
+    portalWeknoraCheckSummary: 'Evidence',
+    portalWeknoraCheckPending: 'Not checked yet.',
+    portalWeknoraCheck: {
+      network: 'Network and address',
+      version: 'Version',
+      platformCredential: 'Platform credential',
+      userManagement: 'User management',
+      spaceOperations: 'Space operations',
+      rbacEnforcement: 'RBAC enforcement',
+      modelsAgents: 'Models and agents',
+      sharing: 'Sharing',
+    },
+    portalWeknoraVerdict: {
+      passed: 'Passed',
+      failed: 'Failed',
+      unknown: 'Unknown (not passed)',
+      notConfigured: 'Not configured',
+      pendingExecutionVerification: 'Pending execution verification',
+      unavailable: 'Unavailable',
+    },
   },
 };
 

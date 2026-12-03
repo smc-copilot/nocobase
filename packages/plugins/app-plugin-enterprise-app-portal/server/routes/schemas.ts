@@ -5,6 +5,7 @@ import {
   AUTO_LAUNCH_MODES,
   CASDOOR_AUTH_MODES,
   OCTOP_API_AUTH_MODES,
+  WEKNORA_ACCOUNT_CONTROL_MODES,
 } from '../config.js';
 import type {
   AuthorizedApplicationView,
@@ -28,6 +29,14 @@ import type {
   EmployeeOctopState,
 } from '../services/agent-grants-read.js';
 import type { OctopPublishedExpert } from '../services/octop-management-client.js';
+import type {
+  WeKnoraApplicationView,
+  WeKnoraInstanceConfigView,
+} from '../services/weknora/instance-service.js';
+import type {
+  WeKnoraCapabilityCheckItem,
+  WeKnoraCapabilityReport,
+} from '../services/weknora/capability-checks.js';
 
 export const AppCodeParam: z.ZodType<{ appCode: string }> = z.object({
   appCode: z
@@ -714,3 +723,142 @@ export const RouteTicketRedeemSchema: z.ZodType<{
     consumed: z.literal(true),
   })
   .meta({ ref: 'EnterpriseAppPortalRedeemedRouteTicket' });
+
+const credentialRefName = z
+  .string()
+  .regex(/^[A-Za-z][A-Za-z0-9._-]*$/u)
+  .max(64);
+
+export const WeKnoraInstanceConfigInput: z.ZodType<{
+  deploymentKey: string;
+  apiBaseUrl: string;
+  expectedVersion?: string | null;
+  managementEnabled: boolean;
+  platformApiKeyRef?: string | null;
+  systemAdminCredentialRef?: string | null;
+  tenantOperatorCredentialRefs?: readonly string[] | null;
+  sourceTenantKeyRefs?: readonly string[] | null;
+  accountControlMode?: (typeof WEKNORA_ACCOUNT_CONTROL_MODES)[number] | null;
+  revision?: number | null;
+  confirmSameDeployment?: boolean;
+}> = z.strictObject({
+  deploymentKey: z.string().min(1).max(128),
+  apiBaseUrl: z.string().min(1).max(512),
+  expectedVersion: z.string().max(32).nullable().optional(),
+  managementEnabled: z.boolean(),
+  platformApiKeyRef: credentialRefName.nullable().optional(),
+  systemAdminCredentialRef: credentialRefName.nullable().optional(),
+  tenantOperatorCredentialRefs: z
+    .array(credentialRefName)
+    .max(32)
+    .nullable()
+    .optional(),
+  sourceTenantKeyRefs: z.array(credentialRefName).max(32).nullable().optional(),
+  accountControlMode: z
+    .enum(WEKNORA_ACCOUNT_CONTROL_MODES)
+    .nullable()
+    .optional(),
+  revision: z.number().int().positive().nullable().optional(),
+  confirmSameDeployment: z.boolean().optional(),
+});
+
+const WeKnoraAvailableRefsSchema = z.object({
+  platformApiKeyRefs: z.array(z.string()),
+  systemAdminCredentialRefs: z.array(z.string()),
+  tenantOperatorCredentialRefs: z.array(z.string()),
+  sourceTenantKeyRefs: z.array(z.string()),
+});
+
+export const WeKnoraApplicationSchema: z.ZodType<WeKnoraApplicationView> = z
+  .object({
+    appCode: z.string(),
+    name: z.string(),
+    appType: z.string(),
+    casdoorAppKey: z.string().nullable(),
+    enabled: z.boolean(),
+    adopted: z.boolean(),
+    managementEnabled: z.boolean(),
+    writeFrozen: z.boolean(),
+    freezeReason: z.string().nullable(),
+    deploymentKey: z.string().nullable(),
+    expectedVersion: z.string().nullable(),
+    lastCheckedAt: z.string().nullable(),
+  })
+  .meta({ ref: 'EnterpriseAppPortalWeKnoraApplication' });
+
+export const WeKnoraInstanceConfigSchema: z.ZodType<WeKnoraInstanceConfigView> =
+  z
+    .object({
+      appCode: z.string(),
+      instanceId: z.string().nullable(),
+      deploymentKey: z.string().nullable(),
+      apiBaseUrl: z.string().nullable(),
+      expectedVersion: z.string(),
+      managementEnabled: z.boolean(),
+      platformApiKeyRef: z.string().nullable(),
+      systemAdminCredentialRef: z.string().nullable(),
+      tenantOperatorCredentialRefs: z.array(z.string()),
+      sourceTenantKeyRefs: z.array(z.string()),
+      accountControlMode: z.enum(WEKNORA_ACCOUNT_CONTROL_MODES),
+      revision: z.number().int().nullable(),
+      writeFrozen: z.boolean(),
+      freezeReason: z.string().nullable(),
+      catalogAppType: z.string(),
+      casdoorAppKey: z.string().nullable(),
+      availableCredentialRefs: WeKnoraAvailableRefsSchema,
+    })
+    .meta({ ref: 'EnterpriseAppPortalWeKnoraInstanceConfig' });
+
+const WeKnoraCheckVerdict = z.enum([
+  'passed',
+  'failed',
+  'unknown',
+  'notConfigured',
+  'pendingExecutionVerification',
+  'unavailable',
+]);
+
+export const WeKnoraCapabilityCheckItemSchema: z.ZodType<WeKnoraCapabilityCheckItem> =
+  z
+    .object({
+      category: z.enum([
+        'network',
+        'version',
+        'platformCredential',
+        'userManagement',
+        'spaceOperations',
+        'rbacEnforcement',
+        'modelsAgents',
+        'sharing',
+      ]),
+      verdict: WeKnoraCheckVerdict,
+      summary: z.string(),
+      observedVersion: z.string().nullable().optional(),
+      writeAccess: WeKnoraCheckVerdict.optional(),
+      rbacEnforced: z.boolean().nullable().optional(),
+    })
+    .meta({ ref: 'EnterpriseAppPortalWeKnoraCapabilityCheck' });
+
+export const WeKnoraCapabilityReportSchema: z.ZodType<WeKnoraCapabilityReport> =
+  z
+    .object({
+      checkedAt: z.string(),
+      expectedVersion: z.string(),
+      checks: z.array(WeKnoraCapabilityCheckItemSchema),
+      evidence: z.record(z.string(), z.unknown()),
+    })
+    .meta({ ref: 'EnterpriseAppPortalWeKnoraCapabilityReport' });
+
+export const WeKnoraCapabilitiesSchema: z.ZodType<{
+  checkedAt: string | null;
+  stale: boolean;
+  unknownTreatedAsNotPassed: true;
+  checks: WeKnoraCapabilityCheckItem[];
+}> = z
+  .object({
+    checkedAt: z.string().nullable(),
+    stale: z.boolean(),
+    unknownTreatedAsNotPassed: z.literal(true),
+    checks: z.array(WeKnoraCapabilityCheckItemSchema),
+  })
+  .meta({ ref: 'EnterpriseAppPortalWeKnoraCapabilities' });

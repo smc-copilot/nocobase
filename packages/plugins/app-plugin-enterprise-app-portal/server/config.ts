@@ -3,7 +3,25 @@ export const SETTINGS_CATALOG = 'enterpriseAppPortal.catalog';
 export const SETTINGS_AUDIT = 'enterpriseAppPortal.audit';
 export const SETTINGS_CASDOOR = 'enterpriseAppPortal.casdoor';
 export const SETTINGS_AGENT_GRANTS = 'enterpriseAppPortal.agentGrants';
+export const SETTINGS_WEKNORA = 'enterpriseAppPortal.weknora';
 export const PORTAL_SETTINGS_SECTION = 'enterprise-app-portal';
+
+/** Frozen WeKnora management capability names (`enterpriseAppPortal.weknora.*`). */
+export const WEKNORA_SETTINGS_ACTIONS = [
+  'view',
+  'connectionConfig',
+  'accounts',
+  'spaces',
+  'models',
+  'agents',
+  'sharing',
+  'grantExecution',
+  'revoke',
+  'accountDisable',
+  'taskRecovery',
+  'audit',
+] as const;
+export type WeKnoraSettingsAction = (typeof WEKNORA_SETTINGS_ACTIONS)[number];
 
 export const APP_TYPES = ['octop', 'weknora', 'nocobase', 'https'] as const;
 export type PortalAppType = (typeof APP_TYPES)[number];
@@ -38,6 +56,35 @@ export const OCTOP_API_HOST_ALLOWLIST_ENV = 'OCTOP_API_HOST_ALLOWLIST';
 export const OCTOP_API_ALLOW_HTTP_ENV = 'OCTOP_API_ALLOW_HTTP';
 /** When true, skip private/link-local DNS rejection for allowlisted Octop API hosts. */
 export const OCTOP_API_ALLOW_PRIVATE_DNS_ENV = 'OCTOP_API_ALLOW_PRIVATE_DNS';
+
+/** Comma-separated WeKnora management API host allowlist (independent of Octop). */
+export const WEKNORA_API_HOST_ALLOWLIST_ENV = 'WEKNORA_API_HOST_ALLOWLIST';
+/** When true, allowlisted WeKnora API hosts may use http://. */
+export const WEKNORA_API_ALLOW_HTTP_ENV = 'WEKNORA_API_ALLOW_HTTP';
+/** When true, skip private/link-local DNS rejection for allowlisted WeKnora API hosts. */
+export const WEKNORA_API_ALLOW_PRIVATE_DNS_ENV =
+  'WEKNORA_API_ALLOW_PRIVATE_DNS';
+/** Remote WeKnora HTTP timeout in milliseconds (clamped 3000–60000). */
+export const WEKNORA_REMOTE_TIMEOUT_MS_ENV = 'WEKNORA_REMOTE_TIMEOUT_MS';
+/** Max concurrent remote write tasks per instance (clamped 1–3). */
+export const WEKNORA_MAX_WRITE_TASKS_ENV =
+  'WEKNORA_MAX_WRITE_TASKS_PER_INSTANCE';
+/** Comma-separated approved platform API key environment variable names. */
+export const WEKNORA_PLATFORM_API_KEY_REFS_ENV =
+  'WEKNORA_PLATFORM_API_KEY_REFS';
+
+export const DEFAULT_WEKNORA_REMOTE_TIMEOUT_MS = 15_000;
+export const MIN_WEKNORA_REMOTE_TIMEOUT_MS = 3_000;
+export const MAX_WEKNORA_REMOTE_TIMEOUT_MS = 60_000;
+export const DEFAULT_WEKNORA_MAX_WRITE_TASKS = 3;
+export const MAX_WEKNORA_WRITE_TASKS_PER_INSTANCE = 3;
+export const WEKNORA_EXPECTED_VERSION = 'v0.9.0';
+export const WEKNORA_ACCOUNT_CONTROL_MODES = [
+  'observe',
+  'managedExclusive',
+] as const;
+export type WeKnoraAccountControlMode =
+  (typeof WEKNORA_ACCOUNT_CONTROL_MODES)[number];
 
 export const AGENT_GRANT_STATUSES = [
   'PREFLIGHTING',
@@ -230,6 +277,8 @@ export interface EnterpriseAppPortalConfig {
    * External HTTPS/Octop/Weknora apps keep their own Casdoor rules.
    */
   readonly identityHub?: HubAdmissionConfig;
+  /** Independent WeKnora resource-management runtime. Default: writes off. */
+  readonly weknora?: WeKnoraRuntimeConfig;
 }
 
 export interface HubAdmissionConfig {
@@ -237,6 +286,58 @@ export interface HubAdmissionConfig {
   readonly admissionKey?: string;
   /** Environment variable holding the portal admission key. */
   readonly admissionKeyRef?: string;
+}
+
+export interface WeKnoraSystemAdminCredentialRef {
+  /** Stable name shown in the connection-config dropdown. Not a secret. */
+  readonly name: string;
+  readonly emailEnv: string;
+  readonly passwordEnv: string;
+}
+
+export interface WeKnoraTenantOperatorCredentialRef {
+  readonly name: string;
+  readonly emailEnv?: string;
+  readonly passwordEnv?: string;
+  readonly tokenEnv?: string;
+  /** Optional native space ids this operator may be used for. */
+  readonly spaceIds?: readonly string[];
+}
+
+export interface WeKnoraSourceTenantKeyRef {
+  readonly name: string;
+  readonly apiKeyEnv: string;
+  /** Must bind a single source space. */
+  readonly spaceId: string;
+}
+
+/**
+ * Independent WeKnora management runtime. Never reuse or loosen Octop URL
+ * validation. Credential refs are declared here; the UI must not offer an
+ * unrestricted environment-variable dropdown.
+ */
+export interface WeKnoraRuntimeConfig {
+  /**
+   * Hosts trusted for server-side WeKnora management API calls.
+   * Independent of launch and Octop allowlists. Empty denies every API URL.
+   */
+  readonly apiHostAllowlist?: readonly string[];
+  /** When true, allowlisted WeKnora API hosts may use `http://`. Default HTTPS. */
+  readonly apiAllowHttp?: boolean;
+  /**
+   * When true, skip private/link-local DNS rejection for allowlisted WeKnora
+   * API hosts. Default false.
+   */
+  readonly apiAllowPrivateDns?: boolean;
+  /** Remote HTTP timeout in milliseconds. Default 15000, clamped 3000–60000. */
+  readonly remoteTimeoutMs?: number;
+  /** Concurrent remote write tasks per instance. Default 3, max 3. */
+  readonly maxWriteTasksPerInstance?: number;
+  /** Approved platform API key environment variable names. */
+  readonly platformApiKeyRefs?: readonly string[];
+  readonly systemAdminCredentialRefs?: readonly WeKnoraSystemAdminCredentialRef[];
+  readonly tenantOperatorCredentialRefs?: readonly WeKnoraTenantOperatorCredentialRef[];
+  readonly sourceTenantKeyRefs?: readonly WeKnoraSourceTenantKeyRef[];
 }
 
 export const PORTAL_ROUTE_SIGNING_KEY_ENV = 'PORTAL_ROUTE_ED25519_PRIVATE_KEY';

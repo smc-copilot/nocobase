@@ -190,6 +190,72 @@ describeMigration('enterprise_app_portal_202611200001_create_collections', {
   },
 });
 
+describeMigration('enterprise_app_portal_202612030001_weknora_instances', {
+  sources: [
+    source(
+      '@superice/app-plugin-enterprise-app-portal',
+      '../../database/migrations',
+    ),
+  ],
+  up: async ({ expectCollection }) => {
+    await expectCollection('enterprisePortalWeKnoraInstances').toHaveField(
+      'appCode',
+      { type: 'string', nullable: false, length: 64 },
+    );
+    await expectCollection('enterprisePortalWeKnoraInstances').toHaveField(
+      'deploymentKey',
+      { type: 'string', nullable: false, length: 128 },
+    );
+    await expectCollection('enterprisePortalWeKnoraInstances').toHaveField(
+      'apiBaseUrl',
+      { type: 'string', nullable: false, length: 512 },
+    );
+    await expectCollection('enterprisePortalWeKnoraInstances').toHaveField(
+      'managementEnabled',
+      { type: 'boolean', nullable: false },
+    );
+    await expectCollection('enterprisePortalWeKnoraInstances').toHaveIndex(
+      ['appCode'],
+      { unique: true },
+    );
+    await expectCollection('enterprisePortalWeKnoraInstances').toHaveIndex(
+      ['deploymentKey'],
+      { unique: true },
+    );
+    await expectCollection('enterprisePortalWeKnoraInstances').toHaveIndex(
+      ['apiBaseUrl'],
+      { unique: true },
+    );
+    await expectCollection(
+      'enterprisePortalWeKnoraCapabilityChecks',
+    ).toHaveField('instanceId', {
+      type: 'string',
+      nullable: false,
+      length: 64,
+    });
+    await expectCollection(
+      'enterprisePortalWeKnoraCapabilityChecks',
+    ).toHaveField('networkStatus', {
+      type: 'string',
+      nullable: false,
+      length: 64,
+    });
+    await expectCollection(
+      'enterprisePortalWeKnoraCapabilityChecks',
+    ).toHaveIndex(['instanceId', 'checkedAt']);
+  },
+  down: async ({ expectCollection }) => {
+    await expectCollection('enterprisePortalWeKnoraInstances').not.toExist();
+    await expectCollection(
+      'enterprisePortalWeKnoraCapabilityChecks',
+    ).not.toExist();
+    await expectCollection('enterprisePortalApplications').toHaveField(
+      'appCode',
+      { type: 'string', nullable: false, length: 64 },
+    );
+  },
+});
+
 describeMigration('enterprise_app_portal_202611231200_route_tickets', {
   sources: [
     source(

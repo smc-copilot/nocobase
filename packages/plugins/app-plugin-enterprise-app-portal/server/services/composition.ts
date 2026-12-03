@@ -25,6 +25,8 @@ import { resolveOctopInstance } from './octop-instance-config.js';
 import { RouteTicketService } from './route-ticket.js';
 import { RouteTicketStore } from './route-ticket-store.js';
 import { UserPreferenceService } from './user-preferences.js';
+import { WeKnoraInstanceService } from './weknora/instance-service.js';
+import { WeKnoraInstanceStore } from './weknora/instance-store.js';
 
 export interface EnterprisePortalServices {
   readonly catalog: ApplicationCatalogService;
@@ -40,6 +42,7 @@ export interface EnterprisePortalServices {
   readonly agentGrantsRead: AgentGrantsReadService;
   readonly subjects: CasdoorSubjectResolver;
   readonly routeTickets: RouteTicketService;
+  readonly weknora: WeKnoraInstanceService;
 }
 
 export function createEnterprisePortalServices(
@@ -177,6 +180,15 @@ export function createEnterprisePortalServices(
     octopGuard,
     octopAllowlist,
   );
+  const weknora = new WeKnoraInstanceService(
+    catalog,
+    new WeKnoraInstanceStore(database),
+    audit,
+    config,
+    env,
+    options.lookup,
+    fetchImpl,
+  );
   return {
     catalog,
     access,
@@ -191,5 +203,6 @@ export function createEnterprisePortalServices(
     agentGrantsRead,
     subjects,
     routeTickets,
+    weknora,
   };
 }

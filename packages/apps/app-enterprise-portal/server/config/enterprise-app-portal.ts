@@ -25,6 +25,12 @@ import {
   OCTOP_API_HOST_ALLOWLIST_ENV,
   PORTAL_ROUTE_REDEEM_TOKEN_ENV,
   PORTAL_ROUTE_SIGNING_KEY_ENV,
+  WEKNORA_API_ALLOW_HTTP_ENV,
+  WEKNORA_API_ALLOW_PRIVATE_DNS_ENV,
+  WEKNORA_API_HOST_ALLOWLIST_ENV,
+  WEKNORA_MAX_WRITE_TASKS_ENV,
+  WEKNORA_PLATFORM_API_KEY_REFS_ENV,
+  WEKNORA_REMOTE_TIMEOUT_MS_ENV,
   type EnterpriseAppPortalConfig,
 } from '@superice/app-plugin-enterprise-app-portal/server';
 
@@ -81,6 +87,17 @@ const enterpriseAppPortal: AppConfigFactory<EnterpriseAppPortalConfig> =
       },
       identityHub: {
         admissionKeyRef: `env:${IDENTITY_HUB_PORTAL_ADMISSION_KEY_ENV}`,
+      },
+      weknora: {
+        apiHostAllowlist: [],
+        apiAllowHttp: false,
+        apiAllowPrivateDns: false,
+        remoteTimeoutMs: 15_000,
+        maxWriteTasksPerInstance: 3,
+        platformApiKeyRefs: [],
+        systemAdminCredentialRefs: [],
+        tenantOperatorCredentialRefs: [],
+        sourceTenantKeyRefs: [],
       },
     }),
     env: {
@@ -143,6 +160,50 @@ const enterpriseAppPortal: AppConfigFactory<EnterpriseAppPortalConfig> =
         description:
           'When true, skip private/link-local DNS rejection for allowlisted Octop API hosts. Default false.',
       }),
+      [WEKNORA_API_HOST_ALLOWLIST_ENV]: envStrings(
+        'weknora.apiHostAllowlist',
+        ',',
+        {
+          required: false,
+          description:
+            'Comma-separated hostnames trusted for WeKnora management API calls. Independent of Octop and launch allowlists. Empty rejects every WeKnora API URL.',
+        },
+      ),
+      [WEKNORA_API_ALLOW_HTTP_ENV]: envBoolean('weknora.apiAllowHttp', {
+        required: false,
+        description:
+          'When true, allowlisted WeKnora API hosts may use http://. Default false (HTTPS).',
+      }),
+      [WEKNORA_API_ALLOW_PRIVATE_DNS_ENV]: envBoolean(
+        'weknora.apiAllowPrivateDns',
+        {
+          required: false,
+          description:
+            'When true, skip private/link-local DNS rejection for allowlisted WeKnora API hosts. Default false.',
+        },
+      ),
+      [WEKNORA_REMOTE_TIMEOUT_MS_ENV]: envInteger('weknora.remoteTimeoutMs', {
+        required: false,
+        description:
+          'WeKnora remote HTTP timeout in milliseconds. Default 15000, clamped 3000–60000.',
+      }),
+      [WEKNORA_MAX_WRITE_TASKS_ENV]: envInteger(
+        'weknora.maxWriteTasksPerInstance',
+        {
+          required: false,
+          description:
+            'Maximum concurrent WeKnora remote write tasks per instance. Default 3, maximum 3.',
+        },
+      ),
+      [WEKNORA_PLATFORM_API_KEY_REFS_ENV]: envStrings(
+        'weknora.platformApiKeyRefs',
+        ',',
+        {
+          required: false,
+          description:
+            'Comma-separated approved platform API key environment variable names. The UI only offers these names; it is not an unrestricted env-var dropdown.',
+        },
+      ),
       PORTAL_ROUTING_ENABLED: envBoolean('routing.enabled', {
         required: false,
         description:
