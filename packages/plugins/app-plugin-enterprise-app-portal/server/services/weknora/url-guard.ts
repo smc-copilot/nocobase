@@ -52,26 +52,7 @@ export async function assertWeKnoraApiBaseUrl(
   const allowPrivateDns = options.allowPrivateDns === true;
   const lookup =
     options.lookup ?? ((hostname) => dnsLookup(hostname, { all: true }));
-  const trimmed = raw.trim();
-  if (
-    !trimmed ||
-    trimmed.startsWith('//') ||
-    trimmed.includes('\\') ||
-    trimmed.includes('#') ||
-    trimmed.includes('@') ||
-    trimmed.toLowerCase().startsWith('javascript:') ||
-    trimmed.toLowerCase().startsWith('data:')
-  ) {
-    reject(
-      'WeKnora API URLs must be absolute http(s) origins without userinfo or fragments.',
-    );
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    reject('The WeKnora API URL is not a valid absolute URL.');
-  }
+  const parsed = parseWeKnoraManagementUrl(raw);
   const protocolOk =
     parsed.protocol === 'https:' || (allowHttp && parsed.protocol === 'http:');
   if (!protocolOk) {
@@ -153,25 +134,73 @@ async function assertAddresses(
 }
 
 /**
- * Origin plus optional mount path, without a trailing slash, query, or fragment.
- * Trailing `/api` and `/api/v1` are stripped because the HTTP client always
- * appends `/api/v1/...`.
+ * Origin plus effective mount prefix, without a trailing slash, query, or
+ * fragment. A single trailing `/api/v1` is stripped so the HTTP client can
+ * append `/api/v1` once. `/team-a` and `/team-b` stay distinct.
  */
 export function formatWeKnoraApiBaseUrl(url: URL): string {
-  const copy = new URL(url.toString());
-  copy.search = '';
-  copy.hash = '';
-  copy.username = '';
-  copy.password = '';
-  const path = copy.pathname.replace(/\/+$/u, '');
-  if (path === '/api' || path === '/api/v1') {
-    copy.pathname = '/';
-  }
-  return copy.toString().replace(/\/$/u, '');
+  const origin = originString(url);
+  const mount = mountPrefix(url.pathname);
+  return mount === '/' ? origin : `${origin}${mount}`;
 }
 
 export function weknoraDeploymentIdentityKey(url: URL): string {
+  return formatWeKnoraApiBaseUrl(url);
+}
+
+export function parseWeKnoraManagementUrl(raw: string): URL {
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('#') ||
+    trimmed.includes('@') ||
+    /%2f|%5c/iu.test(trimmed) ||
+    trimmed.toLowerCase().startsWith('javascript:') ||
+    trimmed.toLowerCase().startsWith('data:')
+  ) {
+    reject(
+      'WeKnora API URLs must be absolute http(s) origins without userinfo, fragments, or encoded separators.',
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    reject('The WeKnora API URL is not a valid absolute URL.');
+  }
+  if (parsed.username || parsed.password || parsed.hash) {
+    reject('WeKnora API URLs must not include userinfo or a fragment.');
+  }
+  if (parsed.search) {
+    reject('WeKnora API URLs must not include a query string.');
+  }
+  if (!parsed.hostname) {
+    reject('WeKnora API URLs must include a host.');
+  }
+  if (parsed.pathname.split('/').includes('..')) {
+    reject('WeKnora API URLs must not include parent-path segments.');
+  }
+  return parsed;
+}
+
+function originString(url: URL): string {
   const host = url.hostname.toLowerCase().replace(/\.$/u, '');
-  const port = effectivePort(url);
+  const port = url.port;
+  const defaultPort =
+    url.protocol === 'https:' ? '443' : url.protocol === 'http:' ? '80' : '';
+  if (!port || port === defaultPort) return `${url.protocol}//${host}`;
   return `${url.protocol}//${host}:${port}`;
+}
+
+function mountPrefix(pathname: string): string {
+  const collapsed = pathname.replace(/\/{2,}/gu, '/');
+  let path = collapsed.replace(/\/+$/u, '') || '/';
+  if (path.endsWith('/api/v1')) {
+    path = path.slice(0, -'/api/v1'.length) || '/';
+  } else if (path === '/api') {
+    path = '/';
+  }
+  return path;
 }

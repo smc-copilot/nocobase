@@ -19,6 +19,7 @@ const ADMIN_PASSWORD = 'wk-admin-password';
 
 function weknoraFetch(): typeof fetch {
   const posts: string[] = [];
+  const tenantHeaders: string[] = [];
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     const method = (init?.method ?? 'GET').toUpperCase();
@@ -35,6 +36,10 @@ function weknoraFetch(): typeof fetch {
         headers: { location: 'https://evil.test/steal' },
       });
     }
+    const headers = new Headers(init?.headers);
+    if (headers.get('authorization') === 'Bearer [redacted]') {
+      throw new Error('login token was redacted before the next request');
+    }
     if (url.pathname === '/api/v1/auth/login') {
       const body = JSON.parse(String(init?.body ?? '{}')) as {
         email?: string;
@@ -42,29 +47,49 @@ function weknoraFetch(): typeof fetch {
       };
       if (body.password === ADMIN_PASSWORD) {
         return Response.json({
+          success: true,
           token: 'wk-admin-session',
           refresh_token: 'wk-refresh',
         });
       }
       return new Response('unauthorized', { status: 401 });
     }
-    if (url.pathname === '/api/v1/version') {
-      return Response.json({ version: 'v0.9.0' });
+    if (url.pathname === '/api/v1/system/info') {
+      if (headers.get('authorization') !== 'Bearer wk-admin-session') {
+        return new Response('unauthorized', { status: 401 });
+      }
+      return Response.json({
+        success: true,
+        data: { version: 'v0.9.0' },
+      });
     }
     if (url.pathname === '/api/v1/tenants/all') {
-      return Response.json({ data: [] });
+      if (headers.get('X-API-Key') !== PLATFORM_KEY) {
+        return new Response('unauthorized', { status: 401 });
+      }
+      if (headers.get('authorization')) {
+        throw new Error('platform API key must not use Bearer');
+      }
+      return Response.json({ success: true, data: { items: [] } });
     }
     if (url.pathname === '/api/v1/system/admin/users') {
+      if (headers.get('authorization') !== 'Bearer wk-admin-session') {
+        return new Response('unauthorized', { status: 401 });
+      }
       return Response.json({ users: [], has_more: false });
     }
     if (
       url.pathname === '/api/v1/models' ||
       url.pathname === '/api/v1/agents'
     ) {
-      return Response.json({ data: [] });
+      tenantHeaders.push(headers.get('X-Tenant-ID') ?? '');
+      return Response.json({ success: true, data: [] });
     }
     if (url.pathname === '/api/v1/organizations') {
-      return Response.json({ data: [] });
+      return Response.json({
+        success: true,
+        data: { organizations: [], total: 0 },
+      });
     }
     if (url.pathname === '/api/v1/system/config') {
       return Response.json({ enable_rbac: true });
@@ -79,6 +104,9 @@ function weknoraFetch(): typeof fetch {
     return new Response('ok', { status: 200 });
   };
   Object.defineProperty(fetchImpl, 'posts', { get: () => posts });
+  Object.defineProperty(fetchImpl, 'tenantHeaders', {
+    get: () => tenantHeaders,
+  });
   return fetchImpl;
 }
 
@@ -154,6 +182,7 @@ describe('WeKnora D1 portal APIs', () => {
     const { query } = harness.database.connection();
     for (const table of [
       'enterprisePortalWeKnoraCapabilityChecks',
+      'enterprisePortalWeKnoraTargetOccupancy',
       'enterprisePortalWeKnoraInstances',
       'enterprisePortalAuditEvents',
       'enterprisePortalApplications',
@@ -314,7 +343,8 @@ describe('WeKnora D1 portal APIs', () => {
     expect(tested.status).toBe(200);
     const payload = (await tested.json()) as {
       data: {
-        checks: { category: string; verdict: string }[];
+        checkId: string;
+        checks: { category: string; verdict: string; reasonCode?: string }[];
         healthy?: boolean;
         ok?: boolean;
         overallHealthy?: boolean;
@@ -351,6 +381,8 @@ describe('WeKnora D1 portal APIs', () => {
     expect(snapshot.status).toBe(200);
     const stored = (await snapshot.json()) as {
       data: {
+        checkId: string;
+        currentness: string;
         unknownTreatedAsNotPassed: true;
         healthy?: boolean;
         checks: { category: string; verdict: string }[];
@@ -359,6 +391,20 @@ describe('WeKnora D1 portal APIs', () => {
     expect(stored.data.unknownTreatedAsNotPassed).toBe(true);
     expect(stored.data.healthy).toBeUndefined();
     expect(stored.data.checks).toHaveLength(8);
+    expect(stored.data.checkId).toBe(payload.data.checkId);
+    expect(stored.data.currentness).toBe('current');
+    expect(stored.data.checks.map((check) => check.category)).toEqual(
+      payload.data.checks.map((check) => check.category),
+    );
+    const version = payload.data.checks.find(
+      (check) => check.category === 'version',
+    );
+    expect(version?.verdict).toBe('passed');
+    const models = payload.data.checks.find(
+      (check) => check.category === 'modelsAgents',
+    );
+    expect(models?.verdict).toBe('notConfigured');
+    expect(models?.reasonCode).toBe('TENANT_CONTEXT_MISSING');
   });
 
   it('blocks remote writes when management is disabled and freezes on deployment identity drift', async () => {
@@ -483,5 +529,231 @@ describe('WeKnora D1 portal APIs', () => {
     expect(() =>
       harness.services.weknora.assertRemoteWriteAllowed(instance, app),
     ).toThrowError(/frozen/i);
+    const confirmSame = await send(
+      'PUT',
+      '/weknora/applications/weknora/instanceConfig',
+      {
+        expectedVersion: 'v0.9.0',
+        revision: 1,
+        confirmSameDeployment: true,
+      },
+    );
+    expect(confirmSame.status).toBe(400);
+    const confirmSameBody = (await confirmSame.json()) as {
+      error: { reason: string };
+    };
+    expect(confirmSameBody.error.reason).toBe(
+      'WEKNORA_CONFIRM_IDENTITY_REQUIRED',
+    );
+    const afterIgnored = await send(
+      'GET',
+      '/weknora/applications/weknora/instanceConfig',
+    );
+    const afterIgnoredBody = (await afterIgnored.json()) as {
+      data: { writeFrozen: boolean; revision: number };
+    };
+    expect(afterIgnoredBody.data.writeFrozen).toBe(true);
+    expect(afterIgnoredBody.data.revision).toBe(1);
+  });
+
+  it('rejects a stale revision with 409 and preserves omitted credential refs (isolation)', async () => {
+    await seedCatalog();
+    granted.add(`${SETTINGS_WEKNORA}:view`);
+    granted.add(`${SETTINGS_WEKNORA}:connectionConfig`);
+    const saved = await send(
+      'PUT',
+      '/weknora/applications/weknora/instanceConfig',
+      {
+        deploymentKey: 'wk-prod',
+        apiBaseUrl: 'https://wk.example.com',
+        managementEnabled: false,
+        platformApiKeyRef: 'WEKNORA_PLATFORM_API_KEY',
+        systemAdminCredentialRef: 'weknora-sysadmin',
+      },
+    );
+    expect(saved.status).toBe(200);
+    const first = (await saved.json()) as { data: { revision: number } };
+    const [winner, loser] = await Promise.all([
+      send('PUT', '/weknora/applications/weknora/instanceConfig', {
+        expectedVersion: 'v0.9.1',
+        revision: first.data.revision,
+      }),
+      send('PUT', '/weknora/applications/weknora/instanceConfig', {
+        expectedVersion: 'v0.9.2',
+        revision: first.data.revision,
+      }),
+    ]);
+    const statuses = [winner.status, loser.status].sort();
+    expect(statuses).toEqual([200, 409]);
+    const conflict = winner.status === 409 ? winner : loser;
+    const conflictBody = (await conflict.json()) as {
+      error: { reason: string };
+    };
+    expect(conflictBody.error.reason).toBe('STALE_PREVIEW');
+    const latest = await send(
+      'GET',
+      '/weknora/applications/weknora/instanceConfig',
+    );
+    const latestBody = (await latest.json()) as {
+      data: {
+        revision: number;
+        platformApiKeyRef: string | null;
+        systemAdminCredentialRef: string | null;
+        expectedVersion: string;
+      };
+    };
+    expect(latestBody.data.revision).toBe(2);
+    expect(latestBody.data.platformApiKeyRef).toBe('WEKNORA_PLATFORM_API_KEY');
+    expect(latestBody.data.systemAdminCredentialRef).toBe('weknora-sysadmin');
+  });
+
+  it('occupies confirmed and candidate URLs, confirms identity, and disables writes locally (isolation)', async () => {
+    await seedCatalog('weknora-a', 'WeKnora A');
+    await seedCatalog('weknora-b', 'WeKnora B');
+    granted.add(`${SETTINGS_WEKNORA}:view`);
+    granted.add(`${SETTINGS_WEKNORA}:connectionConfig`);
+    const created = await send(
+      'PUT',
+      '/weknora/applications/weknora-a/instanceConfig',
+      {
+        deploymentKey: 'wk-prod',
+        apiBaseUrl: 'https://wk.example.com/api/v1',
+        managementEnabled: true,
+        platformApiKeyRef: 'WEKNORA_PLATFORM_API_KEY',
+      },
+    );
+    expect(created.status).toBe(200);
+    const createdBody = (await created.json()) as {
+      data: {
+        instanceId: string;
+        revision: number;
+        apiBaseUrl: string;
+        managementEnabled: boolean;
+        writeFrozen: boolean;
+        confirmedIdentity: { fingerprint: string } | null;
+        candidateIdentity: { fingerprint: string } | null;
+      };
+    };
+    expect(createdBody.data.apiBaseUrl).toBe('https://wk.example.com');
+    expect(createdBody.data.writeFrozen).toBe(false);
+    const moved = await send(
+      'PUT',
+      '/weknora/applications/weknora-a/instanceConfig',
+      {
+        apiBaseUrl: 'https://wk.example.com/team-b',
+        revision: createdBody.data.revision,
+      },
+    );
+    expect(moved.status).toBe(200);
+    const movedBody = (await moved.json()) as {
+      data: {
+        revision: number;
+        writeFrozen: boolean;
+        freezeReason: string;
+        managementEnabled: boolean;
+        confirmedIdentity: { fingerprint: string };
+        candidateIdentity: { fingerprint: string };
+      };
+    };
+    expect(movedBody.data.writeFrozen).toBe(true);
+    expect(movedBody.data.freezeReason).toBe('DEPLOYMENT_IDENTITY_DRIFT');
+    expect(movedBody.data.managementEnabled).toBe(true);
+    const occupyOld = await send(
+      'PUT',
+      '/weknora/applications/weknora-b/instanceConfig',
+      {
+        deploymentKey: 'wk-other',
+        apiBaseUrl: 'https://wk.example.com',
+        managementEnabled: false,
+      },
+    );
+    expect(occupyOld.status).toBe(409);
+    const occupyNew = await send(
+      'PUT',
+      '/weknora/applications/weknora-b/instanceConfig',
+      {
+        deploymentKey: 'wk-other',
+        apiBaseUrl: 'https://wk.example.com/team-b',
+        managementEnabled: false,
+      },
+    );
+    expect(occupyNew.status).toBe(409);
+    const disabledWhileFrozen = await send(
+      'POST',
+      `/weknora/instances/${createdBody.data.instanceId}/disableManagement`,
+      { revision: movedBody.data.revision, reason: 'Local rollback.' },
+    );
+    expect(disabledWhileFrozen.status).toBe(200);
+    const disabledBody = (await disabledWhileFrozen.json()) as {
+      data: { managementEnabled: false; changed: boolean; revision: number };
+    };
+    expect(disabledBody.data.managementEnabled).toBe(false);
+    expect(disabledBody.data.changed).toBe(true);
+    const confirmed = await send(
+      'POST',
+      `/weknora/instances/${createdBody.data.instanceId}/confirmIdentity`,
+      {
+        revision: disabledBody.data.revision,
+        expectedIdentityFingerprint:
+          movedBody.data.confirmedIdentity.fingerprint,
+        candidateIdentityFingerprint:
+          movedBody.data.candidateIdentity.fingerprint,
+        reason: 'Same logical deployment after mount-path change.',
+        evidenceSummary: 'Administrator compared normalized targets.',
+      },
+    );
+    expect(confirmed.status).toBe(200);
+    const confirmedBody = (await confirmed.json()) as {
+      data: {
+        writeFrozen: boolean;
+        managementEnabled: boolean;
+      };
+    };
+    expect(confirmedBody.data.writeFrozen).toBe(false);
+    expect(confirmedBody.data.managementEnabled).toBe(false);
+  });
+
+  it('sends X-Tenant-ID for space-level reads and does not auto-pick a catalog tenant (isolation)', async () => {
+    await seedCatalog();
+    granted.add(`${SETTINGS_WEKNORA}:view`);
+    granted.add(`${SETTINGS_WEKNORA}:connectionConfig`);
+    const saved = await send(
+      'PUT',
+      '/weknora/applications/weknora/instanceConfig',
+      {
+        deploymentKey: 'wk-prod',
+        apiBaseUrl: 'https://wk.example.com',
+        managementEnabled: false,
+        platformApiKeyRef: 'WEKNORA_PLATFORM_API_KEY',
+        probeTenantId: '42',
+      },
+    );
+    expect(saved.status).toBe(200);
+    const tested = await send(
+      'POST',
+      '/weknora/applications/weknora/testConnection',
+    );
+    expect(tested.status).toBe(200);
+    const payload = (await tested.json()) as {
+      data: {
+        checks: {
+          category: string;
+          verdict: string;
+          probeTenantId?: string | null;
+        }[];
+      };
+    };
+    expect(
+      payload.data.checks.find((check) => check.category === 'modelsAgents')
+        ?.verdict,
+    ).toBe('passed');
+    expect(
+      (fetchImpl as typeof fetch & { tenantHeaders: string[] }).tenantHeaders,
+    ).toContain('42');
+    expect(
+      (
+        fetchImpl as typeof fetch & { tenantHeaders: string[] }
+      ).tenantHeaders.every((id) => id === '42'),
+    ).toBe(true);
   });
 });

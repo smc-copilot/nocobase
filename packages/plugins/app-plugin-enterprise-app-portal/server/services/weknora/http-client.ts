@@ -1,4 +1,5 @@
 import { portalError } from '../../errors.js';
+import { extractNativeLoginToken } from './native-contracts.js';
 import { redactText, redactUnknown } from './redact.js';
 import type {
   WeKnoraPrincipalKind,
@@ -11,6 +12,20 @@ export interface WeKnoraHttpResult {
   readonly body: unknown;
 }
 
+export interface WeKnoraOutboundRequest {
+  readonly url: URL;
+  readonly method: 'GET' | 'POST';
+  readonly path: string;
+  readonly sendsCredentials: boolean;
+  readonly tenantId?: string;
+  readonly principalKind: WeKnoraPrincipalKind;
+  readonly credentialRef: string;
+}
+
+export interface WeKnoraOutboundGate {
+  beforeRequest(request: WeKnoraOutboundRequest): Promise<void> | void;
+}
+
 interface RequestOptions {
   readonly method: 'GET' | 'POST';
   readonly path: string;
@@ -18,6 +33,7 @@ interface RequestOptions {
   readonly json?: unknown;
   readonly tenantId?: string;
   readonly allowNotFound?: boolean;
+  readonly captureLoginToken?: boolean;
 }
 
 const WRITE_PATHS = [
@@ -32,22 +48,25 @@ const WRITE_PATHS = [
 
 /**
  * Server-side WeKnora management client for one principal.
- * Platform key, system-admin session, and tenant operator identities are
- * never mixed on the same instance. Redirects are not followed. Credentials
- * are never forwarded to another host.
+ * Platform keys use X-API-Key. User sessions use Bearer access tokens stored
+ * only in this instance. Redirects are not followed. Credentials are never
+ * forwarded to another host.
  */
 export class WeKnoraManagementClient {
   private sessionToken: string | undefined;
   private readonly kind: WeKnoraPrincipalKind;
   private readonly expectedOrigin: URL;
+  private readonly gate: WeKnoraOutboundGate | undefined;
 
   public constructor(
     private readonly baseUrl: string,
     private readonly principal: WeKnoraResolvedPrincipal,
     private readonly fetchImpl: typeof fetch,
     private readonly timeoutMs: number,
+    options: { readonly gate?: WeKnoraOutboundGate } = {},
   ) {
     this.kind = principal.kind;
+    this.gate = options.gate;
     this.expectedOrigin = new URL(
       this.baseUrl.endsWith('/') ? this.baseUrl : `${this.baseUrl}/`,
     );
@@ -55,6 +74,10 @@ export class WeKnoraManagementClient {
 
   public principalKind(): WeKnoraPrincipalKind {
     return this.kind;
+  }
+
+  public credentialRef(): string {
+    return this.principal.ref;
   }
 
   public async get(
@@ -73,18 +96,10 @@ export class WeKnoraManagementClient {
         'System-admin login requires a system-admin session principal.',
       );
     }
-    const result = await this.request({
-      method: 'POST',
-      path: '/auth/login',
-      json: {
-        email: this.principal.email,
-        password: this.principal.password,
-      },
-    });
-    const token = readToken(result.body);
-    if (!token) return false;
-    this.sessionToken = token;
-    return true;
+    return this.loginWithPassword(
+      this.principal.email,
+      this.principal.password,
+    );
   }
 
   public async loginTenantOperator(): Promise<boolean> {
@@ -100,18 +115,10 @@ export class WeKnoraManagementClient {
       return true;
     }
     if (!this.principal.email || !this.principal.password) return false;
-    const result = await this.request({
-      method: 'POST',
-      path: '/auth/login',
-      json: {
-        email: this.principal.email,
-        password: this.principal.password,
-      },
-    });
-    const token = readToken(result.body);
-    if (!token) return false;
-    this.sessionToken = token;
-    return true;
+    return this.loginWithPassword(
+      this.principal.email,
+      this.principal.password,
+    );
   }
 
   public isWritePath(path: string): boolean {
@@ -121,8 +128,24 @@ export class WeKnoraManagementClient {
         normalized === entry ||
         normalized.startsWith(`${entry}/`) ||
         normalized.includes('/shares') ||
+        normalized.includes('/debug') ||
         normalized.endsWith('/invite') ||
         normalized.endsWith('/create'),
+    );
+  }
+
+  private async loginWithPassword(
+    email: string,
+    password: string,
+  ): Promise<boolean> {
+    const result = await this.request({
+      method: 'POST',
+      path: '/auth/login',
+      json: { email, password },
+      captureLoginToken: true,
+    });
+    return (
+      Boolean(this.sessionToken) && result.status >= 200 && result.status < 300
     );
   }
 
@@ -131,19 +154,30 @@ export class WeKnoraManagementClient {
       throw portalError(
         'FAILED_PRECONDITION',
         'WEKNORA_WRITE_NOT_ALLOWED_IN_CHECK',
-        'Connection checks must not create users, spaces, models, or shares.',
+        'Connection checks must not create or modify business resources.',
       );
     }
     const headers: Record<string, string> = { accept: 'application/json' };
     if (options.json !== undefined)
       headers['content-type'] = 'application/json';
-    this.applyAuth(headers, options.path);
-    if (options.tenantId && this.kind === 'platformKey') {
-      headers['X-Tenant-ID'] = options.tenantId;
-    } else if (options.tenantId && this.kind !== 'platformKey') {
+    const sendsCredentials = this.applyAuth(headers, options.path);
+    if (options.tenantId) {
       headers['X-Tenant-ID'] = options.tenantId;
     }
     const url = this.resolve(options.path, options.query);
+    if (this.gate) {
+      await this.gate.beforeRequest({
+        url,
+        method: options.method,
+        path: options.path,
+        sendsCredentials:
+          sendsCredentials ||
+          options.path.replace(/^\/+/u, '') === 'auth/login',
+        tenantId: options.tenantId,
+        principalKind: this.kind,
+        credentialRef: this.principal.ref,
+      });
+    }
     let response: Response;
     try {
       response = await this.fetchImpl(url.toString(), {
@@ -165,29 +199,36 @@ export class WeKnoraManagementClient {
         'WeKnora redirected the request. Redirects are not followed.',
       );
     }
-    const payload = await this.readBody(response);
+    const raw = await this.readRawBody(response);
+    if (options.captureLoginToken) {
+      const token = extractNativeLoginToken(response.status, raw);
+      this.sessionToken = token;
+    }
     if (options.allowNotFound && response.status === 404) {
       return { status: 404, headers: headerMap(response), body: null };
     }
     return {
       status: response.status,
       headers: headerMap(response),
-      body: payload,
+      body: redactUnknown(raw),
     };
   }
 
-  private applyAuth(headers: Record<string, string>, path: string): void {
+  private applyAuth(headers: Record<string, string>, path: string): boolean {
     const normalized = normalizeApiPath(path);
-    if (normalized === '/auth/login') return;
+    if (normalized === '/auth/login') return false;
     if (this.kind === 'platformKey' && this.principal.kind === 'platformKey') {
       if (this.principal.token) {
-        headers.authorization = `Bearer ${this.principal.token}`;
+        headers['X-API-Key'] = this.principal.token;
+        return true;
       }
-      return;
+      return false;
     }
     if (this.sessionToken) {
       headers.authorization = `Bearer ${this.sessionToken}`;
+      return true;
     }
+    return false;
   }
 
   private resolve(
@@ -211,13 +252,13 @@ export class WeKnoraManagementClient {
     return url;
   }
 
-  private async readBody(response: Response): Promise<unknown> {
+  private async readRawBody(response: Response): Promise<unknown> {
     const text = await response.text();
     if (!text) return null;
     try {
-      return redactUnknown(JSON.parse(text));
+      return JSON.parse(text) as unknown;
     } catch {
-      return redactText(text);
+      return text;
     }
   }
 
@@ -249,27 +290,6 @@ function headerMap(response: Response): Record<string, string> {
     headers[key.toLowerCase()] = value;
   });
   return headers;
-}
-
-function readToken(body: unknown): string | undefined {
-  const record = asRecord(body);
-  if (!record) return undefined;
-  const nested = asRecord(record.data) ?? record;
-  const token =
-    readString(nested.token) ??
-    readString(nested.access_token) ??
-    readString(nested.accessToken);
-  return token || undefined;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function readString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
 function normalizeApiPath(path: string): string {

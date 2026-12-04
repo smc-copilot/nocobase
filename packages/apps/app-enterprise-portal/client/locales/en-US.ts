@@ -341,10 +341,44 @@ const enUS = {
       'No catalog application has appType=weknora. Create the catalog record first.',
     portalWeknoraSelectApplication: 'Select a WeKnora application.',
     portalWeknoraReadOnly:
-      'You can view instance configuration. Saving and connection tests require connection-config permission.',
+      'You can view instance configuration. Saving, connection checks, identity confirmation, and local disable require connection-config permission.',
     portalWeknoraFrozen: 'Management writes are frozen',
     portalWeknoraFrozenHint:
       'Catalog app type, Casdoor mapping, or deployment identity drifted ({{reason}}). Confirm the same logical instance before writing again. Casdoor grants and app launch are unchanged.',
+    portalWeknoraProbeTenant: 'Probe space ID',
+    portalWeknoraProbeTenantHint:
+      'Opaque WeKnora space id used for space-level read checks. Leave empty to skip those checks. The first catalog space is never auto-selected.',
+    portalWeknoraSavedTarget:
+      'Saved target {{url}}, revision {{revision}}, probe space {{space}}.',
+    portalWeknoraNotSaved: 'not saved',
+    portalWeknoraNoProbeSpace: 'not configured',
+    portalWeknoraSaveBeforeCheck:
+      'Save the draft before running checks. Checks use the saved target, not unsaved edits.',
+    portalWeknoraConflict: 'The saved configuration changed',
+    portalWeknoraConflictHint:
+      'Your draft was kept. Current saved revision is {{revision}}. Reload the latest configuration, compare, and save again.',
+    portalWeknoraReloadLatest: 'Load latest configuration',
+    portalWeknoraConfirm: 'Confirm same deployment',
+    portalWeknoraConfirmTitle: 'Confirm this is the same logical deployment',
+    portalWeknoraConfirmHint:
+      'This updates the local confirmed identity only. It does not enable management writes, change Casdoor, or create remote business resources.',
+    portalWeknoraConfirmReason:
+      'Administrator confirmed the same logical deployment.',
+    portalWeknoraConfirmEvidence:
+      'Administrator compared the catalog mapping, normalized management target, and approved credential references.',
+    portalWeknoraConfirmDone: 'Identity confirmed locally',
+    portalWeknoraConfirmFailed: 'Unable to confirm WeKnora identity.',
+    portalWeknoraDisable: 'Disable management writes',
+    portalWeknoraDisableTitle: 'Disable management writes locally',
+    portalWeknoraDisableHint:
+      'This only sets managementEnabled=false. It does not query DNS, call WeKnora, resolve secrets, or delete remote resources. Read-only checks may still run when identity and outbound policy allow.',
+    portalWeknoraDisableReason:
+      'Administrator disabled management writes locally.',
+    portalWeknoraDisableDone: 'Management writes disabled locally',
+    portalWeknoraDisableFailed: 'Unable to disable WeKnora management writes.',
+    portalWeknoraWritePending: 'Write access pending execution verification',
+    portalWeknoraCurrentness:
+      'Evidence currentness: {{currentness}}. Checked at {{checkedAt}}.',
     portalWeknoraDeploymentKey: 'Deployment key',
     portalWeknoraExpectedVersion: 'Expected version',
     portalWeknoraApiBaseUrl: 'Management API base URL',
@@ -365,7 +399,7 @@ const enUS = {
       'The API returned an overall healthy flag, which this module must not display.',
     portalWeknoraChecks: 'Capability checks',
     portalWeknoraChecksHint:
-      'Results are listed by category. There is no overall healthy status. Unknown RBAC is not isolation in effect.',
+      'Results are listed by category. A read pass is not a write proof. There is no overall healthy status. Unknown RBAC is not isolation in effect. Checks may log in for native reads and do not create or modify business resources.',
     portalWeknoraCheckCategory: 'Capability',
     portalWeknoraCheckVerdict: 'Result',
     portalWeknoraCheckSummary: 'Evidence',
@@ -381,7 +415,7 @@ const enUS = {
       sharing: 'Sharing',
     },
     portalWeknoraVerdict: {
-      passed: 'Passed',
+      passed: 'Read passed',
       failed: 'Failed',
       unknown: 'Unknown (not passed)',
       notConfigured: 'Not configured',

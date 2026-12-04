@@ -47,6 +47,97 @@ describe('WeKnora multi-principal HTTP client (isolation)', () => {
     });
   });
 
+  it('sends platform API keys as X-API-Key and never as Bearer (isolation)', async () => {
+    const headers: Record<string, string>[] = [];
+    const client = new WeKnoraManagementClient(
+      'https://wk.example.com',
+      {
+        kind: 'platformKey',
+        ref: 'WEKNORA_PLATFORM_API_KEY',
+        token: 'secret-token',
+      },
+      (async (_input, init) => {
+        headers.push(Object.fromEntries(new Headers(init?.headers)));
+        return Response.json({ success: true, data: { items: [] } });
+      }) as typeof fetch,
+      15_000,
+    );
+    await client.get('/tenants/all');
+    expect(headers[0]?.['x-api-key'] ?? headers[0]?.['X-API-Key']).toBe(
+      'secret-token',
+    );
+    expect(headers[0]?.authorization).toBeUndefined();
+  });
+
+  it('keeps the raw login token in private memory and does not send [redacted]', async () => {
+    const authorizations: string[] = [];
+    const client = new WeKnoraManagementClient(
+      'https://wk.example.com',
+      {
+        kind: 'systemAdminSession',
+        ref: 'weknora-sysadmin',
+        email: 'admin@example.com',
+        password: 'secret',
+      },
+      (async (input, init) => {
+        const url = String(input);
+        const headers = Object.fromEntries(new Headers(init?.headers));
+        if (url.endsWith('/auth/login')) {
+          return Response.json({
+            success: true,
+            token: 'real-access-token',
+          });
+        }
+        authorizations.push(headers.authorization ?? '');
+        return Response.json({ users: [] });
+      }) as typeof fetch,
+      15_000,
+    );
+    await expect(client.loginSystemAdmin()).resolves.toBe(true);
+    await client.get('/system/admin/users');
+    expect(authorizations).toEqual(['Bearer real-access-token']);
+  });
+
+  it('does not share mutable default headers across principals', async () => {
+    const seen: { ref: string; apiKey?: string; authorization?: string }[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = Object.fromEntries(new Headers(init?.headers));
+      seen.push({
+        ref: String(input),
+        apiKey: headers['x-api-key'] ?? headers['X-API-Key'],
+        authorization: headers.authorization,
+      });
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+    const platform = new WeKnoraManagementClient(
+      'https://wk.example.com',
+      {
+        kind: 'platformKey',
+        ref: 'WEKNORA_PLATFORM_API_KEY',
+        token: 'platform-secret',
+      },
+      fetchImpl,
+      15_000,
+    );
+    const admin = new WeKnoraManagementClient(
+      'https://wk.example.com',
+      {
+        kind: 'systemAdminSession',
+        ref: 'weknora-sysadmin',
+        email: 'admin@example.com',
+        password: 'secret',
+      },
+      fetchImpl,
+      15_000,
+    );
+    await platform.get('/tenants/all');
+    await admin.get('/system/admin/users');
+    expect(seen[0]?.apiKey).toBe('platform-secret');
+    expect(seen[0]?.authorization).toBeUndefined();
+    expect(seen[1]?.apiKey).toBeUndefined();
+    expect(seen[1]?.authorization).toBeUndefined();
+  });
+
   it('classifies user, space, model, and share creates as write paths', () => {
     const client = new WeKnoraManagementClient(
       'https://wk.example.com',

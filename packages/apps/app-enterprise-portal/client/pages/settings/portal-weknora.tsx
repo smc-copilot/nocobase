@@ -1,7 +1,14 @@
-import { useApiClient, useToaster } from '@nocobase/app-client';
+import { ApiClientError, useApiClient, useToaster } from '@nocobase/app-client';
 import { useCan } from '@nocobase/app-plugin-authorization/client';
 import { useTranslation } from '@nocobase/i18n/client';
-import { useMemo, useState, type ReactElement } from 'react';
+import {
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
+import { useSearchParams } from 'react-router';
 
 import { Alert, AlertDescription, AlertTitle } from '#components/ui/alert';
 import { Badge } from '#components/ui/badge';
@@ -25,8 +32,8 @@ import {
   TableRow,
 } from '#components/ui/table';
 
-import { SettingsError, SettingsLoading } from './shared.js';
-import { useSettingsData } from './hooks.js';
+import { ConfirmAction, SettingsError, SettingsLoading } from './shared.js';
+import { useSettingsData, useSettingsLeave } from './hooks.js';
 import { SettingsModulePage } from './settings-module-page.js';
 import {
   WEKNORA_CAPABILITY_CATEGORIES,
@@ -35,14 +42,18 @@ import {
   draftFromConfig,
   emptyWeKnoraDraft,
   hasOverallHealthyFlag,
+  isDraftDirty,
   readApplications,
   verdictLabelKey,
   weknoraApplicationsPath,
   weknoraCapabilitiesPath,
+  weknoraConfirmIdentityPath,
+  weknoraDisableManagementPath,
   weknoraInstanceConfigPath,
   weknoraTestConnectionPath,
   type WeKnoraCapabilityCheck,
   type WeKnoraCapabilityReport,
+  type WeKnoraCapabilitiesSnapshot,
   type WeKnoraConfigDraft,
   type WeKnoraInstanceConfig,
 } from './portal-weknora-model.js';
@@ -51,6 +62,7 @@ const WEKNORA = {
   resource: { type: 'settings', id: 'enterpriseAppPortal.weknora' },
 } as const;
 const NONE = '__none__';
+const APP_PARAM = 'app';
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
@@ -60,14 +72,24 @@ export default function PortalWeknoraPage(): ReactElement {
   const { t } = useTranslation();
   const api = useApiClient();
   const toaster = useToaster();
+  const [search, setSearch] = useSearchParams();
   const canConfigure = useCan({
     ...WEKNORA,
     action: 'connectionConfig',
   }).can;
-  const [appCode, setAppCode] = useState('');
+  const [appCode, setAppCode] = useState(() => search.get(APP_PARAM) ?? '');
+  const generationRef = useRef(0);
   const [edited, setEdited] = useState<WeKnoraConfigDraft | null>(null);
-  const [checks, setChecks] = useState<readonly WeKnoraCapabilityCheck[]>([]);
+  const [checksByApp, setChecksByApp] = useState<
+    Record<string, readonly WeKnoraCapabilityCheck[]>
+  >({});
   const [busy, setBusy] = useState<string>();
+  const [conflict, setConflict] = useState<{
+    readonly appCode: string;
+    readonly message: string;
+  } | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [disableOpen, setDisableOpen] = useState(false);
 
   const applicationsQuery = useSettingsData<{ data: readonly unknown[] }>(
     weknoraApplicationsPath(),
@@ -84,41 +106,62 @@ export default function PortalWeknoraPage(): ReactElement {
       : `${weknoraApplicationsPath()}/_/instanceConfig`,
     { active: Boolean(appCode) },
   );
-  const config = configQuery.data?.data;
+  const config =
+    configQuery.data?.data && configQuery.data.data.appCode === appCode
+      ? configQuery.data.data
+      : undefined;
 
   const capabilitiesQuery = useSettingsData<{
-    data: { checks?: readonly WeKnoraCapabilityCheck[] };
+    data: WeKnoraCapabilitiesSnapshot;
   }>(
     appCode
       ? weknoraCapabilitiesPath(appCode)
       : `${weknoraApplicationsPath()}/_/capabilities`,
     { active: Boolean(appCode) },
   );
+  const capabilities =
+    capabilitiesQuery.data?.data && appCode
+      ? capabilitiesQuery.data.data
+      : undefined;
 
   const displayedChecks =
-    checks.length > 0 ? checks : (capabilitiesQuery.data?.data.checks ?? []);
+    (appCode && checksByApp[appCode]) || capabilities?.checks || [];
   const draft =
     edited ??
     (config && config.appCode === appCode
       ? draftFromConfig(config)
       : emptyWeKnoraDraft);
+  const dirty = isDraftDirty(draft, config);
+  useSettingsLeave(dirty, Boolean(busy));
 
   function selectApplication(next: string): void {
+    if (next === appCode) return;
+    generationRef.current += 1;
     setAppCode(next);
-    setChecks([]);
     setEdited(null);
+    setConflict(null);
+    setConfirmOpen(false);
+    setDisableOpen(false);
+    const params = new URLSearchParams(search);
+    if (next) params.set(APP_PARAM, next);
+    else params.delete(APP_PARAM);
+    setSearch(params, { replace: true });
   }
 
   async function save(): Promise<void> {
     if (!appCode) return;
+    const gen = generationRef.current;
+    const code = appCode;
     setBusy('save');
     try {
       await api.request<{ data: WeKnoraInstanceConfig }>({
-        path: weknoraInstanceConfigPath(appCode),
+        path: weknoraInstanceConfigPath(code),
         method: 'PUT',
-        json: buildInstanceConfigBody(draft, config?.revision ?? null),
+        json: buildInstanceConfigBody(draft, config),
       });
+      if (generationRef.current !== gen) return;
       setEdited(null);
+      setConflict(null);
       toaster.show({
         type: 'success',
         title: t('settings.portalWeknoraConfigSaved'),
@@ -126,24 +169,39 @@ export default function PortalWeknoraPage(): ReactElement {
       applicationsQuery.reload();
       configQuery.reload();
     } catch (error) {
+      if (generationRef.current !== gen) return;
+      if (error instanceof ApiClientError && error.status === 409) {
+        setConflict({
+          appCode: code,
+          message: error.message,
+        });
+        toaster.show({
+          type: 'error',
+          title: t('settings.portalWeknoraConflict'),
+        });
+        return;
+      }
       toaster.show({
         type: 'error',
         title: errorMessage(error, t('settings.portalWeknoraConfigFailed')),
       });
     } finally {
-      setBusy(undefined);
+      if (generationRef.current === gen) setBusy(undefined);
     }
   }
 
   async function testConnection(): Promise<void> {
-    if (!appCode) return;
+    if (!appCode || dirty) return;
+    const gen = generationRef.current;
+    const code = appCode;
     setBusy('test');
     try {
       const result = await api.request<{ data: WeKnoraCapabilityReport }>({
-        path: weknoraTestConnectionPath(appCode),
+        path: weknoraTestConnectionPath(code),
         method: 'POST',
-        json: {},
+        json: config?.revision ? { revision: config.revision } : {},
       });
+      if (generationRef.current !== gen) return;
       if (hasOverallHealthyFlag(result.data)) {
         toaster.show({
           type: 'error',
@@ -151,20 +209,97 @@ export default function PortalWeknoraPage(): ReactElement {
         });
         return;
       }
-      setChecks(result.data.checks);
+      setChecksByApp((current) => ({ ...current, [code]: result.data.checks }));
       toaster.show({
         type: 'success',
         title: t('settings.portalWeknoraCheckDone'),
       });
       capabilitiesQuery.reload();
     } catch (error) {
+      if (generationRef.current !== gen) return;
       toaster.show({
         type: 'error',
         title: errorMessage(error, t('settings.portalWeknoraCheckFailed')),
       });
     } finally {
-      setBusy(undefined);
+      if (generationRef.current === gen) setBusy(undefined);
     }
+  }
+
+  async function confirmIdentity(): Promise<void> {
+    if (!config?.instanceId) return;
+    const gen = generationRef.current;
+    setBusy('confirm');
+    try {
+      await api.request({
+        path: weknoraConfirmIdentityPath(config.instanceId),
+        method: 'POST',
+        json: {
+          revision: config.revision,
+          expectedIdentityFingerprint:
+            config.confirmedIdentity?.fingerprint ?? '',
+          candidateIdentityFingerprint:
+            config.candidateIdentity?.fingerprint ?? '',
+          reason: t('settings.portalWeknoraConfirmReason'),
+          evidenceSummary: t('settings.portalWeknoraConfirmEvidence'),
+        },
+      });
+      if (generationRef.current !== gen) return;
+      setConfirmOpen(false);
+      toaster.show({
+        type: 'success',
+        title: t('settings.portalWeknoraConfirmDone'),
+      });
+      applicationsQuery.reload();
+      configQuery.reload();
+      capabilitiesQuery.reload();
+    } catch (error) {
+      if (generationRef.current !== gen) return;
+      toaster.show({
+        type: 'error',
+        title: errorMessage(error, t('settings.portalWeknoraConfirmFailed')),
+      });
+    } finally {
+      if (generationRef.current === gen) setBusy(undefined);
+    }
+  }
+
+  async function disableManagement(): Promise<void> {
+    if (!config?.instanceId || config.revision == null) return;
+    const gen = generationRef.current;
+    setBusy('disable');
+    try {
+      await api.request({
+        path: weknoraDisableManagementPath(config.instanceId),
+        method: 'POST',
+        json: {
+          revision: config.revision,
+          reason: t('settings.portalWeknoraDisableReason'),
+        },
+      });
+      if (generationRef.current !== gen) return;
+      setDisableOpen(false);
+      toaster.show({
+        type: 'success',
+        title: t('settings.portalWeknoraDisableDone'),
+      });
+      applicationsQuery.reload();
+      configQuery.reload();
+    } catch (error) {
+      if (generationRef.current !== gen) return;
+      toaster.show({
+        type: 'error',
+        title: errorMessage(error, t('settings.portalWeknoraDisableFailed')),
+      });
+    } finally {
+      if (generationRef.current === gen) setBusy(undefined);
+    }
+  }
+
+  async function reloadLatest(): Promise<void> {
+    const gen = generationRef.current;
+    configQuery.reload();
+    if (generationRef.current === gen) setConflict(null);
   }
 
   return (
@@ -218,16 +353,41 @@ export default function PortalWeknoraPage(): ReactElement {
                 config={config}
                 configLoading={configQuery.loading}
                 configError={configQuery.error}
+                capabilities={capabilities}
+                capabilitiesError={capabilitiesQuery.error}
                 draft={draft}
+                dirty={dirty}
+                conflict={conflict?.appCode === appCode ? conflict : null}
                 setDraft={setEdited}
                 checks={displayedChecks}
                 onSave={() => void save()}
                 onTest={() => void testConnection()}
+                onReloadLatest={() => void reloadLatest()}
+                onConfirm={() => setConfirmOpen(true)}
+                onDisable={() => setDisableOpen(true)}
               />
             )}
           </section>
         </div>
       )}
+      <ConfirmAction
+        open={confirmOpen}
+        title={t('settings.portalWeknoraConfirmTitle')}
+        description={t('settings.portalWeknoraConfirmHint')}
+        confirmLabel={t('settings.portalWeknoraConfirm')}
+        busy={busy === 'confirm'}
+        onCancel={() => setConfirmOpen(false)}
+        onConfirm={() => void confirmIdentity()}
+      />
+      <ConfirmAction
+        open={disableOpen}
+        title={t('settings.portalWeknoraDisableTitle')}
+        description={t('settings.portalWeknoraDisableHint')}
+        confirmLabel={t('settings.portalWeknoraDisable')}
+        busy={busy === 'disable'}
+        onCancel={() => setDisableOpen(false)}
+        onConfirm={() => void disableManagement()}
+      />
     </SettingsModulePage>
   );
 }
@@ -240,11 +400,18 @@ function InstancePanel({
   config,
   configLoading,
   configError,
+  capabilities,
+  capabilitiesError,
   draft,
+  dirty,
+  conflict,
   setDraft,
   checks,
   onSave,
   onTest,
+  onReloadLatest,
+  onConfirm,
+  onDisable,
 }: {
   readonly t: (key: string, options?: Record<string, unknown>) => string;
   readonly canConfigure: boolean;
@@ -259,17 +426,26 @@ function InstancePanel({
   readonly config: WeKnoraInstanceConfig | undefined;
   readonly configLoading: boolean;
   readonly configError: unknown;
+  readonly capabilities: WeKnoraCapabilitiesSnapshot | undefined;
+  readonly capabilitiesError: unknown;
   readonly draft: WeKnoraConfigDraft;
+  readonly dirty: boolean;
+  readonly conflict: { readonly message: string } | null;
   readonly setDraft: (draft: WeKnoraConfigDraft) => void;
   readonly checks: readonly WeKnoraCapabilityCheck[];
   readonly onSave: () => void;
   readonly onTest: () => void;
+  readonly onReloadLatest: () => void;
+  readonly onConfirm: () => void;
+  readonly onDisable: () => void;
 }): ReactElement {
   const refs = config?.availableCredentialRefs;
   const frozen = config?.writeFrozen ?? selected.writeFrozen;
   const freezeReason = config?.freezeReason ?? selected.freezeReason;
   if (configError) return <SettingsError error={configError} />;
   if (configLoading && !config) return <SettingsLoading />;
+  const checkDisabled =
+    Boolean(busy) || dirty || (!selected.adopted && !config?.instanceId);
   return (
     <div className='space-y-4'>
       {!canConfigure ? (
@@ -287,11 +463,29 @@ function InstancePanel({
           </AlertDescription>
         </Alert>
       ) : null}
+      {conflict ? (
+        <Alert variant='destructive'>
+          <AlertTitle>{t('settings.portalWeknoraConflict')}</AlertTitle>
+          <AlertDescription>
+            {t('settings.portalWeknoraConflictHint', {
+              revision: config?.revision ?? '-',
+            })}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      <p className='text-sm text-muted-foreground'>
+        {t('settings.portalWeknoraSavedTarget', {
+          url: config?.apiBaseUrl ?? t('settings.portalWeknoraNotSaved'),
+          revision: config?.revision ?? '-',
+          space:
+            config?.probeTenantId ?? t('settings.portalWeknoraNoProbeSpace'),
+        })}
+      </p>
       <div className='grid gap-3 sm:grid-cols-2'>
         <Field label={t('settings.portalWeknoraDeploymentKey')}>
           <Input
             value={draft.deploymentKey}
-            disabled={!canConfigure}
+            disabled={!canConfigure || Boolean(config?.instanceId)}
             autoComplete='off'
             onChange={(event) =>
               setDraft({ ...draft, deploymentKey: event.target.value })
@@ -320,6 +514,22 @@ function InstancePanel({
               setDraft({ ...draft, apiBaseUrl: event.target.value })
             }
           />
+        </Field>
+        <Field
+          label={t('settings.portalWeknoraProbeTenant')}
+          className='sm:col-span-2'
+        >
+          <Input
+            value={draft.probeTenantId}
+            disabled={!canConfigure}
+            autoComplete='off'
+            onChange={(event) =>
+              setDraft({ ...draft, probeTenantId: event.target.value })
+            }
+          />
+          <p className='mt-1 text-sm text-muted-foreground'>
+            {t('settings.portalWeknoraProbeTenantHint')}
+          </p>
         </Field>
         <RefSelect
           label={t('settings.portalWeknoraPlatformKeyRef')}
@@ -375,15 +585,41 @@ function InstancePanel({
           <Button onClick={onSave} disabled={Boolean(busy)}>
             {t('settings.portalWeknoraSave')}
           </Button>
-          <Button
-            variant='outline'
-            onClick={onTest}
-            disabled={
-              Boolean(busy) || (!selected.adopted && !config?.instanceId)
-            }
-          >
+          <Button variant='outline' onClick={onTest} disabled={checkDisabled}>
             {t('settings.portalWeknoraTestConnection')}
           </Button>
+          {dirty ? (
+            <p className='self-center text-sm text-muted-foreground'>
+              {t('settings.portalWeknoraSaveBeforeCheck')}
+            </p>
+          ) : null}
+          {conflict ? (
+            <Button
+              variant='outline'
+              onClick={onReloadLatest}
+              disabled={Boolean(busy)}
+            >
+              {t('settings.portalWeknoraReloadLatest')}
+            </Button>
+          ) : null}
+          {frozen && config?.instanceId ? (
+            <Button
+              variant='outline'
+              onClick={onConfirm}
+              disabled={Boolean(busy)}
+            >
+              {t('settings.portalWeknoraConfirm')}
+            </Button>
+          ) : null}
+          {config?.instanceId ? (
+            <Button
+              variant='outline'
+              onClick={onDisable}
+              disabled={Boolean(busy)}
+            >
+              {t('settings.portalWeknoraDisable')}
+            </Button>
+          ) : null}
         </div>
       ) : null}
       <div className='space-y-2'>
@@ -393,6 +629,16 @@ function InstancePanel({
         <p className='text-sm text-muted-foreground'>
           {t('settings.portalWeknoraChecksHint')}
         </p>
+        {capabilitiesError ? (
+          <SettingsError error={capabilitiesError} />
+        ) : (
+          <p className='text-sm text-muted-foreground'>
+            {t('settings.portalWeknoraCurrentness', {
+              currentness: capabilities?.currentness ?? 'absent',
+              checkedAt: capabilities?.checkedAt ?? '-',
+            })}
+          </p>
+        )}
         <Table>
           <TableHeader>
             <TableRow>
@@ -411,9 +657,25 @@ function InstancePanel({
                     <Badge variant='outline'>
                       {t(verdictLabelKey(check?.verdict ?? 'unknown'))}
                     </Badge>
+                    {check?.writeAccess === 'pendingExecutionVerification' ? (
+                      <span className='mt-1 block text-xs text-muted-foreground'>
+                        {t('settings.portalWeknoraWritePending')}
+                      </span>
+                    ) : null}
                   </TableCell>
                   <TableCell className='text-sm text-muted-foreground'>
                     {check?.summary ?? t('settings.portalWeknoraCheckPending')}
+                    {check?.reasonCode ? (
+                      <span className='mt-1 block text-xs'>
+                        {check.reasonCode}
+                      </span>
+                    ) : null}
+                    {check?.subItems?.map((sub) => (
+                      <span key={sub.id} className='mt-1 block text-xs'>
+                        {sub.id}: {t(verdictLabelKey(sub.verdict))} —{' '}
+                        {sub.summary}
+                      </span>
+                    ))}
                   </TableCell>
                 </TableRow>
               );
@@ -432,7 +694,7 @@ function Field({
 }: {
   readonly label: string;
   readonly className?: string;
-  readonly children: ReactElement;
+  readonly children: ReactNode;
 }): ReactElement {
   return (
     <div className={className}>
