@@ -4,7 +4,7 @@ PRD: PORTAL-WEKNORA-D1-FIX PRD V1.0 (2026-12-04).
 
 Starting SHA (reviewed D1 implementation / `feat/portal-weknora-d1-baseline` tip): `2f5dc92c27417702cf1fdd51cf7617e99adc292e`.
 
-Fix branch: `fix/portal-weknora-d1`. Fix HEAD is the tip of that branch after this delivery. Product baseline `develop/v3.0.2` at `4feba84a7137f8968297513d9e5d777c8e391086` was not modified, merged, force-pushed, or deployed.
+Fix branch: `fix/portal-weknora-d1`. Fix HEAD: `bd1178996cfdd96b8ece2b7144b5e001f05bd5da`. Product baseline `develop/v3.0.2` at `4feba84a7137f8968297513d9e5d777c8e391086` was not modified, merged, force-pushed, or deployed.
 
 This note is G1 (code and local isolation tests). It is not a live WeKnora v0.9.0 compatibility result (G2) and not a browser E2E result (G3). Isolation mocks must not be treated as live compatibility.
 
