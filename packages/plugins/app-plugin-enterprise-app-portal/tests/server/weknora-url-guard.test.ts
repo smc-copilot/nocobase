@@ -89,4 +89,29 @@ describe('WeKnora API URL guard', () => {
     );
     expect(formatWeKnoraApiBaseUrl(url)).toBe('https://wk.example.com');
   });
+
+  it('strips a single trailing /api/v1 and keeps distinct mount prefixes', async () => {
+    const root = await assertWeKnoraApiBaseUrl(
+      'https://wk.example.com/api/v1',
+      ALLOW,
+      { lookup: PUBLIC_LOOKUP },
+    );
+    const teamA = await assertWeKnoraApiBaseUrl(
+      'https://wk.example.com/team-a/api/v1',
+      ALLOW,
+      { lookup: PUBLIC_LOOKUP },
+    );
+    const teamB = await assertWeKnoraApiBaseUrl(
+      'https://wk.example.com/team-b',
+      ALLOW,
+      { lookup: PUBLIC_LOOKUP },
+    );
+    expect(formatWeKnoraApiBaseUrl(root)).toBe('https://wk.example.com');
+    expect(formatWeKnoraApiBaseUrl(teamA)).toBe(
+      'https://wk.example.com/team-a',
+    );
+    expect(formatWeKnoraApiBaseUrl(teamB)).toBe(
+      'https://wk.example.com/team-b',
+    );
+  });
 });

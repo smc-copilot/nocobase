@@ -256,6 +256,59 @@ describeMigration('enterprise_app_portal_202612030001_weknora_instances', {
   },
 });
 
+describeMigration('enterprise_app_portal_202612040001_weknora_d1_fix', {
+  sources: [
+    source(
+      '@superice/app-plugin-enterprise-app-portal',
+      '../../database/migrations',
+    ),
+  ],
+  up: async ({ expectCollection }) => {
+    await expectCollection('enterprisePortalWeKnoraInstances').toHaveField(
+      'probeTenantId',
+      { type: 'string', nullable: true, length: 32 },
+    );
+    await expectCollection('enterprisePortalWeKnoraInstances').toHaveField(
+      'confirmedIdentity',
+      { type: 'text', nullable: true },
+    );
+    await expectCollection('enterprisePortalWeKnoraInstances').toHaveField(
+      'identityNeedsConfirmation',
+      { type: 'boolean', nullable: false },
+    );
+    await expectCollection(
+      'enterprisePortalWeKnoraCapabilityChecks',
+    ).toHaveField('schemaVersion', { type: 'integer', nullable: true });
+    await expectCollection(
+      'enterprisePortalWeKnoraCapabilityChecks',
+    ).toHaveField('checkPayload', { type: 'text', nullable: true });
+    await expectCollection(
+      'enterprisePortalWeKnoraTargetOccupancy',
+    ).toHaveField('normalizedTarget', {
+      type: 'string',
+      nullable: false,
+      length: 512,
+    });
+    await expectCollection(
+      'enterprisePortalWeKnoraTargetOccupancy',
+    ).toHaveIndex(['normalizedTarget'], { unique: true });
+  },
+  down: async ({ expectCollection }) => {
+    await expectCollection(
+      'enterprisePortalWeKnoraTargetOccupancy',
+    ).not.toExist();
+    await expectCollection('enterprisePortalWeKnoraInstances').not.toHaveField(
+      'probeTenantId',
+    );
+    await expectCollection('enterprisePortalWeKnoraInstances').not.toHaveField(
+      'confirmedIdentity',
+    );
+    await expectCollection(
+      'enterprisePortalWeKnoraCapabilityChecks',
+    ).not.toHaveField('schemaVersion');
+  },
+});
+
 describeMigration('enterprise_app_portal_202611231200_route_tickets', {
   sources: [
     source(

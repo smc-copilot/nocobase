@@ -15,11 +15,17 @@ import { SETTINGS_WEKNORA } from '../config.js';
 import type { EnterprisePortalServices } from '../services/composition.js';
 import {
   AppCodeParam,
+  InstanceIdParam,
   WeKnoraApplicationSchema,
+  WeKnoraCapabilitiesQuery,
   WeKnoraCapabilitiesSchema,
   WeKnoraCapabilityReportSchema,
+  WeKnoraConfirmIdentityInput,
+  WeKnoraDisableManagementInput,
+  WeKnoraDisableManagementSchema,
   WeKnoraInstanceConfigInput,
   WeKnoraInstanceConfigSchema,
+  WeKnoraTestConnectionInput,
 } from './schemas.js';
 
 const tags = ['EnterpriseAppPortal'];
@@ -48,7 +54,7 @@ export function registerWeKnoraRoutes(
       summary: 'List catalog WeKnora applications and management state',
       operationId: 'enterpriseAppPortalListWeKnoraApplications',
       ...cliRoute(false),
-      description: `Requires \`${SETTINGS_WEKNORA}\` view. Adopts existing \`appType=weknora\` catalog records and does not copy a second catalog. Secrets are never returned.`,
+      description: `Requires \`${SETTINGS_WEKNORA}\` view. Adopts existing \`appType=weknora\` catalog records and keeps drifted managed instances visible. Secrets are never returned.`,
       responses: {
         200: listResponse(WeKnoraApplicationSchema),
         ...apiErrorResponses,
@@ -92,13 +98,13 @@ export function registerWeKnoraRoutes(
       summary: 'Save WeKnora management connection references and switch',
       operationId: 'enterpriseAppPortalUpdateWeKnoraInstanceConfig',
       ...cliRoute(false),
-      description: `Requires \`${SETTINGS_WEKNORA}\` connectionConfig. Stores approved credential reference names, never secret values. Duplicate normalized URLs or deployment keys are rejected. Catalog appType, Casdoor mapping, or deployment identity drift freezes writes.`,
+      description: `Requires \`${SETTINGS_WEKNORA}\` connectionConfig. Omitted fields keep current values on update. Ordinary save cannot confirm identity drift. Duplicate normalized URLs or deployment keys are rejected.`,
       responses: {
         200: dataResponse(WeKnoraInstanceConfigSchema),
         ...apiErrorResponses,
         400: apiErrorResponse(
           400,
-          'The application is not WeKnora, the URL is not allowlisted, or a credential reference is not approved (`APP_TYPE_NOT_SUPPORTED`, `WEKNORA_API_URL_NOT_ALLOWED`, `WEKNORA_CREDENTIAL_REF_NOT_ALLOWED`).',
+          'The application is not WeKnora, the URL is not allowlisted, a credential reference is not approved, or confirmSameDeployment was submitted (`APP_TYPE_NOT_SUPPORTED`, `WEKNORA_API_URL_NOT_ALLOWED`, `WEKNORA_CREDENTIAL_REF_NOT_ALLOWED`, `WEKNORA_CONFIRM_IDENTITY_REQUIRED`).',
         ),
         409: apiErrorResponse(
           409,
@@ -123,10 +129,11 @@ export function registerWeKnoraRoutes(
     connectionConfig,
     describeRoute({
       tags,
-      summary: 'Run side-effect-free WeKnora capability checks',
+      summary:
+        'Run WeKnora capability checks without creating business resources',
       operationId: 'enterpriseAppPortalTestWeKnoraConnection',
       ...cliRoute(false),
-      description: `Requires \`${SETTINGS_WEKNORA}\` connectionConfig. Returns per-category checks and never a single overall healthy flag. Does not create users, spaces, models, or shares. Credentials stay on the server.`,
+      description: `Requires \`${SETTINGS_WEKNORA}\` connectionConfig. Checks the saved configuration. Login creates a native auth session; the check does not create or modify business resources. Credentials stay on the server.`,
       responses: {
         200: dataResponse(WeKnoraCapabilityReportSchema),
         ...apiErrorResponses,
@@ -134,17 +141,24 @@ export function registerWeKnoraRoutes(
           400,
           'The management URL is forbidden (`WEKNORA_API_URL_NOT_ALLOWED`).',
         ),
+        409: apiErrorResponse(
+          409,
+          'The submitted revision does not match the saved configuration (`STALE_PREVIEW`).',
+        ),
         503: apiErrorResponse(
           503,
-          'WeKnora did not answer (`WEKNORA_INSTANCE_UNAVAILABLE`, `WEKNORA_API_TIMEOUT`, `WEKNORA_CREDENTIAL_UNAVAILABLE`).',
+          'WeKnora did not answer (`WEKNORA_INSTANCE_UNAVAILABLE`, `WEKNORA_API_TIMEOUT`).',
         ),
       },
     }),
     apiValidator('param', AppCodeParam),
     async (context) => {
+      const raw: unknown = await context.req.json().catch(() => ({}));
+      const input = WeKnoraTestConnectionInput.parse(raw ?? {});
       return context.json({
         data: await services().weknora.testConnection(
           context.req.valid('param').appCode,
+          input.revision,
         ),
       });
     },
@@ -158,17 +172,83 @@ export function registerWeKnoraRoutes(
       summary: 'Read the latest WeKnora capability snapshot',
       operationId: 'enterpriseAppPortalGetWeKnoraCapabilities',
       ...cliRoute(false),
-      description: `Requires \`${SETTINGS_WEKNORA}\` view. Unknown RBAC is not treated as isolation already in effect. No overall healthy flag is returned.`,
+      description: `Requires \`${SETTINGS_WEKNORA}\` view. Returns currentness and full redacted evidence. Unknown RBAC is not treated as isolation already in effect. No overall healthy flag is returned.`,
       responses: {
         200: dataResponse(WeKnoraCapabilitiesSchema),
         ...apiErrorResponses,
       },
     }),
     apiValidator('param', AppCodeParam),
+    apiValidator('query', WeKnoraCapabilitiesQuery),
     async (context) => {
       return context.json({
         data: await services().weknora.getCapabilities(
           context.req.valid('param').appCode,
+          context.req.valid('query').checkId,
+        ),
+      });
+    },
+  );
+
+  router.post(
+    '/weknora/instances/:instanceId/confirmIdentity',
+    connectionConfig,
+    describeRoute({
+      tags,
+      summary:
+        'Confirm that a drifted WeKnora instance is the same logical deployment',
+      operationId: 'enterpriseAppPortalConfirmWeKnoraIdentity',
+      ...cliRoute(false),
+      description: `Requires \`${SETTINGS_WEKNORA}\` connectionConfig. Local confirmation only. Does not enable management writes, write Casdoor data, or create remote business resources.`,
+      responses: {
+        200: dataResponse(WeKnoraInstanceConfigSchema),
+        ...apiErrorResponses,
+        400: apiErrorResponse(
+          400,
+          'The catalog is no longer WeKnora or the confirmation evidence is invalid.',
+        ),
+        409: apiErrorResponse(
+          409,
+          'The identity object or revision changed (`WEKNORA_IDENTITY_CHANGED`, `STALE_PREVIEW`).',
+        ),
+      },
+    }),
+    apiValidator('param', InstanceIdParam),
+    apiValidator('json', WeKnoraConfirmIdentityInput),
+    async (context) => {
+      return context.json({
+        data: await services().weknora.confirmIdentity(
+          context.req.valid('param').instanceId,
+          context.req.valid('json'),
+          options.identityOf(context).userId,
+        ),
+      });
+    },
+  );
+
+  router.post(
+    '/weknora/instances/:instanceId/disableManagement',
+    connectionConfig,
+    describeRoute({
+      tags,
+      summary: 'Disable WeKnora management writes locally',
+      operationId: 'enterpriseAppPortalDisableWeKnoraManagement',
+      ...cliRoute(false),
+      description: `Requires \`${SETTINGS_WEKNORA}\` connectionConfig. Sets managementEnabled=false without DNS, remote calls, or secret resolution. Does not roll back or delete remote resources.`,
+      responses: {
+        200: dataResponse(WeKnoraDisableManagementSchema),
+        ...apiErrorResponses,
+        409: apiErrorResponse(409, 'The revision is stale (`STALE_PREVIEW`).'),
+      },
+    }),
+    apiValidator('param', InstanceIdParam),
+    apiValidator('json', WeKnoraDisableManagementInput),
+    async (context) => {
+      return context.json({
+        data: await services().weknora.disableManagement(
+          context.req.valid('param').instanceId,
+          context.req.valid('json'),
+          options.identityOf(context).userId,
         ),
       });
     },

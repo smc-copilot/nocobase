@@ -206,6 +206,60 @@ export function resolveTenantOperator(
   };
 }
 
+export type CredentialResolveResult =
+  | { readonly ok: true; readonly principal: WeKnoraResolvedPrincipal }
+  | {
+      readonly ok: false;
+      readonly reasonCode: string;
+      readonly summary: string;
+    };
+
+export function tryResolvePlatformKey(
+  runtime: ResolvedWeKnoraRuntime,
+  env: Readonly<Record<string, string | undefined>>,
+  ref: string,
+): CredentialResolveResult {
+  return wrapResolve(() => resolvePlatformKey(runtime, env, ref));
+}
+
+export function tryResolveSystemAdmin(
+  runtime: ResolvedWeKnoraRuntime,
+  env: Readonly<Record<string, string | undefined>>,
+  ref: string,
+): CredentialResolveResult {
+  return wrapResolve(() => resolveSystemAdmin(runtime, env, ref));
+}
+
+export function tryResolveTenantOperator(
+  runtime: ResolvedWeKnoraRuntime,
+  env: Readonly<Record<string, string | undefined>>,
+  ref: string,
+): CredentialResolveResult {
+  return wrapResolve(() => resolveTenantOperator(runtime, env, ref));
+}
+
+function wrapResolve(
+  resolve: () => WeKnoraResolvedPrincipal,
+): CredentialResolveResult {
+  try {
+    return { ok: true, principal: resolve() };
+  } catch (error) {
+    const rawReason =
+      error && typeof error === 'object' && 'reason' in error
+        ? Reflect.get(error, 'reason')
+        : undefined;
+    const reason =
+      typeof rawReason === 'string'
+        ? rawReason
+        : 'WEKNORA_CREDENTIAL_UNAVAILABLE';
+    return {
+      ok: false,
+      reasonCode: reason,
+      summary: 'The credential reference could not be resolved.',
+    };
+  }
+}
+
 export function secretValuesOf(
   principal: WeKnoraResolvedPrincipal,
 ): readonly string[] {

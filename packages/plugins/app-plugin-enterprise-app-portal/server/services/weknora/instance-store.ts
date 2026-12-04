@@ -8,11 +8,19 @@ import {
   type WeKnoraAccountControlMode,
 } from '../../config.js';
 import { portalError } from '../../errors.js';
+import {
+  occupiedTargetsOf,
+  parseConfirmedIdentity,
+  type WeKnoraConfirmedIdentity,
+} from './identity.js';
 import { str, strOrNull, toBool, toDate } from '../values.js';
+import type { WeKnoraCapabilityCheckItem } from './capability-checks.js';
 
 export const WEKNORA_INSTANCES = 'enterprisePortalWeKnoraInstances';
 export const WEKNORA_CAPABILITY_CHECKS =
   'enterprisePortalWeKnoraCapabilityChecks';
+export const WEKNORA_TARGET_OCCUPANCY =
+  'enterprisePortalWeKnoraTargetOccupancy';
 
 export interface WeKnoraInstanceRecord {
   readonly id: string;
@@ -26,8 +34,12 @@ export interface WeKnoraInstanceRecord {
   readonly tenantOperatorCredentialRefs: readonly string[];
   readonly sourceTenantKeyRefs: readonly string[];
   readonly accountControlMode: WeKnoraAccountControlMode;
+  readonly probeTenantId: string | null;
   readonly catalogAppTypeSnapshot: string;
   readonly casdoorAppKeySnapshot: string | null;
+  readonly confirmedIdentity: WeKnoraConfirmedIdentity | null;
+  readonly confirmedNormalizedTarget: string | null;
+  readonly identityNeedsConfirmation: boolean;
   readonly writeFrozen: boolean;
   readonly freezeReason: string | null;
   readonly revision: number;
@@ -46,8 +58,12 @@ export interface WeKnoraInstanceInsert {
   readonly tenantOperatorCredentialRefs: readonly string[];
   readonly sourceTenantKeyRefs: readonly string[];
   readonly accountControlMode: WeKnoraAccountControlMode;
+  readonly probeTenantId: string | null;
   readonly catalogAppTypeSnapshot: string;
   readonly casdoorAppKeySnapshot: string | null;
+  readonly confirmedIdentity: WeKnoraConfirmedIdentity | null;
+  readonly confirmedNormalizedTarget: string | null;
+  readonly identityNeedsConfirmation: boolean;
   readonly writeFrozen: boolean;
   readonly freezeReason: string | null;
 }
@@ -55,6 +71,18 @@ export interface WeKnoraInstanceInsert {
 export interface WeKnoraCapabilityCheckRecord {
   readonly id: string;
   readonly instanceId: string;
+  readonly schemaVersion: number | null;
+  readonly configRevision: number | null;
+  readonly startedAt: Date | null;
+  readonly finishedAt: Date | null;
+  readonly probeTenantId: string | null;
+  readonly expectedVersion: string | null;
+  readonly identityFingerprint: string | null;
+  readonly targetFingerprint: string | null;
+  readonly policyFingerprint: string | null;
+  readonly credentialMaterialMark: string | null;
+  readonly principalRefs: Readonly<Record<string, unknown>> | null;
+  readonly checkPayload: readonly WeKnoraCapabilityCheckItem[] | null;
   readonly checkedAt: Date;
   readonly networkStatus: string;
   readonly versionStatus: string;
@@ -69,7 +97,20 @@ export interface WeKnoraCapabilityCheckRecord {
 }
 
 export interface WeKnoraCapabilityCheckInsert {
+  readonly id: string;
   readonly instanceId: string;
+  readonly schemaVersion: number;
+  readonly configRevision: number;
+  readonly startedAt: Date;
+  readonly finishedAt: Date;
+  readonly probeTenantId: string | null;
+  readonly expectedVersion: string;
+  readonly identityFingerprint: string;
+  readonly targetFingerprint: string;
+  readonly policyFingerprint: string;
+  readonly credentialMaterialMark: string;
+  readonly principalRefs: Readonly<Record<string, unknown>>;
+  readonly checkPayload: readonly WeKnoraCapabilityCheckItem[];
   readonly networkStatus: string;
   readonly versionStatus: string;
   readonly platformCredentialStatus: string;
@@ -106,6 +147,18 @@ export class WeKnoraInstanceStore {
     return row ? toInstance(row) : undefined;
   }
 
+  public async getById(
+    instanceId: string,
+  ): Promise<WeKnoraInstanceRecord | undefined> {
+    const row = await this.database()
+      .connection()
+      .query.selectFrom(WEKNORA_INSTANCES)
+      .selectAll()
+      .where('id', '=', instanceId)
+      .executeTakeFirst();
+    return row ? toInstance(row) : undefined;
+  }
+
   public async findByNormalizedUrl(
     apiBaseUrl: string,
   ): Promise<WeKnoraInstanceRecord | undefined> {
@@ -135,39 +188,19 @@ export class WeKnoraInstanceStore {
   ): Promise<WeKnoraInstanceRecord> {
     const now = new Date();
     const id = randomUUID();
-    try {
-      await this.database()
-        .connection()
-        .query.insertInto(WEKNORA_INSTANCES)
-        .values({
-          id,
-          appCode: input.appCode,
-          deploymentKey: input.deploymentKey,
-          apiBaseUrl: input.apiBaseUrl,
-          expectedVersion: input.expectedVersion,
-          managementEnabled: input.managementEnabled,
-          platformApiKeyRef: input.platformApiKeyRef,
-          systemAdminCredentialRef: input.systemAdminCredentialRef,
-          tenantOperatorCredentialRefs: JSON.stringify(
-            input.tenantOperatorCredentialRefs,
-          ),
-          sourceTenantKeyRefs: JSON.stringify(input.sourceTenantKeyRefs),
-          accountControlMode: input.accountControlMode,
-          catalogAppTypeSnapshot: input.catalogAppTypeSnapshot,
-          casdoorAppKeySnapshot: input.casdoorAppKeySnapshot,
-          writeFrozen: input.writeFrozen,
-          freezeReason: input.freezeReason,
-          revision: 1,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .execute();
-    } catch (error) {
-      if (isUniqueConstraintViolation(error)) {
-        throw duplicateAdoptError();
+    await this.database().transaction(async (connection) => {
+      await this.assertOccupancy(connection, id, occupiedTargetsOf(input));
+      try {
+        await connection.query
+          .insertInto(WEKNORA_INSTANCES)
+          .values(instanceValues(id, input, 1, now, now))
+          .execute();
+      } catch (error) {
+        if (isUniqueConstraintViolation(error)) throw duplicateAdoptError();
+        throw error;
       }
-      throw error;
-    }
+      await this.replaceOccupancy(connection, id, occupiedTargetsOf(input));
+    });
     const created = await this.getByAppCode(input.appCode);
     if (!created) {
       throw portalError(
@@ -185,53 +218,56 @@ export class WeKnoraInstanceStore {
     patch: WeKnoraInstanceInsert,
   ): Promise<WeKnoraInstanceRecord> {
     const now = new Date();
-    try {
-      await this.database()
-        .connection()
-        .query.updateTable(WEKNORA_INSTANCES)
-        .set({
-          deploymentKey: patch.deploymentKey,
-          apiBaseUrl: patch.apiBaseUrl,
-          expectedVersion: patch.expectedVersion,
-          managementEnabled: patch.managementEnabled,
-          platformApiKeyRef: patch.platformApiKeyRef,
-          systemAdminCredentialRef: patch.systemAdminCredentialRef,
-          tenantOperatorCredentialRefs: JSON.stringify(
-            patch.tenantOperatorCredentialRefs,
-          ),
-          sourceTenantKeyRefs: JSON.stringify(patch.sourceTenantKeyRefs),
-          accountControlMode: patch.accountControlMode,
-          catalogAppTypeSnapshot: patch.catalogAppTypeSnapshot,
-          casdoorAppKeySnapshot: patch.casdoorAppKeySnapshot,
-          writeFrozen: patch.writeFrozen,
-          freezeReason: patch.freezeReason,
-          revision: revision + 1,
-          updatedAt: now,
-        })
+    const updated = await this.database().transaction(async (connection) => {
+      const currentRow = await connection.query
+        .selectFrom(WEKNORA_INSTANCES)
+        .selectAll()
         .where('appCode', '=', appCode)
-        .where('revision', '=', revision)
-        .execute();
-    } catch (error) {
-      if (isUniqueConstraintViolation(error)) {
-        throw duplicateAdoptError();
+        .executeTakeFirst();
+      if (!currentRow) {
+        throw portalError(
+          'NOT_FOUND',
+          'WEKNORA_INSTANCE_NOT_FOUND',
+          'The WeKnora instance was not found after save.',
+        );
       }
-      throw error;
-    }
-    const updated = await this.getByAppCode(appCode);
-    if (!updated) {
-      throw portalError(
-        'NOT_FOUND',
-        'WEKNORA_INSTANCE_NOT_FOUND',
-        'The WeKnora instance was not found after save.',
+      const current = toInstance(currentRow);
+      await this.assertOccupancy(
+        connection,
+        current.id,
+        occupiedTargetsOf(patch),
       );
-    }
-    if (updated.revision !== revision + 1) {
-      throw portalError(
-        'ABORTED',
-        'STALE_PREVIEW',
-        'The WeKnora instance configuration was updated by another request. Reload and save again.',
+      let result: { updatedCount?: number };
+      try {
+        result = await connection.query
+          .updateTable(WEKNORA_INSTANCES)
+          .set(instanceSet(patch, revision + 1, now))
+          .where('appCode', '=', appCode)
+          .where('revision', '=', revision)
+          .execute();
+      } catch (error) {
+        if (isUniqueConstraintViolation(error)) throw duplicateAdoptError();
+        throw error;
+      }
+      if ((result.updatedCount ?? 0) !== 1) {
+        throw stalePreviewError();
+      }
+      await this.replaceOccupancy(
+        connection,
+        current.id,
+        occupiedTargetsOf(patch),
       );
-    }
+      const saved = await connection.query
+        .selectFrom(WEKNORA_INSTANCES)
+        .selectAll()
+        .where('appCode', '=', appCode)
+        .where('revision', '=', revision + 1)
+        .executeTakeFirst();
+      if (!saved) {
+        throw stalePreviewError();
+      }
+      return toInstance(saved);
+    });
     return updated;
   }
 
@@ -239,14 +275,25 @@ export class WeKnoraInstanceStore {
     input: WeKnoraCapabilityCheckInsert,
   ): Promise<WeKnoraCapabilityCheckRecord> {
     const now = new Date();
-    const id = randomUUID();
     await this.database()
       .connection()
       .query.insertInto(WEKNORA_CAPABILITY_CHECKS)
       .values({
-        id,
+        id: input.id,
         instanceId: input.instanceId,
-        checkedAt: now,
+        schemaVersion: input.schemaVersion,
+        configRevision: input.configRevision,
+        startedAt: input.startedAt,
+        finishedAt: input.finishedAt,
+        probeTenantId: input.probeTenantId,
+        expectedVersion: input.expectedVersion,
+        identityFingerprint: input.identityFingerprint,
+        targetFingerprint: input.targetFingerprint,
+        policyFingerprint: input.policyFingerprint,
+        credentialMaterialMark: input.credentialMaterialMark,
+        principalRefs: JSON.stringify(input.principalRefs),
+        checkPayload: JSON.stringify(input.checkPayload),
+        checkedAt: input.finishedAt,
         networkStatus: input.networkStatus,
         versionStatus: input.versionStatus,
         platformCredentialStatus: input.platformCredentialStatus,
@@ -259,7 +306,7 @@ export class WeKnoraInstanceStore {
         createdAt: now,
       })
       .execute();
-    const record = await this.latestCapabilityCheck(input.instanceId);
+    const record = await this.getCapabilityCheck(input.id);
     if (!record) {
       throw portalError(
         'INTERNAL',
@@ -270,19 +317,182 @@ export class WeKnoraInstanceStore {
     return record;
   }
 
-  public async latestCapabilityCheck(
-    instanceId: string,
+  public async updateCapabilityCheck(
+    checkId: string,
+    patch: {
+      readonly finishedAt: Date;
+      readonly checkPayload: readonly WeKnoraCapabilityCheckItem[];
+      readonly sanitizedEvidence: Readonly<Record<string, unknown>>;
+      readonly networkStatus: string;
+      readonly versionStatus: string;
+      readonly platformCredentialStatus: string;
+      readonly userManagementStatus: string;
+      readonly spaceOperationsStatus: string;
+      readonly rbacEnforcementStatus: string;
+      readonly modelsAgentsStatus: string;
+      readonly sharingStatus: string;
+    },
+  ): Promise<WeKnoraCapabilityCheckRecord> {
+    await this.database()
+      .connection()
+      .query.updateTable(WEKNORA_CAPABILITY_CHECKS)
+      .set({
+        finishedAt: patch.finishedAt,
+        checkedAt: patch.finishedAt,
+        checkPayload: JSON.stringify(patch.checkPayload),
+        sanitizedEvidence: JSON.stringify(patch.sanitizedEvidence),
+        networkStatus: patch.networkStatus,
+        versionStatus: patch.versionStatus,
+        platformCredentialStatus: patch.platformCredentialStatus,
+        userManagementStatus: patch.userManagementStatus,
+        spaceOperationsStatus: patch.spaceOperationsStatus,
+        rbacEnforcementStatus: patch.rbacEnforcementStatus,
+        modelsAgentsStatus: patch.modelsAgentsStatus,
+        sharingStatus: patch.sharingStatus,
+      })
+      .where('id', '=', checkId)
+      .execute();
+    const record = await this.getCapabilityCheck(checkId);
+    if (!record) {
+      throw portalError(
+        'INTERNAL',
+        'WEKNORA_CHECK_SAVE_FAILED',
+        'The capability check snapshot could not be read after save.',
+      );
+    }
+    return record;
+  }
+
+  public async getCapabilityCheck(
+    checkId: string,
   ): Promise<WeKnoraCapabilityCheckRecord | undefined> {
     const row = await this.database()
       .connection()
       .query.selectFrom(WEKNORA_CAPABILITY_CHECKS)
       .selectAll()
-      .where('instanceId', '=', instanceId)
-      .orderBy('checkedAt', 'desc')
+      .where('id', '=', checkId)
       .executeTakeFirst();
     return row ? toCheck(row) : undefined;
   }
+
+  public async listCapabilityChecks(
+    instanceId: string,
+  ): Promise<readonly WeKnoraCapabilityCheckRecord[]> {
+    const rows = await this.database()
+      .connection()
+      .query.selectFrom(WEKNORA_CAPABILITY_CHECKS)
+      .selectAll()
+      .where('instanceId', '=', instanceId)
+      .orderBy('startedAt', 'desc')
+      .orderBy('checkedAt', 'desc')
+      .execute();
+    return rows.map((row: Record<string, unknown>) => toCheck(row));
+  }
+
+  public async latestCapabilityCheck(
+    instanceId: string,
+  ): Promise<WeKnoraCapabilityCheckRecord | undefined> {
+    const [latest] = await this.listCapabilityChecks(instanceId);
+    return latest;
+  }
+
+  private async assertOccupancy(
+    connection: OccupancyConnection,
+    instanceId: string,
+    targets: readonly string[],
+  ): Promise<void> {
+    if (targets.length === 0) return;
+    const rows = await connection.query
+      .selectFrom(WEKNORA_TARGET_OCCUPANCY)
+      .selectAll()
+      .where('normalizedTarget', 'in', [...targets])
+      .execute();
+    for (const row of rows as Record<string, unknown>[]) {
+      if (str(row.instanceId) !== instanceId) {
+        throw duplicateAdoptError();
+      }
+    }
+  }
+
+  private async replaceOccupancy(
+    connection: OccupancyConnection,
+    instanceId: string,
+    targets: readonly string[],
+  ): Promise<void> {
+    await connection.query
+      .deleteFrom(WEKNORA_TARGET_OCCUPANCY)
+      .where('instanceId', '=', instanceId)
+      .execute();
+    const now = new Date();
+    for (const target of targets) {
+      try {
+        await connection.query
+          .insertInto(WEKNORA_TARGET_OCCUPANCY)
+          .values({
+            id: randomUUID(),
+            instanceId,
+            normalizedTarget: target,
+            createdAt: now,
+          })
+          .execute();
+      } catch (error) {
+        if (isUniqueConstraintViolation(error)) throw duplicateAdoptError();
+        throw error;
+      }
+    }
+  }
 }
+
+function instanceValues(
+  id: string,
+  input: WeKnoraInstanceInsert,
+  revision: number,
+  createdAt: Date,
+  updatedAt: Date,
+): Record<string, unknown> {
+  return {
+    id,
+    ...instanceSet(input, revision, updatedAt),
+    appCode: input.appCode,
+    createdAt,
+  };
+}
+
+function instanceSet(
+  patch: WeKnoraInstanceInsert,
+  revision: number,
+  updatedAt: Date,
+): Record<string, unknown> {
+  return {
+    deploymentKey: patch.deploymentKey,
+    apiBaseUrl: patch.apiBaseUrl,
+    expectedVersion: patch.expectedVersion,
+    managementEnabled: patch.managementEnabled,
+    platformApiKeyRef: patch.platformApiKeyRef,
+    systemAdminCredentialRef: patch.systemAdminCredentialRef,
+    tenantOperatorCredentialRefs: JSON.stringify(
+      patch.tenantOperatorCredentialRefs,
+    ),
+    sourceTenantKeyRefs: JSON.stringify(patch.sourceTenantKeyRefs),
+    accountControlMode: patch.accountControlMode,
+    probeTenantId: patch.probeTenantId,
+    catalogAppTypeSnapshot: patch.catalogAppTypeSnapshot,
+    casdoorAppKeySnapshot: patch.casdoorAppKeySnapshot,
+    confirmedIdentity: patch.confirmedIdentity
+      ? JSON.stringify(patch.confirmedIdentity)
+      : null,
+    confirmedNormalizedTarget: patch.confirmedNormalizedTarget,
+    identityNeedsConfirmation: patch.identityNeedsConfirmation,
+    writeFrozen: patch.writeFrozen,
+    freezeReason: patch.freezeReason,
+    revision,
+    updatedAt,
+  };
+}
+
+type OccupancyConnection = {
+  readonly query: ReturnType<DatabaseManager['connection']>['query'];
+};
 
 function duplicateAdoptError(): ReturnType<typeof portalError> {
   return portalError(
@@ -292,7 +502,20 @@ function duplicateAdoptError(): ReturnType<typeof portalError> {
   );
 }
 
-function toInstance(row: Record<string, unknown>): WeKnoraInstanceRecord {
+function stalePreviewError(): ReturnType<typeof portalError> {
+  return portalError(
+    'ABORTED',
+    'STALE_PREVIEW',
+    'The WeKnora instance configuration was updated by another request. Reload and save again.',
+  );
+}
+
+function toInstance(row: object): WeKnoraInstanceRecord {
+  const record = row as Record<string, unknown>;
+  return toInstanceRecord(record);
+}
+
+function toInstanceRecord(row: Record<string, unknown>): WeKnoraInstanceRecord {
   return {
     id: str(row.id),
     appCode: str(row.appCode),
@@ -307,8 +530,14 @@ function toInstance(row: Record<string, unknown>): WeKnoraInstanceRecord {
     ),
     sourceTenantKeyRefs: parseStringArray(row.sourceTenantKeyRefs),
     accountControlMode: asAccountMode(row.accountControlMode),
+    probeTenantId: strOrNull(row.probeTenantId),
     catalogAppTypeSnapshot: str(row.catalogAppTypeSnapshot) || 'weknora',
     casdoorAppKeySnapshot: strOrNull(row.casdoorAppKeySnapshot),
+    confirmedIdentity: parseConfirmedIdentity(
+      parseObject(row.confirmedIdentity),
+    ),
+    confirmedNormalizedTarget: strOrNull(row.confirmedNormalizedTarget),
+    identityNeedsConfirmation: toBool(row.identityNeedsConfirmation),
     writeFrozen: toBool(row.writeFrozen),
     freezeReason: strOrNull(row.freezeReason),
     revision: Number(row.revision ?? 1),
@@ -321,6 +550,24 @@ function toCheck(row: Record<string, unknown>): WeKnoraCapabilityCheckRecord {
   return {
     id: str(row.id),
     instanceId: str(row.instanceId),
+    schemaVersion:
+      row.schemaVersion === null || row.schemaVersion === undefined
+        ? null
+        : Number(row.schemaVersion),
+    configRevision:
+      row.configRevision === null || row.configRevision === undefined
+        ? null
+        : Number(row.configRevision),
+    startedAt: row.startedAt ? toDate(row.startedAt) : null,
+    finishedAt: row.finishedAt ? toDate(row.finishedAt) : null,
+    probeTenantId: strOrNull(row.probeTenantId),
+    expectedVersion: strOrNull(row.expectedVersion),
+    identityFingerprint: strOrNull(row.identityFingerprint),
+    targetFingerprint: strOrNull(row.targetFingerprint),
+    policyFingerprint: strOrNull(row.policyFingerprint),
+    credentialMaterialMark: strOrNull(row.credentialMaterialMark),
+    principalRefs: parseObjectOrNull(row.principalRefs),
+    checkPayload: parseCheckPayload(row.checkPayload),
     checkedAt: toDate(row.checkedAt),
     networkStatus: str(row.networkStatus),
     versionStatus: str(row.versionStatus),
@@ -353,6 +600,10 @@ function parseStringArray(value: unknown): string[] {
 }
 
 function parseObject(value: unknown): Record<string, unknown> {
+  return parseObjectOrNull(value) ?? {};
+}
+
+function parseObjectOrNull(value: unknown): Record<string, unknown> | null {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     return value as Record<string, unknown>;
   }
@@ -361,12 +612,24 @@ function parseObject(value: unknown): Record<string, unknown> {
       const parsed = JSON.parse(value) as unknown;
       return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
         ? (parsed as Record<string, unknown>)
-        : {};
+        : null;
     } catch {
-      return {};
+      return null;
     }
   }
-  return {};
+  return null;
+}
+
+function parseCheckPayload(
+  value: unknown,
+): WeKnoraCapabilityCheckItem[] | null {
+  const parsed =
+    typeof value === 'string' && value.length > 0
+      ? (JSON.parse(value) as unknown)
+      : value;
+  return Array.isArray(parsed)
+    ? (parsed as WeKnoraCapabilityCheckItem[])
+    : null;
 }
 
 function asAccountMode(value: unknown): WeKnoraAccountControlMode {

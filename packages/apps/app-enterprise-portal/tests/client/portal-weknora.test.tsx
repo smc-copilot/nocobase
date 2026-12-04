@@ -15,6 +15,7 @@ import {
   buildInstanceConfigBody,
   emptyWeKnoraDraft,
   hasOverallHealthyFlag,
+  isDraftDirty,
   readApplications,
 } from '../../client/pages/settings/portal-weknora-model.js';
 
@@ -53,6 +54,66 @@ describe('WeKnora instance settings model', () => {
       }).map((row) => row.appCode),
     ).toEqual(['weknora']);
   });
+
+  it('omits unchanged fields so a version-only save cannot wipe refs', () => {
+    const saved = {
+      appCode: 'weknora',
+      instanceId: 'inst-1',
+      deploymentKey: 'wk-prod',
+      apiBaseUrl: 'https://wk.example.com',
+      expectedVersion: 'v0.9.0',
+      managementEnabled: false,
+      platformApiKeyRef: 'WEKNORA_PLATFORM_API_KEY',
+      systemAdminCredentialRef: 'weknora-sysadmin',
+      tenantOperatorCredentialRefs: ['wk-operator'],
+      sourceTenantKeyRefs: ['wk-source'],
+      accountControlMode: 'observe' as const,
+      probeTenantId: '42',
+      revision: 1,
+      writeFrozen: false,
+      freezeReason: null,
+      catalogState: 'current',
+      catalogAppType: 'weknora',
+      casdoorAppKey: 'wk',
+      confirmedIdentity: null,
+      candidateIdentity: null,
+      availableCredentialRefs: {
+        platformApiKeyRefs: ['WEKNORA_PLATFORM_API_KEY'],
+        systemAdminCredentialRefs: ['weknora-sysadmin'],
+        tenantOperatorCredentialRefs: ['wk-operator'],
+        sourceTenantKeyRefs: ['wk-source'],
+      },
+    };
+    const body = buildInstanceConfigBody(
+      {
+        ...emptyWeKnoraDraft,
+        deploymentKey: 'wk-prod',
+        apiBaseUrl: 'https://wk.example.com',
+        expectedVersion: 'v0.9.1',
+        platformApiKeyRef: 'WEKNORA_PLATFORM_API_KEY',
+        systemAdminCredentialRef: 'weknora-sysadmin',
+        tenantOperatorCredentialRef: 'wk-operator',
+        probeTenantId: '42',
+      },
+      saved,
+    );
+    expect(body).toEqual({ revision: 1, expectedVersion: 'v0.9.1' });
+    expect(
+      isDraftDirty(
+        {
+          ...emptyWeKnoraDraft,
+          deploymentKey: 'wk-prod',
+          apiBaseUrl: 'https://wk.example.com',
+          expectedVersion: 'v0.9.1',
+          platformApiKeyRef: 'WEKNORA_PLATFORM_API_KEY',
+          systemAdminCredentialRef: 'weknora-sysadmin',
+          tenantOperatorCredentialRef: 'wk-operator',
+          probeTenantId: '42',
+        },
+        saved,
+      ),
+    ).toBe(true);
+  });
 });
 
 describe('WeKnora instance settings page', () => {
@@ -82,6 +143,7 @@ describe('WeKnora instance settings page', () => {
                 deploymentKey: 'wk-prod',
                 expectedVersion: 'v0.9.0',
                 lastCheckedAt: null,
+                instanceId: 'inst-1',
               },
             ],
           };
@@ -110,6 +172,10 @@ describe('WeKnora instance settings page', () => {
                 freezeReason: null,
                 catalogAppType: 'weknora',
                 casdoorAppKey: 'wk',
+                probeTenantId: null,
+                catalogState: 'current',
+                confirmedIdentity: null,
+                candidateIdentity: null,
                 availableCredentialRefs: {
                   platformApiKeyRefs: ['WEKNORA_PLATFORM_API_KEY'],
                   systemAdminCredentialRefs: ['weknora-sysadmin'],
@@ -132,11 +198,15 @@ describe('WeKnora instance settings page', () => {
               tenantOperatorCredentialRefs: [],
               sourceTenantKeyRefs: [],
               accountControlMode: 'observe',
+              probeTenantId: null,
               revision: 1,
               writeFrozen: false,
               freezeReason: null,
               catalogAppType: 'weknora',
+              catalogState: 'current',
               casdoorAppKey: 'wk',
+              confirmedIdentity: null,
+              candidateIdentity: null,
               availableCredentialRefs: {
                 platformApiKeyRefs: ['WEKNORA_PLATFORM_API_KEY'],
                 systemAdminCredentialRefs: ['weknora-sysadmin'],
@@ -152,8 +222,14 @@ describe('WeKnora instance settings page', () => {
         ) {
           return {
             data: {
-              checkedAt: null,
+              checkId: null,
+              currentness: 'absent',
               stale: true,
+              staleReasons: ['absent'],
+              checkedAt: null,
+              configRevision: null,
+              currentConfigRevision: 1,
+              probeTenantId: null,
               unknownTreatedAsNotPassed: true,
               checks: [],
             },
@@ -178,16 +254,137 @@ describe('WeKnora instance settings page', () => {
     expect(screen.queryByText('Healthy')).not.toBeInTheDocument();
     expect(screen.queryByText('overallHealthy')).not.toBeInTheDocument();
     expect(screen.queryByText('sk-live-secret')).not.toBeInTheDocument();
+    const version = await screen.findByDisplayValue('v0.9.0');
+    await user.clear(version);
+    await user.type(version, 'v0.9.1');
     await user.click(
       await screen.findByRole('button', { name: copy.portalWeknoraSave }),
     );
     await waitFor(() => expect(puts).toHaveLength(1));
     expect(JSON.stringify(puts[0])).not.toMatch(/sk-|password|Bearer /i);
-    expect((puts[0] as { platformApiKeyRef: string }).platformApiKeyRef).toBe(
-      'WEKNORA_PLATFORM_API_KEY',
+    expect(puts[0]).toEqual({
+      revision: 1,
+      expectedVersion: 'v0.9.1',
+    });
+  });
+
+  it('keeps the draft after a 409 and offers reload (isolation)', async () => {
+    const user = userEvent.setup();
+    await renderWithApp(<PortalWeknoraPage />, {
+      namespace: packageMetadata.name,
+      namespaces: { [packageMetadata.name]: enUS },
+      fetch: answerApi(async ({ method, path }) => {
+        if (path === 'authorization/permissions') {
+          return { data: { unrestricted: true, permissions: [] } };
+        }
+        if (path === 'enterpriseAppPortal/weknora/applications') {
+          return {
+            data: [
+              {
+                appCode: 'weknora',
+                name: 'WeKnora',
+                appType: 'weknora',
+                casdoorAppKey: 'wk',
+                enabled: true,
+                adopted: true,
+                managementEnabled: false,
+                writeFrozen: false,
+                freezeReason: null,
+                deploymentKey: 'wk-prod',
+                expectedVersion: 'v0.9.0',
+                lastCheckedAt: null,
+                instanceId: 'inst-1',
+              },
+            ],
+          };
+        }
+        if (
+          path ===
+          'enterpriseAppPortal/weknora/applications/weknora/instanceConfig'
+        ) {
+          if (method === 'PUT') {
+            return Response.json(
+              {
+                error: {
+                  code: 'STALE_PREVIEW',
+                  message: 'Configuration revision is stale',
+                },
+              },
+              { status: 409 },
+            );
+          }
+          return {
+            data: {
+              appCode: 'weknora',
+              instanceId: 'inst-1',
+              deploymentKey: 'wk-prod',
+              apiBaseUrl: 'https://wk.example.com',
+              expectedVersion: 'v0.9.0',
+              managementEnabled: false,
+              platformApiKeyRef: 'WEKNORA_PLATFORM_API_KEY',
+              systemAdminCredentialRef: null,
+              tenantOperatorCredentialRefs: [],
+              sourceTenantKeyRefs: [],
+              accountControlMode: 'observe',
+              probeTenantId: null,
+              revision: 1,
+              writeFrozen: false,
+              freezeReason: null,
+              catalogAppType: 'weknora',
+              catalogState: 'current',
+              casdoorAppKey: 'wk',
+              confirmedIdentity: null,
+              candidateIdentity: null,
+              availableCredentialRefs: {
+                platformApiKeyRefs: ['WEKNORA_PLATFORM_API_KEY'],
+                systemAdminCredentialRefs: ['weknora-sysadmin'],
+                tenantOperatorCredentialRefs: [],
+                sourceTenantKeyRefs: [],
+              },
+            },
+          };
+        }
+        if (
+          path ===
+          'enterpriseAppPortal/weknora/applications/weknora/capabilities'
+        ) {
+          return {
+            data: {
+              checkId: null,
+              currentness: 'absent',
+              stale: true,
+              staleReasons: ['absent'],
+              checkedAt: null,
+              configRevision: null,
+              currentConfigRevision: 1,
+              probeTenantId: null,
+              unknownTreatedAsNotPassed: true,
+              checks: [],
+            },
+          };
+        }
+        return new Response(null, { status: 404 });
+      }),
+      services: (app) => {
+        app.container.singleton(
+          authorizationClientToken,
+          (resolver) =>
+            new AuthorizationClient(resolver.resolve(apiClientToken)),
+        );
+      },
+    });
+
+    await user.click(await screen.findByRole('button', { name: 'WeKnora' }));
+    const version = await screen.findByDisplayValue('v0.9.0');
+    await user.clear(version);
+    await user.type(version, 'v0.9.1');
+    await user.click(
+      await screen.findByRole('button', { name: copy.portalWeknoraSave }),
     );
-    expect((puts[0] as { managementEnabled: boolean }).managementEnabled).toBe(
-      false,
-    );
+    expect(await screen.findByText(copy.portalWeknoraConflict)).toBeVisible();
+    expect(screen.getByDisplayValue('v0.9.1')).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: copy.portalWeknoraReloadLatest }),
+    ).toBeVisible();
   });
 });
