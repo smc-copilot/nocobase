@@ -1596,12 +1596,22 @@ export class MemberInitializationService {
       .where('spaceId', '=', spaceId)
       .where('slot', '=', SPACE_API_KEY_SLOT)
       .executeTakeFirst();
-    if (!row) return null;
-    return {
-      remoteId: typeof row.remoteId === 'string' ? row.remoteId : null,
-      sealed: typeof row.sealed === 'string' ? row.sealed : null,
-      keyVersion: typeof row.keyVersion === 'number' ? row.keyVersion : null,
-    };
+    return spaceKeyBindingOf(row);
+  }
+
+  private async loadSpaceKeyBindingByRemoteId(remoteId: string): Promise<{
+    remoteId: string | null;
+    sealed: string | null;
+    keyVersion: number | null;
+  } | null> {
+    const row = await this.database()
+      .connection()
+      .query.selectFrom('enterprisePortalWeKnoraResourceBindings')
+      .select(['remoteId', 'sealed', 'keyVersion'])
+      .where('remoteId', '=', remoteId)
+      .where('slot', '=', SPACE_API_KEY_SLOT)
+      .executeTakeFirst();
+    return spaceKeyBindingOf(row);
   }
 
   private async upsertSpaceKeyBinding(input: {
@@ -1739,7 +1749,9 @@ export class MemberInitializationService {
           if (listed.state !== 'PRESENT') {
             out.WK_KEY = listed;
           } else {
-            const binding = await this.loadSpaceKeyBinding(tenantId);
+            const binding = await this.loadSpaceKeyBindingByRemoteId(
+              resources.spaceKey.remoteId,
+            );
             const sealed =
               binding?.remoteId === resources.spaceKey.remoteId &&
               Boolean(binding.sealed);
@@ -1881,6 +1893,23 @@ function reservationBusy(existing: StoredRun): boolean {
   if (existing.leaseUntil != null) return false;
   const created = existing.createdAt?.getTime() ?? 0;
   return created + RESERVE_LEASE_MS > Date.now();
+}
+
+function spaceKeyBindingOf(row: {
+  remoteId?: unknown;
+  sealed?: unknown;
+  keyVersion?: unknown;
+} | undefined): {
+  remoteId: string | null;
+  sealed: string | null;
+  keyVersion: number | null;
+} | null {
+  if (!row) return null;
+  return {
+    remoteId: typeof row.remoteId === 'string' ? row.remoteId : null,
+    sealed: typeof row.sealed === 'string' ? row.sealed : null,
+    keyVersion: typeof row.keyVersion === 'number' ? row.keyVersion : null,
+  };
 }
 
 function parsePlan(text: string): {
