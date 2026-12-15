@@ -96,15 +96,38 @@ export async function configureEmployeeModels(
     rerank: emptyPurpose('MODEL_MISSING'),
   };
 
-  const existing = await listSpaceModels(client, input.tenantId);
-  const managed = new Map<string, { id: string; type: string }>();
-  for (const model of existing) {
-    if (model.name) managed.set(model.name, { id: model.id, type: model.type });
-  }
-
   const chatName = input.names.chat;
   const visionName = input.names.vision;
   const shareName = chatName === visionName;
+
+  if (!input.probeEnabled) {
+    for (const purpose of PURPOSES) {
+      byPurpose[purpose] = emptyPurpose('PROBE_DISABLED');
+    }
+    return resultOf(catalogStep, byPurpose, emptyDefaults('PROBE_DISABLED'), {
+      createdModels: 0,
+      modelWrites: 0,
+      probeCalls: 0,
+      sharedChatVision: false,
+    });
+  }
+
+  const listed = await listSpaceModels(client, input.tenantId);
+  if (!listed.ok) {
+    for (const purpose of PURPOSES) {
+      byPurpose[purpose] = emptyPurpose(listed.errorCode);
+    }
+    return resultOf(catalogStep, byPurpose, emptyDefaults(listed.errorCode), {
+      createdModels: 0,
+      modelWrites: 0,
+      probeCalls: 0,
+      sharedChatVision: false,
+    });
+  }
+  const managed = new Map<string, SpaceModel>();
+  for (const model of listed.models) {
+    if (model.name) managed.set(model.name, model);
+  }
 
   const ensure = async (
     purpose: Purpose,
@@ -120,11 +143,25 @@ export async function configureEmployeeModels(
       return { id: undefined, created: false, errorCode: 'MODEL_MISSING' };
     }
     const found = managed.get(name);
-    if (found) return { id: found.id, created: false };
+    if (found) {
+      const details = await resolveSpaceModel(client, input.tenantId, found);
+      if (
+        !modelMatchesPurpose(
+          details,
+          purpose,
+          shareName,
+          input.modelBaseUrl,
+        )
+      ) {
+        return { id: undefined, created: false, errorCode: 'MODEL_CONFLICT' };
+      }
+      return { id: details.id, created: false };
+    }
+    const type = purpose === 'vision' && !shareName ? 'VLLM' : TYPE_OF[purpose];
     const body: Record<string, unknown> = {
       name,
       display_name: `Portal ${purpose}`,
-      type: purpose === 'vision' && !shareName ? 'VLLM' : TYPE_OF[purpose],
+      type,
       source: 'remote',
       parameters: {
         provider: 'generic',
@@ -146,21 +183,15 @@ export async function configureEmployeeModels(
       readNonEmptyString(asRecord(created.body)?.id);
     if (!id)
       return { id: undefined, created: true, errorCode: 'REMOTE_UNKNOWN' };
-    managed.set(name, { id, type: String(body.type) });
+    managed.set(name, {
+      id,
+      name,
+      type,
+      source: 'remote',
+      baseUrl: normalizeBase(input.modelBaseUrl),
+    });
     return { id, created: true };
   };
-
-  if (!input.probeEnabled) {
-    for (const purpose of PURPOSES) {
-      byPurpose[purpose] = emptyPurpose('PROBE_DISABLED');
-    }
-    return resultOf(catalogStep, byPurpose, emptyDefaults('PROBE_DISABLED'), {
-      createdModels: 0,
-      modelWrites: 0,
-      probeCalls: 0,
-      sharedChatVision: false,
-    });
-  }
 
   const chatProbe = await probeChat(input, chatName);
   probeCalls += chatProbe.calls;
@@ -385,26 +416,86 @@ async function writeDefaults(
   };
 }
 
+interface SpaceModel {
+  readonly id: string;
+  readonly name: string;
+  readonly type: string;
+  readonly source?: string;
+  readonly baseUrl?: string;
+}
+
 async function listSpaceModels(
   client: WeKnoraInitClient,
   tenantId: string,
-): Promise<Array<{ id: string; name: string; type: string }>> {
+): Promise<
+  { ok: true; models: SpaceModel[] } | { ok: false; errorCode: string }
+> {
   const result = await client.get('/models', undefined, tenantId);
+  if (result.status === 403) {
+    return { ok: false, errorCode: 'WK_ACCESS_DENIED' };
+  }
   const parsed = parseModelList({
     status: result.status,
     headers: result.headers,
     body: result.body,
   });
-  if (!parsed.ok) return [];
-  const models: Array<{ id: string; name: string; type: string }> = [];
+  if (!parsed.ok) return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
+  const models: SpaceModel[] = [];
   for (const item of parsed.value.items) {
-    const row = asRecord(item);
-    const id = readNonEmptyString(row?.id);
-    const name = readNonEmptyString(row?.name) ?? '';
-    const type = readNonEmptyString(row?.type) ?? '';
-    if (id) models.push({ id, name, type });
+    const parsedItem = spaceModelOf(item);
+    if (parsedItem) models.push(parsedItem);
   }
-  return models;
+  return { ok: true, models };
+}
+
+async function resolveSpaceModel(
+  client: WeKnoraInitClient,
+  tenantId: string,
+  listed: SpaceModel,
+): Promise<SpaceModel> {
+  if (listed.type && listed.baseUrl !== undefined && listed.source) {
+    return listed;
+  }
+  const result = await client.get(`/models/${listed.id}`, undefined, tenantId);
+  if (result.status < 200 || result.status >= 300) return listed;
+  const data =
+    asRecord(asRecord(result.body)?.data) ?? asRecord(result.body) ?? {};
+  return spaceModelOf({ ...listed, ...data }) ?? listed;
+}
+
+function spaceModelOf(item: unknown): SpaceModel | undefined {
+  const row = asRecord(item);
+  const id = readNonEmptyString(row?.id);
+  if (!id) return undefined;
+  const parameters = asRecord(row?.parameters);
+  return {
+    id,
+    name: readNonEmptyString(row?.name) ?? '',
+    type: readNonEmptyString(row?.type) ?? '',
+    source: readNonEmptyString(row?.source),
+    baseUrl: normalizeBase(readNonEmptyString(parameters?.base_url)),
+  };
+}
+
+function modelMatchesPurpose(
+  model: SpaceModel,
+  purpose: Purpose,
+  shareName: boolean,
+  modelBaseUrl: string,
+): boolean {
+  const expectedType =
+    purpose === 'vision' && !shareName ? 'VLLM' : TYPE_OF[purpose];
+  if (model.type && model.type !== expectedType) return false;
+  if (model.source && model.source !== 'remote') return false;
+  const expectedBase = normalizeBase(modelBaseUrl);
+  if (model.baseUrl && expectedBase && model.baseUrl !== expectedBase) {
+    return false;
+  }
+  return Boolean(model.type);
+}
+
+function normalizeBase(value: string | undefined): string | undefined {
+  return value ? value.replace(/\/$/u, '') : undefined;
 }
 
 async function probeChat(

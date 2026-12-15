@@ -101,6 +101,7 @@ export default function PortalAgentGrantsPage(): ReactElement {
   const toaster = useToaster();
   const canConfigure = useCan({ ...AGENT_GRANTS, action: 'configure' }).can;
   const employeeRequestIdRef = useRef(0);
+  const fillingRef = useRef(false);
 
   const [appCode, setAppCode] = useState('');
   const [employeeId, setEmployeeId] = useState('');
@@ -114,6 +115,7 @@ export default function PortalAgentGrantsPage(): ReactElement {
   const [operation, setOperation] = useState<AgentGrantOperation>();
   const [removeTarget, setRemoveTarget] = useState<AgentGrantEmployee>();
   const [removing, setRemoving] = useState(false);
+  const [filling, setFilling] = useState(false);
   const [registration, setRegistration] = useState<
     Record<string, { weknora?: string; newApi?: string }>
   >({});
@@ -225,6 +227,8 @@ export default function PortalAgentGrantsPage(): ReactElement {
     setOctopState(undefined);
     setOperation(undefined);
     setDialogOpen(false);
+    fillingRef.current = false;
+    setFilling(false);
     ++employeeRequestIdRef.current;
   }
 
@@ -235,6 +239,8 @@ export default function PortalAgentGrantsPage(): ReactElement {
     setEmployeeId(nextEmployeeId);
     if (!options?.keepOperation) setOperation(undefined);
     setDialogOpen(false);
+    fillingRef.current = false;
+    setFilling(false);
     if (!appCode || !nextEmployeeId) {
       setOctopState(undefined);
       return;
@@ -260,10 +266,12 @@ export default function PortalAgentGrantsPage(): ReactElement {
   }
 
   async function fillResources(): Promise<void> {
-    if (!appCode || !selectedEmployee) return;
+    if (!appCode || !selectedEmployee || fillingRef.current) return;
+    fillingRef.current = true;
     const requestApp = appCode;
     const requestEmployee = selectedEmployee.id;
     const current = ++employeeRequestIdRef.current;
+    setFilling(true);
     try {
       const response = await api.request<{ data?: { status?: string } }>({
         method: 'POST',
@@ -306,6 +314,9 @@ export default function PortalAgentGrantsPage(): ReactElement {
         type: 'error',
         title: errorMessage(error, t('settings.portalAgentGrantsFillFailed')),
       });
+    } finally {
+      fillingRef.current = false;
+      if (current === employeeRequestIdRef.current) setFilling(false);
     }
   }
 
@@ -511,7 +522,7 @@ export default function PortalAgentGrantsPage(): ReactElement {
                 <Button
                   type='button'
                   variant='outline'
-                  disabled={!selectedEmployee}
+                  disabled={!selectedEmployee || filling}
                   onClick={() => void fillResources()}
                 >
                   {t('settings.portalAgentGrantsFillResources')}

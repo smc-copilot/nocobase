@@ -592,4 +592,92 @@ describe('agent grants page', () => {
     );
     expect(view.toasts().some((toast) => toast.type === 'success')).toBe(false);
   });
+
+  it('ignores a second fill click while the first request is in flight', async () => {
+    const user = userEvent.setup();
+    let posts = 0;
+    const pendingFills: Array<(value: { data: { status: string } }) => void> =
+      [];
+    await renderWithApp(<PortalAgentGrantsPage />, {
+      namespace: packageMetadata.name,
+      namespaces: { [packageMetadata.name]: enUS },
+      services: (app) => {
+        app.container.singleton(
+          authorizationClientToken,
+          (resolver) =>
+            new AuthorizationClient(resolver.resolve(apiClientToken)),
+        );
+      },
+      fetch: answerApi(async ({ method, path }) => {
+        if (path === 'authorization/permissions') {
+          return { data: { unrestricted: true, permissions: [] } };
+        }
+        if (path === 'enterpriseAppPortal/agentGrants/applications') {
+          return {
+            data: [
+              {
+                appCode: 'octop-a',
+                name: 'Octop A',
+                appType: 'octop',
+                casdoorAppKey: 'OctopA',
+                agentGrantsEnabled: true,
+                apiBaseUrlConfigured: true,
+                apiAuthMode: 'bearer_env',
+              },
+            ],
+          };
+        }
+        if (path.endsWith('/memberResources')) {
+          return { data: {} };
+        }
+        if (path.endsWith('/octopState')) {
+          return {
+            data: {
+              accountExists: true,
+              disabled: false,
+              octopUserId: '9',
+              experts: [],
+            },
+          };
+        }
+        if (path.endsWith('/employees')) {
+          return {
+            data: [
+              {
+                casdoorUserId: 'org/alice',
+                username: 'alice',
+                displayName: 'Alice',
+                email: 'alice@example.com',
+                accountExists: true,
+                octopUserId: '9',
+                disabled: false,
+                syncedAt: '2026-11-21T08:00:00.000Z',
+                experts: [],
+              },
+            ],
+          };
+        }
+        if (method === 'POST' && path.endsWith('/initializations')) {
+          posts += 1;
+          return new Promise<{ data: { status: string } }>((resolve) => {
+            pendingFills.push(resolve);
+          });
+        }
+        return { data: [] };
+      }),
+    });
+
+    await user.click(await screen.findByRole('radio', { name: /Octop A/i }));
+    expect(await screen.findByText('Alice')).toBeInTheDocument();
+    await user.click(screen.getByText('Alice'));
+    const fill = screen.getByRole('button', {
+      name: copy.portalAgentGrantsFillResources,
+    });
+    await user.click(fill);
+    await waitFor(() => expect(pendingFills).toHaveLength(1));
+    expect(fill).toBeDisabled();
+    await user.click(fill);
+    expect(posts).toBe(1);
+    pendingFills.shift()?.({ data: { status: 'PARTIAL' } });
+  });
 });

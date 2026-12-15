@@ -591,7 +591,7 @@ describe('member initialization production wiring', () => {
   });
 
   it('marks KEY SECRET_UNAVAILABLE when the token secret cannot be retrieved', async () => {
-    const { harness } = await seedPortal({ tokenKey: null });
+    const { harness, trace } = await seedPortal({ tokenKey: null });
     opened.push(harness);
     const run = await harness.services.memberInit.apply({
       actorId: 'admin-1',
@@ -601,6 +601,16 @@ describe('member initialization production wiring', () => {
       idemKey: randomUUID(),
     });
     expect(stepOf(run, 'KEY')?.errorCode).toBe('SECRET_UNAVAILABLE');
+    expect(trace.newApiTokenPosts).toBe(1);
+    const again = await harness.services.memberInit.apply({
+      actorId: 'admin-1',
+      appCode: 'octop',
+      casdoorUserId: LOCATOR,
+      mode: 'resourcesOnly',
+      idemKey: randomUUID(),
+    });
+    expect(stepOf(again, 'KEY')?.errorCode).toBe('SECRET_UNAVAILABLE');
+    expect(trace.newApiTokenPosts).toBe(1);
   });
 
   it('keeps historical accounts without a home tenant in WAIT_SPACE', async () => {

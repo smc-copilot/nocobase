@@ -3,6 +3,8 @@ import { asRecord, readNonEmptyString } from '../weknora/native-contracts.js';
 import type { KeyPolicy } from './policy.js';
 import type { RemoteResult } from './execute.js';
 
+export const PORTAL_SPACE_KEY_NAME = 'portal-retrieve';
+
 export async function issueDedicatedSpaceKey(
   client: WeKnoraInitClient,
   input: {
@@ -18,17 +20,21 @@ export async function issueDedicatedSpaceKey(
   if (list.status === 403) {
     return { state: 'BLOCKED', errorCode: 'WAIT_OWNER' };
   }
-  if (list.status >= 200 && list.status < 300) {
-    const keys = keysIn(list.body);
-    const managed = keys.find((key) => key.id);
-    if (managed) {
-      return { state: 'VERIFIED', reused: true, remoteId: managed.id };
-    }
+  if (list.status < 200 || list.status >= 300) {
+    return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
+  }
+  const parsed = parseKeyList(list.body);
+  if (!parsed.ok) {
+    return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
+  }
+  const managed = parsed.keys.find(isDedicatedRetrieveKey);
+  if (managed) {
+    return { state: 'VERIFIED', reused: true, remoteId: managed.id };
   }
   const created = await client.post(
     `/tenants/${encodeURIComponent(input.tenantId)}/api-keys`,
     {
-      name: 'portal-retrieve',
+      name: PORTAL_SPACE_KEY_NAME,
       full_access: false,
       capabilities: ['retrieve'],
       ttl_days: input.policy.ttlDays,
@@ -53,17 +59,48 @@ export async function issueDedicatedSpaceKey(
   };
 }
 
-function keysIn(body: unknown): Array<{ id: string }> {
+interface ListedSpaceKey {
+  readonly id: string;
+  readonly name: string;
+  readonly fullAccess: boolean | undefined;
+  readonly capabilities: readonly string[];
+}
+
+function isDedicatedRetrieveKey(key: ListedSpaceKey): boolean {
+  return (
+    key.name === PORTAL_SPACE_KEY_NAME &&
+    key.fullAccess === false &&
+    key.capabilities.includes('retrieve')
+  );
+}
+
+function parseKeyList(
+  body: unknown,
+): { ok: true; keys: ListedSpaceKey[] } | { ok: false } {
   const root = asRecord(body);
   const data = root?.data;
   const list = Array.isArray(data)
     ? data
     : (asRecord(data)?.items ?? asRecord(data)?.api_keys ?? root?.items);
-  if (!Array.isArray(list)) return [];
-  const keys: Array<{ id: string }> = [];
+  if (!Array.isArray(list)) return { ok: false };
+  const keys: ListedSpaceKey[] = [];
   for (const item of list) {
-    const id = readNonEmptyString(asRecord(item)?.id);
-    if (id) keys.push({ id });
+    const row = asRecord(item);
+    const id = readNonEmptyString(row?.id);
+    if (!id) continue;
+    const capabilitiesRaw = row?.capabilities;
+    const capabilities = Array.isArray(capabilitiesRaw)
+      ? capabilitiesRaw.filter(
+          (entry): entry is string => typeof entry === 'string',
+        )
+      : [];
+    keys.push({
+      id,
+      name: readNonEmptyString(row?.name) ?? '',
+      fullAccess:
+        typeof row?.full_access === 'boolean' ? row.full_access : undefined,
+      capabilities,
+    });
   }
-  return keys;
+  return { ok: true, keys };
 }

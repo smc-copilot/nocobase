@@ -87,6 +87,47 @@ describe('NEW-API employee token', () => {
     });
   });
 
+  it('does not issue a token when the same-name search fails', async () => {
+    const result = await issueEmployeeToken(
+      env,
+      { name: 'p-employee', policy },
+      async (url) => {
+        if (String(url).includes('/search')) {
+          return new Response('no', { status: 500 });
+        }
+        throw new Error('must not issue after a failed search');
+      },
+      () => 'sealed',
+    );
+    expect(result.state).toBe('UNKNOWN');
+    expect(result.errorCode).toBe('REMOTE_UNKNOWN');
+  });
+
+  it('does not treat a full keyword page as proof that no token exists', async () => {
+    const result = await issueEmployeeToken(
+      env,
+      { name: 'p-employee', policy },
+      async (url) => {
+        if (String(url).includes('/search')) {
+          return json({
+            success: true,
+            data: {
+              items: Array.from({ length: 20 }, (_, index) => ({
+                id: index + 1,
+                name: `other-${String(index)}`,
+              })),
+              total: 40,
+            },
+          });
+        }
+        throw new Error('must not issue after an incomplete search page');
+      },
+      () => 'sealed',
+    );
+    expect(result.state).toBe('UNKNOWN');
+    expect(result.errorCode).toBe('REMOTE_UNKNOWN');
+  });
+
   it('does not mark KEY VERIFIED when the secret cannot be retrieved', async () => {
     const result = await issueEmployeeToken(
       env,

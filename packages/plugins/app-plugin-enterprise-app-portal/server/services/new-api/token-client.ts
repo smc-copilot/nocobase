@@ -87,7 +87,13 @@ export async function issueEmployeeToken(
     input.name,
     fetchImpl,
   );
-  if (existing === 'conflict' || existing) {
+  if (existing === 'conflict') {
+    return { state: 'BLOCKED', errorCode: 'TOKEN_CONFLICT' };
+  }
+  if (existing === 'unavailable') {
+    return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
+  }
+  if (existing) {
     return { state: 'BLOCKED', errorCode: 'TOKEN_CONFLICT' };
   }
   const expired =
@@ -131,7 +137,7 @@ export async function issueEmployeeToken(
   );
   if (adopted === 'conflict')
     return { state: 'BLOCKED', errorCode: 'TOKEN_CONFLICT', posted: true };
-  if (!adopted)
+  if (adopted === 'unavailable' || !adopted)
     return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN', posted: true };
   return finishToken(
     base,
@@ -252,27 +258,50 @@ export function normalizeSeal(value: SealResult | string): SealResult {
   return value;
 }
 
+const TOKEN_SEARCH_PAGE_SIZE = 20;
+
 async function searchTokenByName(
   base: string,
   access: string,
   userId: string,
   name: string,
   fetchImpl: typeof fetch,
-): Promise<{ id: string } | 'conflict' | undefined> {
+): Promise<{ id: string } | 'conflict' | 'unavailable' | undefined> {
   const response = await fetchImpl(
-    `${base}/api/token/search?keyword=${encodeURIComponent(name)}&page=1&page_size=20`,
+    `${base}/api/token/search?keyword=${encodeURIComponent(name)}&page=1&page_size=${String(TOKEN_SEARCH_PAGE_SIZE)}`,
     { headers: authHeaders(access, userId) },
   );
-  if (!response.ok) return undefined;
+  if (!response.ok) return 'unavailable';
   const body = await readTokenBody(response);
-  const items = body.data?.items ?? [];
+  const items = tokenSearchItems(body.data?.items);
+  if (body.success === false || !items) return 'unavailable';
   const matches = items.filter(
     (item) => item.name === name && item.id !== undefined,
   );
   if (matches.length > 1) return 'conflict';
   const match = matches[0];
-  if (!match || match.id === undefined) return undefined;
-  return { id: String(match.id) };
+  if (match?.id !== undefined) return { id: String(match.id) };
+  if (items.length >= TOKEN_SEARCH_PAGE_SIZE) return 'unavailable';
+  return undefined;
+}
+
+function tokenSearchItems(
+  value: unknown,
+): Array<{ id?: number | string; name?: string }> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const items: Array<{ id?: number | string; name?: string }> = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    items.push({
+      id:
+        typeof record.id === 'number' || typeof record.id === 'string'
+          ? record.id
+          : undefined,
+      name: typeof record.name === 'string' ? record.name : undefined,
+    });
+  }
+  return items;
 }
 
 function authHeaders(access: string, userId: string): Record<string, string> {

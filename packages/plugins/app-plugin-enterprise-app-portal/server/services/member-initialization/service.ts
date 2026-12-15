@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import type { DatabaseManager } from '@nocobase/db';
+import { isUniqueConstraintViolation, type DatabaseManager } from '@nocobase/db';
 
 import type { EnterpriseAppPortalConfig } from '../../config.js';
 import { portalError } from '../../errors.js';
@@ -26,6 +26,7 @@ import {
   type ModelPortResult,
   type RemoteResult,
 } from './execute.js';
+import { aggregateStatus } from './aggregate.js';
 import {
   createWeKnoraAccount,
   managementRoleInSpace,
@@ -476,23 +477,36 @@ export class MemberInitializationService {
       input.idemKey,
     );
     if (existing) {
-      if (!sameInitRequest(existing.requestHash, payload)) {
-        throw portalError(
-          'ABORTED',
-          'IDEMPOTENCY_CONFLICT',
-          'Idempotency-Key was reused with a different request.',
-          undefined,
-          409,
-        );
-      }
-      return existing;
+      return this.replayIdempotent(existing, payload);
     }
-    return this.run({
-      ...input,
-      kind: 'apply',
-      idemKey: input.idemKey,
-      write: true,
-    });
+    const reserved = await this.reserveApply(input, payload);
+    if (!reserved.ok) {
+      const raced = await this.findIdempotent(
+        input.actorId,
+        input.appCode,
+        input.idemKey,
+      );
+      if (raced) return this.replayIdempotent(raced, payload);
+      throw portalError(
+        'ABORTED',
+        'RESOURCE_BUSY',
+        'Another initialization with this Idempotency-Key is already running.',
+        undefined,
+        409,
+      );
+    }
+    try {
+      return await this.run({
+        ...input,
+        kind: 'apply',
+        idemKey: input.idemKey,
+        write: true,
+        reservedRunId: reserved.runId,
+      });
+    } catch (error) {
+      await this.markReservedFailed(reserved.runId, error);
+      throw error;
+    }
   }
 
   public async reconcile(
@@ -519,6 +533,15 @@ export class MemberInitializationService {
         };
       }
     }
+    const steps = parent.steps.map((step) =>
+      step.stepKey === 'WK_SPACE' && remote.spaceState
+        ? {
+            ...step,
+            state: remote.spaceState,
+            errorCode: remote.spaceError || step.errorCode,
+          }
+        : step,
+    );
     const view: StoredRun = {
       ...parent,
       runId: randomUUID(),
@@ -530,16 +553,8 @@ export class MemberInitializationService {
         casdoorUserId: parent.locator ?? '',
         templates: [],
       }),
-      status: parent.status,
-      steps: parent.steps.map((step) =>
-        step.stepKey === 'WK_SPACE' && remote.spaceState
-          ? {
-              ...step,
-              state: remote.spaceState,
-              errorCode: remote.spaceError || step.errorCode,
-            }
-          : step,
-      ),
+      status: aggregateStatus(steps),
+      steps,
     };
     await this.persist(view, parent.runId);
     return this.toPublicView(view);
@@ -614,6 +629,7 @@ export class MemberInitializationService {
     readonly kind: string;
     readonly idemKey: string | null;
     readonly write: boolean;
+    readonly reservedRunId?: string;
     readonly grant?: {
       readonly expertTemplateIds: readonly string[];
       readonly defaultExpertTemplateId?: string | null;
@@ -867,9 +883,9 @@ export class MemberInitializationService {
                 {
                   name: tokenName,
                   policy,
-                  existing: existingKey
+                  existing: existingKey?.externalTokenId
                     ? {
-                        externalTokenId: existingKey.externalTokenId ?? '',
+                        externalTokenId: existingKey.externalTokenId,
                         sealed: existingKey.sealed,
                         keyVersion: existingKey.keyVersion,
                         tokenName: existingKey.tokenName,
@@ -879,36 +895,64 @@ export class MemberInitializationService {
                 this.fetchImpl,
                 this.sealSecret,
               );
-              if (issued.state === 'VERIFIED' && issued.remoteId && binding) {
+              if (issued.remoteId && binding) {
                 const sealed = issued.sealed ?? existingKey?.sealed ?? null;
                 const keyVersion =
                   issued.keyVersion ?? existingKey?.keyVersion ?? 1;
-                if (sealed && this.unsealSecret) {
+                if (issued.state === 'VERIFIED' && sealed && this.unsealSecret) {
                   try {
                     employeeKeyPlain = this.unsealSecret(sealed);
                   } catch {
+                    employeeKeyPlain = undefined;
+                  }
+                }
+                if (issued.state === 'VERIFIED' && employeeKeyPlain) {
+                  const catalog = await authenticateModelCatalog(
+                    this.env(),
+                    employeeKeyPlain,
+                    this.fetchImpl,
+                  );
+                  if (!catalog.ok) {
+                    await this.upsertModelKey({
+                      memberId: member.id,
+                      gatewayId: binding.gatewayId,
+                      tokenName,
+                      group: policy.group,
+                      externalTokenId: issued.remoteId,
+                      sealed,
+                      keyVersion,
+                      state: 'SECRET_UNAVAILABLE',
+                      catalog: [],
+                    });
                     return {
                       state: 'BLOCKED',
-                      errorCode: 'SECRET_UNAVAILABLE',
+                      errorCode: catalog.errorCode,
                       remoteId: issued.remoteId,
                       reused: issued.reused,
                     };
                   }
-                }
-                if (!employeeKeyPlain) {
+                  await this.upsertModelKey({
+                    memberId: member.id,
+                    gatewayId: binding.gatewayId,
+                    tokenName,
+                    group: policy.group,
+                    externalTokenId: issued.remoteId,
+                    sealed,
+                    keyVersion,
+                    state: 'VERIFIED',
+                    catalog: [...catalog.ids],
+                  });
                   return {
-                    state: 'BLOCKED',
-                    errorCode: 'SECRET_UNAVAILABLE',
+                    state: 'VERIFIED',
                     remoteId: issued.remoteId,
                     reused: issued.reused,
                   };
                 }
-                const catalog = await authenticateModelCatalog(
-                  this.env(),
-                  employeeKeyPlain,
-                  this.fetchImpl,
-                );
-                if (!catalog.ok) {
+                if (
+                  issued.errorCode === 'SECRET_UNAVAILABLE' ||
+                  issued.posted ||
+                  issued.state === 'VERIFIED'
+                ) {
                   await this.upsertModelKey({
                     memberId: member.id,
                     gatewayId: binding.gatewayId,
@@ -922,27 +966,12 @@ export class MemberInitializationService {
                   });
                   return {
                     state: 'BLOCKED',
-                    errorCode: catalog.errorCode,
+                    errorCode: 'SECRET_UNAVAILABLE',
                     remoteId: issued.remoteId,
                     reused: issued.reused,
+                    posted: issued.posted,
                   };
                 }
-                await this.upsertModelKey({
-                  memberId: member.id,
-                  gatewayId: binding.gatewayId,
-                  tokenName,
-                  group: policy.group,
-                  externalTokenId: issued.remoteId,
-                  sealed,
-                  keyVersion,
-                  state: 'VERIFIED',
-                  catalog: [...catalog.ids],
-                });
-                return {
-                  state: 'VERIFIED',
-                  remoteId: issued.remoteId,
-                  reused: issued.reused,
-                };
               }
               return {
                 state: issued.state,
@@ -1036,7 +1065,7 @@ export class MemberInitializationService {
       templates: input.grant?.expertTemplateIds ?? [],
     };
     const view: StoredRun = {
-      runId: randomUUID(),
+      runId: input.reservedRunId ?? randomUUID(),
       kind: input.kind,
       appCode: input.appCode,
       memberId: member.id,
@@ -1346,6 +1375,92 @@ export class MemberInitializationService {
     return redactUnknown(publicView) as MemberInitRunView;
   }
 
+  private replayIdempotent(
+    existing: StoredRun,
+    payload: InitRequestPayload,
+  ): MemberInitRunView {
+    if (!sameInitRequest(existing.requestHash, payload)) {
+      throw portalError(
+        'ABORTED',
+        'IDEMPOTENCY_CONFLICT',
+        'Idempotency-Key was reused with a different request.',
+        undefined,
+        409,
+      );
+    }
+    return this.toPublicView(existing);
+  }
+
+  private async reserveApply(
+    input: {
+      readonly actorId: string;
+      readonly appCode: string;
+      readonly idemKey: string;
+    },
+    payload: InitRequestPayload,
+  ): Promise<{ ok: true; runId: string } | { ok: false }> {
+    const runId = randomUUID();
+    const now = new Date();
+    try {
+      await this.database()
+        .connection()
+        .query.insertInto('enterprisePortalMemberInitRuns')
+        .values({
+          id: runId,
+          kind: 'apply',
+          actorId: input.actorId,
+          appCode: input.appCode,
+          memberId: null,
+          parentRunId: null,
+          planId: runId,
+          plan: JSON.stringify({
+            locator: payload.casdoorUserId,
+            steps: [],
+            effects: emptyEffects(),
+          }),
+          planHash: null,
+          expiresAt: null,
+          idemKey: input.idemKey,
+          requestHash: requestDigest(payload),
+          configRevision: this.config().memberInitialization?.revision ?? '0',
+          operationId: null,
+          status: 'PENDING',
+          errorCode: null,
+          leaseUntil: null,
+          fence: 0,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .execute();
+      return { ok: true, runId };
+    } catch (error) {
+      if (isUniqueConstraintViolation(error)) return { ok: false };
+      throw error;
+    }
+  }
+
+  private async markReservedFailed(
+    runId: string,
+    error: unknown,
+  ): Promise<void> {
+    const raw =
+      error && typeof error === 'object' && 'reason' in error
+        ? (error).reason
+        : undefined;
+    const reason =
+      typeof raw === 'string' && raw.length > 0 ? raw : 'REMOTE_UNKNOWN';
+    await this.database()
+      .connection()
+      .query.updateTable('enterprisePortalMemberInitRuns')
+      .set({
+        status: 'FAILED',
+        errorCode: reason.slice(0, 64),
+        updatedAt: new Date(),
+      })
+      .where('id', '=', runId)
+      .execute();
+  }
+
   private async persist(view: StoredRun, parentRunId?: string): Promise<void> {
     const now = new Date();
     const plan = JSON.stringify({
@@ -1356,36 +1471,55 @@ export class MemberInitializationService {
       effects: view.effects,
       resources: view.resources,
     });
-    await this.database()
-      .connection()
-      .query.insertInto('enterprisePortalMemberInitRuns')
-      .values({
-        id: view.runId,
-        kind: view.kind,
-        actorId: view.actorId,
-        appCode: view.appCode,
-        memberId: view.memberId,
-        parentRunId: parentRunId ?? null,
-        planId: view.runId,
-        plan,
-        planHash: null,
-        expiresAt: null,
-        idemKey: view.idemKey,
-        requestHash: view.requestHash,
-        configRevision: this.config().memberInitialization?.revision ?? '0',
-        operationId: null,
-        status: view.status,
-        errorCode: view.errorCode ?? null,
-        leaseUntil: null,
-        fence: 0,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .execute();
+    const query = this.database().connection().query;
+    const existing = await query
+      .selectFrom('enterprisePortalMemberInitRuns')
+      .select(['id'])
+      .where('id', '=', view.runId)
+      .executeTakeFirst();
+    const values = {
+      kind: view.kind,
+      actorId: view.actorId,
+      appCode: view.appCode,
+      memberId: view.memberId,
+      parentRunId: parentRunId ?? null,
+      planId: view.runId,
+      plan,
+      planHash: null,
+      expiresAt: null,
+      idemKey: view.idemKey,
+      requestHash: view.requestHash,
+      configRevision: this.config().memberInitialization?.revision ?? '0',
+      operationId: null,
+      status: view.status,
+      errorCode: view.errorCode ?? null,
+      leaseUntil: null,
+      updatedAt: now,
+    };
+    if (existing) {
+      await query
+        .updateTable('enterprisePortalMemberInitRuns')
+        .set(values)
+        .where('id', '=', view.runId)
+        .execute();
+      await query
+        .deleteFrom('enterprisePortalMemberInitSteps')
+        .where('runId', '=', view.runId)
+        .execute();
+    } else {
+      await query
+        .insertInto('enterprisePortalMemberInitRuns')
+        .values({
+          id: view.runId,
+          fence: 0,
+          createdAt: now,
+          ...values,
+        })
+        .execute();
+    }
     for (const item of view.steps) {
-      await this.database()
-        .connection()
-        .query.insertInto('enterprisePortalMemberInitSteps')
+      await query
+        .insertInto('enterprisePortalMemberInitSteps')
         .values({
           id: randomUUID(),
           runId: view.runId,
