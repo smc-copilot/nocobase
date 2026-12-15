@@ -4,14 +4,21 @@ import type { KeyPolicy } from './policy.js';
 import type { RemoteResult } from './execute.js';
 
 export const PORTAL_SPACE_KEY_NAME = 'portal-retrieve';
+export const SPACE_API_KEY_SLOT = 'space-api-key';
+
+export interface SpaceKeyIssueResult extends RemoteResult {
+  /** One-time secret for server-side seal only. Never copy into receipts. */
+  readonly secret?: string;
+}
 
 export async function issueDedicatedSpaceKey(
   client: WeKnoraInitClient,
   input: {
     readonly tenantId: string;
     readonly policy: KeyPolicy;
+    readonly existingRemoteId?: string | null;
   },
-): Promise<RemoteResult> {
+): Promise<SpaceKeyIssueResult> {
   const list = await client.get(
     `/tenants/${encodeURIComponent(input.tenantId)}/api-keys`,
     undefined,
@@ -27,9 +34,24 @@ export async function issueDedicatedSpaceKey(
   if (!parsed.ok) {
     return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
   }
-  const managed = parsed.keys.find(isDedicatedRetrieveKey);
+  const existingId = input.existingRemoteId?.trim() || undefined;
+  const bound = existingId
+    ? parsed.keys.find((key) => key.id === existingId)
+    : undefined;
+  const managed = bound ?? parsed.keys.find(isDedicatedRetrieveKey);
   if (managed) {
+    if (!isUsableManagedKey(managed)) {
+      return {
+        state: 'UNKNOWN',
+        errorCode: 'REMOTE_UNKNOWN',
+        remoteId: managed.id,
+        reused: true,
+      };
+    }
     return { state: 'VERIFIED', reused: true, remoteId: managed.id };
+  }
+  if (existingId || parsed.keys.some(isDedicatedRetrieveKey)) {
+    return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN', reused: true };
   }
   const created = await client.post(
     `/tenants/${encodeURIComponent(input.tenantId)}/api-keys`,
@@ -47,15 +69,27 @@ export async function issueDedicatedSpaceKey(
   if (created.status < 200 || created.status >= 300) {
     return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN', posted: true };
   }
-  const id =
-    readNonEmptyString(asRecord(asRecord(created.body)?.data)?.id) ??
-    readNonEmptyString(asRecord(created.body)?.id);
+  const data =
+    asRecord(asRecord(created.body)?.data) ?? asRecord(created.body) ?? {};
+  const id = readNonEmptyString(data.id);
+  const secret = secretOf(data);
+  if (!id) {
+    return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN', posted: true };
+  }
+  if (!secret) {
+    return {
+      state: 'BLOCKED',
+      errorCode: 'SECRET_UNAVAILABLE',
+      posted: true,
+      remoteId: id,
+    };
+  }
   return {
-    state: id ? 'VERIFIED' : 'UNKNOWN',
+    state: 'VERIFIED',
     reused: false,
     posted: true,
     remoteId: id,
-    errorCode: id ? undefined : 'REMOTE_UNKNOWN',
+    secret,
   };
 }
 
@@ -64,6 +98,9 @@ interface ListedSpaceKey {
   readonly name: string;
   readonly fullAccess: boolean | undefined;
   readonly capabilities: readonly string[];
+  readonly status: string | undefined;
+  readonly expired: boolean;
+  readonly expiresAt: number | undefined;
 }
 
 function isDedicatedRetrieveKey(key: ListedSpaceKey): boolean {
@@ -72,6 +109,22 @@ function isDedicatedRetrieveKey(key: ListedSpaceKey): boolean {
     key.fullAccess === false &&
     key.capabilities.includes('retrieve')
   );
+}
+
+function isUsableManagedKey(key: ListedSpaceKey): boolean {
+  if (!isDedicatedRetrieveKey(key)) return false;
+  if (key.expired) return false;
+  if (key.expiresAt !== undefined && key.expiresAt <= Date.now()) return false;
+  if (key.status) {
+    const status = key.status.toLowerCase();
+    if (status === 'disabled' || status === 'revoked' || status === 'expired') {
+      return false;
+    }
+    if (status !== 'active' && status !== 'enabled' && status !== 'valid') {
+      return false;
+    }
+  }
+  return true;
 }
 
 function parseKeyList(
@@ -85,22 +138,57 @@ function parseKeyList(
   if (!Array.isArray(list)) return { ok: false };
   const keys: ListedSpaceKey[] = [];
   for (const item of list) {
-    const row = asRecord(item);
-    const id = readNonEmptyString(row?.id);
-    if (!id) continue;
-    const capabilitiesRaw = row?.capabilities;
-    const capabilities = Array.isArray(capabilitiesRaw)
-      ? capabilitiesRaw.filter(
-          (entry): entry is string => typeof entry === 'string',
-        )
-      : [];
-    keys.push({
-      id,
-      name: readNonEmptyString(row?.name) ?? '',
-      fullAccess:
-        typeof row?.full_access === 'boolean' ? row.full_access : undefined,
-      capabilities,
-    });
+    const parsed = listedKeyOf(item);
+    if (parsed) keys.push(parsed);
   }
   return { ok: true, keys };
+}
+
+function listedKeyOf(item: unknown): ListedSpaceKey | undefined {
+  const row = asRecord(item);
+  const id = readNonEmptyString(row?.id);
+  if (!row || !id) return undefined;
+  const capabilitiesRaw = row?.capabilities;
+  const capabilities = Array.isArray(capabilitiesRaw)
+    ? capabilitiesRaw.filter(
+        (entry): entry is string => typeof entry === 'string',
+      )
+    : [];
+  const status =
+    readNonEmptyString(row?.status) ?? readNonEmptyString(row?.state);
+  const expiresAt = expiryOf(row);
+  return {
+    id,
+    name: readNonEmptyString(row?.name) ?? '',
+    fullAccess:
+      typeof row?.full_access === 'boolean' ? row.full_access : undefined,
+    capabilities,
+    status,
+    expired: row?.expired === true || row?.disabled === true,
+    expiresAt,
+  };
+}
+
+function expiryOf(row: Record<string, unknown>): number | undefined {
+  const raw = row.expires_at ?? row.expired_at ?? row.expiresAt ?? row.ttl_at;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw > 1_000_000_000_000 ? raw : raw * 1000;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const asNumber = Number(raw);
+    if (Number.isFinite(asNumber) && asNumber > 0) {
+      return asNumber > 1_000_000_000_000 ? asNumber : asNumber * 1000;
+    }
+    const parsed = Date.parse(raw);
+    return Number.isNaN(parsed) ? undefined : parsed;
+  }
+  return undefined;
+}
+
+function secretOf(data: Record<string, unknown>): string | undefined {
+  for (const key of ['api_key', 'key', 'secret', 'token'] as const) {
+    const value = data[key];
+    if (typeof value === 'string' && value.length > 0) return value;
+  }
+  return undefined;
 }

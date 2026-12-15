@@ -119,4 +119,61 @@ describe('configureEmployeeModels', () => {
     expect(posts).toEqual([]);
     expect(result.chat.errorCode).toBe('MODEL_CONFLICT');
   });
+
+  it('merges existing parameters when enabling vision on a shared model', async () => {
+    const puts: unknown[] = [];
+    const result = await configureEmployeeModels(
+      fakeClient((method, path, body) => {
+        if (method === 'GET' && path === '/models') {
+          return json({ success: true, data: [] });
+        }
+        if (method === 'POST' && path === '/models') {
+          return json({ success: true, data: { id: 'm-chat' } }, 201);
+        }
+        if (method === 'GET' && path === '/models/m-chat') {
+          return json({
+            success: true,
+            data: {
+              id: 'm-chat',
+              name: 'deepseek-flash',
+              type: 'KnowledgeQA',
+              source: 'remote',
+              parameters: {
+                provider: 'generic',
+                base_url: 'http://models.example',
+                temperature: 0.2,
+              },
+            },
+          });
+        }
+        if (method === 'PUT') {
+          puts.push(body);
+          return json({ success: true, data: { id: 'm-chat' } });
+        }
+        if (path.includes('default-settings')) {
+          return json({
+            success: true,
+            data: { utility_model_id: 'u', asr_model_id: 'a' },
+          });
+        }
+        return json({ success: true, data: {} });
+      }),
+      {
+        tenantId: '17',
+        employeeKey: 'sk-test',
+        modelBaseUrl: 'http://models.example',
+        names,
+        probeEnabled: true,
+        env: catalogEnv,
+        fetchImpl: catalogFetch,
+      },
+    );
+    const visionPut = puts[0] as {
+      parameters?: Record<string, unknown>;
+    };
+    expect(visionPut.parameters?.supports_vision).toBe(true);
+    expect(visionPut.parameters?.temperature).toBe(0.2);
+    expect(visionPut.parameters?.base_url).toBe('http://models.example');
+    expect(result.vision.verified).toBe(true);
+  });
 });

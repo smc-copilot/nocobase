@@ -222,10 +222,28 @@ export async function configureEmployeeModels(
   } else {
     visionOk = true;
     if (shareName && byPurpose.chat.modelId) {
+      const current = await readModelRecord(
+        client,
+        input.tenantId,
+        byPurpose.chat.modelId,
+      );
+      const parameters = {
+        ...(current.parameters ?? {}),
+        provider:
+          readNonEmptyString(current.parameters?.provider) ?? 'generic',
+        base_url:
+          readNonEmptyString(current.parameters?.base_url) ??
+          input.modelBaseUrl,
+        api_key: input.employeeKey,
+        supports_vision: true,
+      };
       const updated = await client.put(
         `/models/${byPurpose.chat.modelId}`,
         {
-          parameters: { supports_vision: true },
+          name: current.name || chatName,
+          type: current.type || TYPE_OF.chat,
+          source: current.source ?? 'remote',
+          parameters,
         },
         input.tenantId,
       );
@@ -422,6 +440,7 @@ interface SpaceModel {
   readonly type: string;
   readonly source?: string;
   readonly baseUrl?: string;
+  readonly parameters?: Record<string, unknown>;
 }
 
 async function listSpaceModels(
@@ -463,6 +482,20 @@ async function resolveSpaceModel(
   return spaceModelOf({ ...listed, ...data }) ?? listed;
 }
 
+async function readModelRecord(
+  client: WeKnoraInitClient,
+  tenantId: string,
+  id: string,
+): Promise<SpaceModel> {
+  const result = await client.get(`/models/${id}`, undefined, tenantId);
+  if (result.status < 200 || result.status >= 300) {
+    return { id, name: '', type: '' };
+  }
+  const data =
+    asRecord(asRecord(result.body)?.data) ?? asRecord(result.body) ?? {};
+  return spaceModelOf({ id, ...data }) ?? { id, name: '', type: '' };
+}
+
 function spaceModelOf(item: unknown): SpaceModel | undefined {
   const row = asRecord(item);
   const id = readNonEmptyString(row?.id);
@@ -474,6 +507,7 @@ function spaceModelOf(item: unknown): SpaceModel | undefined {
     type: readNonEmptyString(row?.type) ?? '',
     source: readNonEmptyString(row?.source),
     baseUrl: normalizeBase(readNonEmptyString(parameters?.base_url)),
+    parameters,
   };
 }
 

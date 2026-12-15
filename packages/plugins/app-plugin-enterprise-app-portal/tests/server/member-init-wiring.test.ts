@@ -72,6 +72,7 @@ async function seedPortal(
     readonly existingTokenName?: string | null;
     readonly tokenKey?: string | null;
     readonly weknoraUserPresent?: boolean;
+    readonly canAccessAllTenants?: boolean;
   } = {},
 ): Promise<{
   harness: PortalHarness;
@@ -87,6 +88,7 @@ async function seedPortal(
   const existingTokenName = options.existingTokenName ?? null;
   const tokenKey =
     options.tokenKey === undefined ? 'sk-employee-key' : options.tokenKey;
+  const canAccessAllTenants = options.canAccessAllTenants !== false;
   const createdModels = new Map<
     string,
     { id: string; supportsVision: boolean }
@@ -192,7 +194,7 @@ async function seedPortal(
             user: {
               id: 'wk-admin',
               is_system_admin: true,
-              can_access_all_tenants: true,
+              can_access_all_tenants: canAccessAllTenants,
               role: 'admin',
             },
           },
@@ -668,5 +670,71 @@ describe('member initialization production wiring', () => {
         planId: run.runId,
       }),
     ).rejects.toMatchObject({ reason: 'PLAN_STALE' });
+  });
+
+  it('records step intent before remote writes and keeps it after the run', async () => {
+    const { harness } = await seedPortal();
+    opened.push(harness);
+    const run = await harness.services.memberInit.apply({
+      actorId: 'admin-1',
+      appCode: 'octop',
+      casdoorUserId: LOCATOR,
+      mode: 'resourcesOnly',
+      idemKey: randomUUID(),
+    });
+    const intents = await harness.database
+      .connection()
+      .query.selectFrom('enterprisePortalMemberInitSteps')
+      .select(['stepKey', 'attempt', 'state'])
+      .where('runId', '=', run.runId)
+      .where('attempt', '=', 0)
+      .execute();
+    expect(intents.length).toBeGreaterThan(0);
+    expect(intents.every((row) => String(row.state) === 'PENDING')).toBe(true);
+    expect(intents.some((row) => String(row.stepKey) === 'WK_USER')).toBe(true);
+    expect(intents.some((row) => String(row.stepKey) === 'KEY')).toBe(true);
+  });
+
+  it('reconciles recorded resources without remote writes or probes', async () => {
+    const { harness, trace } = await seedPortal();
+    opened.push(harness);
+    const run = await harness.services.memberInit.apply({
+      actorId: 'admin-1',
+      appCode: 'octop',
+      casdoorUserId: LOCATOR,
+      mode: 'resourcesOnly',
+      idemKey: randomUUID(),
+    });
+    const postsBefore = trace.newApiTokenPosts;
+    const probesBefore = trace.modelProbes;
+    const createsBefore = trace.weknoraCreateUser;
+    const reconciled = await harness.services.memberInit.reconcile(
+      run.runId,
+      'admin-1',
+    );
+    expect(reconciled.kind).toBe('reconcile');
+    expect(reconciled.runId).not.toBe(run.runId);
+    expect(trace.newApiTokenPosts).toBe(postsBefore);
+    expect(trace.modelProbes).toBe(probesBefore);
+    expect(trace.weknoraCreateUser).toBe(createsBefore);
+    expect(trace.putDefaults).toBe(0);
+    expect(stepOf(reconciled, 'WK_SPACE')?.state).toBe('VERIFIED');
+  });
+
+  it('does not grant model management from system-admin without cross-tenant access', async () => {
+    const { harness } = await seedPortal({
+      allowModelProbe: true,
+      canAccessAllTenants: false,
+    });
+    opened.push(harness);
+    const run = await harness.services.memberInit.apply({
+      actorId: 'admin-1',
+      appCode: 'octop',
+      casdoorUserId: LOCATOR,
+      mode: 'resourcesOnly',
+      idemKey: randomUUID(),
+    });
+    expect(stepOf(run, 'MODEL_CHAT')?.errorCode).toBe('MODEL_ROLE_DENIED');
+    expect(stepOf(run, 'WK_USER')?.state).toBe('VERIFIED');
   });
 });

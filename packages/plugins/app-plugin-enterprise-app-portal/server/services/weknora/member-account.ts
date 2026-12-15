@@ -242,6 +242,15 @@ export async function verifyPersonalSpace(
   };
 }
 
+export function resolveManagementServiceRole(
+  membership: 'owner' | 'admin' | 'none',
+  canAccessAllTenants: boolean,
+): 'admin' | 'owner' | 'none' {
+  if (membership === 'owner') return 'owner';
+  if (membership === 'admin' || canAccessAllTenants) return 'admin';
+  return 'none';
+}
+
 export async function managementRoleInSpace(
   client: WeKnoraInitClient,
   tenantId: string,

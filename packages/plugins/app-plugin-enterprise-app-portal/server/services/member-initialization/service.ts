@@ -31,9 +31,15 @@ import {
   createWeKnoraAccount,
   managementRoleInSpace,
   readManagementIdentity,
+  resolveManagementServiceRole,
   verifyPersonalSpace,
 } from '../weknora/member-account.js';
 import { WeKnoraInitClient } from '../weknora/init-client.js';
+import {
+  asRecord,
+  parseModelList,
+  readNonEmptyString,
+} from '../weknora/native-contracts.js';
 import { tryResolveSystemAdmin } from '../weknora/credentials.js';
 import {
   assertWeKnoraApiBaseUrl,
@@ -44,7 +50,10 @@ import type { WeKnoraInstanceRecord } from '../weknora/instance-store.js';
 import type { WeKnoraInstanceService } from '../weknora/instance-service.js';
 import type { WeKnoraOutboundRequest } from '../weknora/http-client.js';
 import { configureEmployeeModels } from './models.js';
-import { issueDedicatedSpaceKey } from './space-key.js';
+import {
+  issueDedicatedSpaceKey,
+  SPACE_API_KEY_SLOT,
+} from './space-key.js';
 import {
   locatorFromStoredHash,
   requestDigest,
@@ -55,6 +64,7 @@ import {
   authenticateModelCatalog,
   fetchIssuerGroups,
   issueEmployeeToken,
+  normalizeSeal,
   type SealSecret,
   type UnsealSecret,
 } from '../new-api/token-client.js';
@@ -103,6 +113,7 @@ export interface MemberInitResourceView {
     readonly state: string;
     readonly errorCode?: string;
     readonly nextAction?: string;
+    readonly remoteId?: string | null;
   };
 }
 
@@ -291,7 +302,7 @@ export class MemberInitializationService {
     readonly employeeRole: string;
     readonly ownerIds: readonly string[];
     readonly state?: string;
-  }): Promise<void> {
+  }): Promise<string> {
     const query = this.database().connection().query;
     const now = new Date();
     const existing = await query
@@ -314,12 +325,13 @@ export class MemberInitializationService {
         .set(values)
         .where('id', '=', existing.id)
         .execute();
-      return;
+      return String(existing.id);
     }
+    const id = randomUUID();
     await query
       .insertInto('enterprisePortalWeKnoraSpaceBindings')
       .values({
-        id: randomUUID(),
+        id,
         instanceId: input.instanceId,
         userBindingId: input.userBindingId,
         leaseOwner: null,
@@ -330,6 +342,7 @@ export class MemberInitializationService {
         ...values,
       })
       .execute();
+    return id;
   }
 
   public async registrationSummary(appCode: string): Promise<
@@ -518,30 +531,26 @@ export class MemberInitializationService {
     const instance = binding
       ? await this.weknora.getInstanceById(binding.weknoraInstanceId)
       : undefined;
-    let remote: Record<string, string> = {};
-    if (instance && parent.resources?.weknoraUser.userId) {
+    const steps = [...parent.steps];
+    if (instance && parent.resources) {
       const session = await this.openInitClient(instance);
       if (session.ok) {
-        const space = await verifyPersonalSpace(session.client, {
-          weknoraUserId: parent.resources.weknoraUser.userId,
-          homeTenantId: parent.resources.weknoraUser.homeTenantId,
-          isNewAccount: false,
-        });
-        remote = {
-          spaceState: space.state,
-          spaceError: space.errorCode ?? '',
-        };
+        const reconciled = await this.reconcileRemote(
+          session.client,
+          parent.resources,
+        );
+        for (let index = 0; index < steps.length; index += 1) {
+          const current = steps[index];
+          const next = reconciled[current.stepKey];
+          if (!next) continue;
+          steps[index] = {
+            ...current,
+            state: next.state,
+            errorCode: next.errorCode ?? current.errorCode,
+          };
+        }
       }
     }
-    const steps = parent.steps.map((step) =>
-      step.stepKey === 'WK_SPACE' && remote.spaceState
-        ? {
-            ...step,
-            state: remote.spaceState,
-            errorCode: remote.spaceError || step.errorCode,
-          }
-        : step,
-    );
     const view: StoredRun = {
       ...parent,
       runId: randomUUID(),
@@ -692,6 +701,8 @@ export class MemberInitializationService {
       | undefined;
     let ownerConfirmed = false;
     let serviceRole: 'admin' | 'owner' | 'none' = 'none';
+    let spaceBindingId: string | undefined;
+    let spaceKeyRemoteId: string | null = null;
     let employeeKeyPlain: string | undefined;
     let provenKey = false;
     if (
@@ -754,6 +765,7 @@ export class MemberInitializationService {
       createWeKnoraUser:
         input.write && identity.employeeNo && identity.email
           ? async () => {
+              await this.recordStepIntent(input.reservedRunId, 'WK_USER');
               if (!session || !session.ok) {
                 return {
                   state: 'BLOCKED',
@@ -821,7 +833,7 @@ export class MemberInitializationService {
                   weknoraUserId: nativeId,
                   homeTenantId: account?.homeTenantId ?? null,
                 });
-                await this.upsertWeKnoraSpace({
+                spaceBindingId = await this.upsertWeKnoraSpace({
                   instanceId: binding.weknoraInstanceId,
                   userBindingId,
                   targetTenantId: space.targetTenantId,
@@ -834,22 +846,10 @@ export class MemberInitializationService {
                   session.identity.userId,
                 );
                 ownerConfirmed = role === 'owner';
-                serviceRole =
-                  role === 'owner'
-                    ? 'owner'
-                    : role === 'admin' ||
-                        session.identity.canAccessAllTenants ||
-                        session.identity.isSystemAdmin
-                      ? 'admin'
-                      : 'none';
-                if (
-                  session.identity.canAccessAllTenants &&
-                  serviceRole === 'none'
-                ) {
-                  serviceRole = 'admin';
-                }
-              } else if (session.identity.canAccessAllTenants) {
-                serviceRole = 'admin';
+                serviceRole = resolveManagementServiceRole(
+                  role,
+                  session.identity.canAccessAllTenants,
+                );
               }
               return {
                 ...space,
@@ -860,6 +860,7 @@ export class MemberInitializationService {
           : undefined,
       issueSpaceKey: input.write
         ? async () => {
+            await this.recordStepIntent(input.reservedRunId, 'WK_KEY');
             if (!session || !session.ok || !spaceHome) {
               return { state: 'BLOCKED', errorCode: 'WAIT_OWNER' };
             }
@@ -869,15 +870,60 @@ export class MemberInitializationService {
             if (!keyPolicy) {
               return { state: 'BLOCKED', errorCode: 'KEY_SCOPE_REQUIRED' };
             }
-            return issueDedicatedSpaceKey(session.client, {
+            const existing = spaceBindingId
+              ? await this.loadSpaceKeyBinding(spaceBindingId)
+              : null;
+            const issued = await issueDedicatedSpaceKey(session.client, {
               tenantId: spaceHome,
               policy: keyPolicy,
+              existingRemoteId: existing?.remoteId,
             });
+            spaceKeyRemoteId = issued.remoteId ?? existing?.remoteId ?? null;
+            const { secret, ...publicResult } = issued;
+            if (secret && spaceBindingId && this.sealSecret) {
+              try {
+                const sealed = normalizeSeal(this.sealSecret(secret));
+                await this.upsertSpaceKeyBinding({
+                  spaceId: spaceBindingId,
+                  remoteId: issued.remoteId ?? '',
+                  sealed: sealed.sealed,
+                  keyVersion: sealed.keyVersion,
+                  state: 'VERIFIED',
+                });
+              } catch {
+                await this.upsertSpaceKeyBinding({
+                  spaceId: spaceBindingId,
+                  remoteId: issued.remoteId ?? '',
+                  sealed: null,
+                  keyVersion: 1,
+                  state: 'SECRET_UNAVAILABLE',
+                });
+                return {
+                  ...publicResult,
+                  state: 'BLOCKED',
+                  errorCode: 'SECRET_UNAVAILABLE',
+                };
+              }
+            } else if (
+              issued.remoteId &&
+              spaceBindingId &&
+              issued.errorCode === 'SECRET_UNAVAILABLE'
+            ) {
+              await this.upsertSpaceKeyBinding({
+                spaceId: spaceBindingId,
+                remoteId: issued.remoteId,
+                sealed: existing?.sealed ?? null,
+                keyVersion: existing?.keyVersion ?? 1,
+                state: 'SECRET_UNAVAILABLE',
+              });
+            }
+            return publicResult;
           }
         : undefined,
       issueModelKey:
         input.write && identity.identity === 'VERIFIED' && policy && tokenName
           ? async () => {
+              await this.recordStepIntent(input.reservedRunId, 'KEY');
               const issued = await issueEmployeeToken(
                 this.env(),
                 {
@@ -984,6 +1030,7 @@ export class MemberInitializationService {
           : undefined,
       configureModels: input.write
         ? async () => {
+            await this.recordStepIntent(input.reservedRunId, 'MODEL_CHAT');
             if (
               !session ||
               !session.ok ||
@@ -1010,10 +1057,6 @@ export class MemberInitializationService {
           }
         : undefined,
     };
-
-    if (session?.ok && session.identity.isSystemAdmin) {
-      if (session.identity.canAccessAllTenants) serviceRole = 'admin';
-    }
 
     const planned = !input.write;
     const result = await executeInitialization(
@@ -1058,6 +1101,7 @@ export class MemberInitializationService {
       group: policy?.group ?? null,
       models: lastModels,
       names,
+      spaceKeyRemoteId,
     });
     const payload: InitRequestPayload = {
       mode: input.mode,
@@ -1461,6 +1505,198 @@ export class MemberInitializationService {
       .execute();
   }
 
+  private async recordStepIntent(
+    runId: string | undefined,
+    stepKey: string,
+  ): Promise<void> {
+    if (!runId) return;
+    const query = this.database().connection().query;
+    const existing = await query
+      .selectFrom('enterprisePortalMemberInitSteps')
+      .select(['id'])
+      .where('runId', '=', runId)
+      .where('stepKey', '=', stepKey)
+      .where('resourceKey', '=', stepKey)
+      .where('attempt', '=', 0)
+      .executeTakeFirst();
+    if (existing) return;
+    const now = new Date();
+    await query
+      .insertInto('enterprisePortalMemberInitSteps')
+      .values({
+        id: randomUUID(),
+        runId,
+        stepKey,
+        resourceKey: stepKey,
+        attempt: 0,
+        state: 'PENDING',
+        beforeHash: null,
+        afterHash: null,
+        remoteId: null,
+        submittedAt: now,
+        verifiedAt: null,
+        errorCode: null,
+        result: JSON.stringify({ action: 'CREATE', nextAction: 'NONE' }),
+        retryable: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .execute();
+  }
+
+  private async loadSpaceKeyBinding(spaceId: string): Promise<{
+    remoteId: string | null;
+    sealed: string | null;
+    keyVersion: number | null;
+  } | null> {
+    const row = await this.database()
+      .connection()
+      .query.selectFrom('enterprisePortalWeKnoraResourceBindings')
+      .select(['remoteId', 'sealed', 'keyVersion'])
+      .where('spaceId', '=', spaceId)
+      .where('slot', '=', SPACE_API_KEY_SLOT)
+      .executeTakeFirst();
+    if (!row) return null;
+    return {
+      remoteId: typeof row.remoteId === 'string' ? row.remoteId : null,
+      sealed: typeof row.sealed === 'string' ? row.sealed : null,
+      keyVersion: typeof row.keyVersion === 'number' ? row.keyVersion : null,
+    };
+  }
+
+  private async upsertSpaceKeyBinding(input: {
+    readonly spaceId: string;
+    readonly remoteId: string;
+    readonly sealed: string | null;
+    readonly keyVersion: number;
+    readonly state: string;
+  }): Promise<void> {
+    const query = this.database().connection().query;
+    const now = new Date();
+    const existing = await query
+      .selectFrom('enterprisePortalWeKnoraResourceBindings')
+      .select(['id'])
+      .where('spaceId', '=', input.spaceId)
+      .where('slot', '=', SPACE_API_KEY_SLOT)
+      .executeTakeFirst();
+    const values = {
+      remoteId: input.remoteId,
+      sealed: input.sealed,
+      keyVersion: input.keyVersion,
+      state: input.state,
+      verifiedAt: input.state === 'VERIFIED' ? now : null,
+      updatedAt: now,
+    };
+    if (existing) {
+      await query
+        .updateTable('enterprisePortalWeKnoraResourceBindings')
+        .set(values)
+        .where('id', '=', existing.id)
+        .execute();
+      return;
+    }
+    await query
+      .insertInto('enterprisePortalWeKnoraResourceBindings')
+      .values({
+        id: randomUUID(),
+        spaceId: input.spaceId,
+        slot: SPACE_API_KEY_SLOT,
+        type: 'space-api-key',
+        purposes: JSON.stringify(['retrieve']),
+        managedFields: JSON.stringify(['full_access', 'capabilities']),
+        lastApplied: null,
+        observedHash: null,
+        scope: JSON.stringify({
+          name: 'portal-retrieve',
+          full_access: false,
+          capabilities: ['retrieve'],
+        }),
+        leaseOwner: null,
+        leaseUntil: null,
+        fence: 0,
+        rev: 1,
+        createdAt: now,
+        ...values,
+      })
+      .execute();
+  }
+
+  private async reconcileRemote(
+    client: WeKnoraInitClient,
+    resources: MemberInitResourceView,
+  ): Promise<Record<string, { state: string; errorCode?: string }>> {
+    const out: Record<string, { state: string; errorCode?: string }> = {};
+    if (resources.weknoraUser.userId) {
+      const space = await verifyPersonalSpace(client, {
+        weknoraUserId: resources.weknoraUser.userId,
+        homeTenantId: resources.weknoraUser.homeTenantId,
+        isNewAccount: false,
+      });
+      if (
+        space.errorCode === 'USER_CONFLICT' ||
+        space.errorCode === 'USER_DISABLED'
+      ) {
+        out.WK_USER = { state: 'BLOCKED', errorCode: space.errorCode };
+      }
+      out.WK_SPACE = {
+        state: space.state,
+        errorCode: space.errorCode,
+      };
+    }
+    const tenantId = resources.weknoraSpace.targetTenantId;
+    if (tenantId) {
+      const models = await client.get('/models', undefined, tenantId);
+      const parsed = parseModelList({
+        status: models.status,
+        headers: models.headers,
+        body: models.body,
+      });
+      if (!parsed.ok) {
+        for (const purpose of resources.models) {
+          out[`MODEL_${purpose.purpose.toUpperCase()}`] = {
+            state: 'UNKNOWN',
+            errorCode: 'REMOTE_UNKNOWN',
+          };
+        }
+        out.DEFAULTS = { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
+      } else {
+        const ids = new Set(
+          parsed.value.items
+            .map((item) => readNonEmptyString(asRecord(item)?.id))
+            .filter((id): id is string => Boolean(id)),
+        );
+        for (const purpose of resources.models) {
+          if (!purpose.modelId) continue;
+          const key = `MODEL_${purpose.purpose.toUpperCase()}`;
+          out[key] = ids.has(purpose.modelId)
+            ? { state: purpose.state }
+            : { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
+        }
+        const defaults = await client.get(
+          '/tenants/kv/default-settings',
+          undefined,
+          tenantId,
+        );
+        if (defaults.status < 200 || defaults.status >= 300) {
+          out.DEFAULTS = { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
+        }
+      }
+      if (resources.spaceKey.remoteId) {
+        const keys = await client.get(
+          `/tenants/${encodeURIComponent(tenantId)}/api-keys`,
+          undefined,
+          tenantId,
+        );
+        if (keys.status === 403) {
+          out.WK_KEY = { state: 'BLOCKED', errorCode: 'WAIT_OWNER' };
+        } else if (keys.status < 200 || keys.status >= 300) {
+          out.WK_KEY = { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
+        }
+      }
+    }
+    return out;
+  }
+
   private async persist(view: StoredRun, parentRunId?: string): Promise<void> {
     const now = new Date();
     const plan = JSON.stringify({
@@ -1505,6 +1741,7 @@ export class MemberInitializationService {
       await query
         .deleteFrom('enterprisePortalMemberInitSteps')
         .where('runId', '=', view.runId)
+        .where('attempt', '!=', 0)
         .execute();
     } else {
       await query
@@ -1644,6 +1881,7 @@ function buildResources(
     group: string | null;
     models?: ModelPortResult;
     names: ReturnType<typeof modelNamesOf>;
+    spaceKeyRemoteId?: string | null;
   },
 ): MemberInitResourceView {
   const of = (key: string) => steps.find((step) => step.stepKey === key);
@@ -1708,6 +1946,7 @@ function buildResources(
       state: of('WK_KEY')?.state ?? 'BLOCKED',
       errorCode: of('WK_KEY')?.errorCode,
       nextAction: of('WK_KEY')?.nextAction,
+      remoteId: facts.spaceKeyRemoteId ?? null,
     },
   };
 }

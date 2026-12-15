@@ -65,7 +65,10 @@ describe('issueDedicatedSpaceKey', () => {
             ],
           });
         }
-        return Response.json({ success: true, data: { id: 'k-new' } });
+        return Response.json({
+          success: true,
+          data: { id: 'k-new', api_key: 'wk-space-secret' },
+        });
       }),
       { tenantId: '17', policy: { coverage: 'dedicated', knowledgeBaseIds: [], ttlDays: 30 } },
     );
@@ -74,6 +77,7 @@ describe('issueDedicatedSpaceKey', () => {
       reused: false,
       remoteId: 'k-new',
     });
+    expect(result.secret).toBe('wk-space-secret');
     expect(methods.some((entry) => entry.startsWith('POST '))).toBe(true);
   });
 
@@ -90,6 +94,8 @@ describe('issueDedicatedSpaceKey', () => {
               name: 'portal-retrieve',
               full_access: false,
               capabilities: ['retrieve'],
+              status: 'active',
+              expires_at: '2099-01-01T00:00:00.000Z',
             },
           ],
         });
@@ -101,6 +107,34 @@ describe('issueDedicatedSpaceKey', () => {
       reused: true,
       remoteId: 'k-managed',
     });
+    expect(methods.some((entry) => entry.startsWith('POST '))).toBe(false);
+    expect(result.secret).toBeUndefined();
+  });
+
+  it('does not issue another key when a dedicated key is expired', async () => {
+    const methods: string[] = [];
+    const result = await issueDedicatedSpaceKey(
+      clientFor(async (url, init) => {
+        methods.push(`${init?.method ?? 'GET'} ${String(url)}`);
+        return Response.json({
+          success: true,
+          data: [
+            {
+              id: 'k-old',
+              name: 'portal-retrieve',
+              full_access: false,
+              capabilities: ['retrieve'],
+              status: 'expired',
+            },
+          ],
+        });
+      }),
+      {
+        tenantId: '17',
+        policy: { coverage: 'dedicated', knowledgeBaseIds: [], ttlDays: 30 },
+      },
+    );
+    expect(result.state).not.toBe('VERIFIED');
     expect(methods.some((entry) => entry.startsWith('POST '))).toBe(false);
   });
 });

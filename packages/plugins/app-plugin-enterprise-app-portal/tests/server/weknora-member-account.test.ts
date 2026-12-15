@@ -4,6 +4,7 @@ import { WeKnoraInitClient } from '../../server/services/weknora/init-client.js'
 import type { WeKnoraInstanceRecord } from '../../server/services/weknora/instance-store.js';
 import {
   createWeKnoraAccount,
+  resolveManagementServiceRole,
   verifyPersonalSpace,
 } from '../../server/services/weknora/member-account.js';
 import { positiveIntegerId } from '../../server/services/weknora/tenant-id.js';
@@ -149,6 +150,15 @@ describe('WeKnora account adoption', () => {
       },
     );
     expect(result.errorCode).toBe('PERSONAL_SPACE_MISSING');
+  });
+});
+
+describe('management service role', () => {
+  it('does not infer model management from system-admin alone', () => {
+    expect(resolveManagementServiceRole('none', false)).toBe('none');
+    expect(resolveManagementServiceRole('none', true)).toBe('admin');
+    expect(resolveManagementServiceRole('admin', false)).toBe('admin');
+    expect(resolveManagementServiceRole('owner', true)).toBe('owner');
   });
 });
 
