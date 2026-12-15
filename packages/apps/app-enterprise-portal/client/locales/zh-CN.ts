@@ -175,6 +175,16 @@ const zhCN: AppResource = {
     portalAgentGrantsColumnAccount: '账号名',
     portalAgentGrantsColumnSync: '账号同步',
     portalAgentGrantsColumnExperts: '授权专家',
+    portalAgentGrantsColumnWeKnora: 'WeKnora 注册',
+    portalAgentGrantsColumnNewApi: 'NEW-API 注册',
+    portalAgentGrantsWeKnoraRegistered: '已注册',
+    portalAgentGrantsWeKnoraUnregistered: '未注册',
+    portalAgentGrantsWeKnoraMissingNo: '缺少工号',
+    portalAgentGrantsWeKnoraLoginFailed: '管理员登录失败',
+    portalAgentGrantsNewApiIssued: '已签发',
+    portalAgentGrantsNewApiPolicy: '策略未配置',
+    portalAgentGrantsNewApiUnregistered: '未注册',
+    portalAgentGrantsNewApiProbeOff: '未开通',
     portalAgentGrantsColumnActions: '操作',
     portalAgentGrantsRemove: '移除',
     portalAgentGrantsRemoveTitle: '移除未同步员工',
@@ -211,6 +221,11 @@ const zhCN: AppResource = {
     portalAgentGrantsInstallHint:
       '已有账号不创建用户，也不修改默认专家。只按尚未拥有的模板新建专家。',
     portalAgentGrantsInstallExperts: '安装专家',
+    portalAgentGrantsFillResources: '初始化 / 补齐资源',
+    portalAgentGrantsFillDone: '资源补齐已提交',
+    portalAgentGrantsFillIncomplete: '资源补齐没有全部完成',
+    portalAgentGrantsFillFailed: '资源补齐没有提交',
+    portalAgentGrantsUnboundOctop: '未绑定 Octop',
     portalAgentGrantsInstallDone: '专家安装已提交',
     portalAgentGrantsDefaultExpert: '默认专家',
     portalAgentGrantsDefaultExpertOptional:
@@ -313,6 +328,94 @@ const zhCN: AppResource = {
     portalAgentUsersManage: '管理',
     portalAgentUsersInitialize: '初始化',
     portalAgentUsersEmpty: '没有已授权员工。',
+    portalWeknora: 'WeKnora 资源管理',
+    portalWeknoraDescription:
+      '配置 WeKnora 管理连接并按能力检查。本模块只读取 Casdoor 授权结果，不改变应用授权。',
+    portalWeknoraInstance: '实例',
+    portalWeknoraApplications: 'WeKnora 应用',
+    portalWeknoraEmptyApplications:
+      '应用目录中没有 appType=weknora 的记录。请先在现有应用目录中创建。',
+    portalWeknoraSelectApplication: '请选择一个 WeKnora 应用。',
+    portalWeknoraReadOnly:
+      '当前仅可查看实例配置。保存、连接检查、身份确认和本地停用需要连接配置权限。',
+    portalWeknoraFrozen: '管理写入已冻结',
+    portalWeknoraFrozenHint:
+      '目录应用类型、Casdoor 映射或部署身份已漂移（{{reason}}）。确认仍为同一逻辑实例后再写入。Casdoor 授权和应用启动不受影响。',
+    portalWeknoraProbeTenant: '探测空间 ID',
+    portalWeknoraProbeTenantHint:
+      '用于空间级只读检查的 WeKnora 空间 ID。留空则跳过这些检查，不会自动选择目录中的第一个空间。',
+    portalWeknoraSavedTarget:
+      '已保存目标 {{url}}，revision {{revision}}，探测空间 {{space}}。',
+    portalWeknoraNotSaved: '尚未保存',
+    portalWeknoraNoProbeSpace: '未配置',
+    portalWeknoraSaveBeforeCheck:
+      '请先保存草稿再检查。检查针对已保存目标，而不是未保存的编辑。',
+    portalWeknoraConflict: '已保存配置已变更',
+    portalWeknoraConflictHint:
+      '本地草稿已保留。当前已保存 revision 为 {{revision}}。请加载最新配置、比较后再提交。',
+    portalWeknoraReloadLatest: '加载最新配置',
+    portalWeknoraConfirm: '确认同一逻辑部署',
+    portalWeknoraConfirmTitle: '确认仍为同一逻辑部署',
+    portalWeknoraConfirmHint:
+      '仅更新本地已确认身份。不会自动启用管理写入，也不会改写 Casdoor 或创建远端业务资源。',
+    portalWeknoraConfirmReason: '管理员确认仍为同一逻辑部署。',
+    portalWeknoraConfirmEvidence:
+      '管理员已核对目录映射、规范化管理目标和获批凭据引用。',
+    portalWeknoraConfirmDone: '身份已在本地确认',
+    portalWeknoraConfirmFailed: '无法确认 WeKnora 身份。',
+    portalWeknoraDisable: '关闭管理写入',
+    portalWeknoraDisableTitle: '在本地关闭管理写入',
+    portalWeknoraDisableHint:
+      '仅将 managementEnabled 设为 false。不查询 DNS、不连接 WeKnora、不解析秘密，也不删除远端资源。身份和出站策略允许时，只读检查仍可运行。',
+    portalWeknoraDisableReason: '管理员在本地关闭了管理写入。',
+    portalWeknoraDisableDone: '已在本地关闭管理写入',
+    portalWeknoraDisableFailed: '无法关闭 WeKnora 管理写入。',
+    portalWeknoraWritePending: '写入权限待执行验证',
+    portalWeknoraCurrentness:
+      '证据当前性：{{currentness}}。检查时间 {{checkedAt}}。',
+    portalWeknoraDeploymentKey: '部署标识',
+    portalWeknoraExpectedVersion: '期望版本',
+    portalWeknoraApiBaseUrl: '管理 API 地址',
+    portalWeknoraPlatformKeyRef: '平台 API Key 引用',
+    portalWeknoraSystemAdminRef: '系统管理员会话引用',
+    portalWeknoraTenantOperatorRef: '租户操作者引用',
+    portalWeknoraRefNone: '未配置',
+    portalWeknoraManagementEnabled: '允许管理写入',
+    portalWeknoraManagementEnabledHint:
+      '默认关闭。关闭后禁止新增远端写入，不改变 Casdoor 授权或应用启动。',
+    portalWeknoraSave: '保存连接',
+    portalWeknoraTestConnection: '运行能力检查',
+    portalWeknoraConfigSaved: 'WeKnora 连接已保存',
+    portalWeknoraConfigFailed: '无法保存 WeKnora 连接。',
+    portalWeknoraCheckDone: '能力检查已完成',
+    portalWeknoraCheckFailed: '无法运行 WeKnora 能力检查。',
+    portalWeknoraNoOverallHealthy:
+      '接口返回了总体健康标志，本模块不得展示该项。',
+    portalWeknoraChecks: '能力检查',
+    portalWeknoraChecksHint:
+      '结果按能力分项列出。读取通过不等于写入已验证。没有总体健康状态。未知 RBAC 不能当成隔离已经生效。检查可为原生读取登录，但不会创建或修改业务资源。',
+    portalWeknoraCheckCategory: '能力',
+    portalWeknoraCheckVerdict: '结果',
+    portalWeknoraCheckSummary: '证据',
+    portalWeknoraCheckPending: '尚未检查。',
+    portalWeknoraCheck: {
+      network: '地址与网络',
+      version: '版本',
+      platformCredential: '平台凭据',
+      userManagement: '用户管理',
+      spaceOperations: '空间操作',
+      rbacEnforcement: '角色强制执行',
+      modelsAgents: '模型与智能体',
+      sharing: '共享',
+    },
+    portalWeknoraVerdict: {
+      passed: '读取已通过',
+      failed: '未通过',
+      unknown: '未知（未通过）',
+      notConfigured: '未配置',
+      pendingExecutionVerification: '待执行验证',
+      unavailable: '不可用',
+    },
   },
 };
 

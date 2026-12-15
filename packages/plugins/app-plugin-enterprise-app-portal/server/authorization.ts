@@ -11,7 +11,30 @@ import {
   SETTINGS_AUDIT,
   SETTINGS_CASDOOR,
   SETTINGS_CATALOG,
+  SETTINGS_WEKNORA,
+  type WeKnoraSettingsAction,
 } from './config.js';
+
+const WEKNORA_ACTION_TITLES: readonly {
+  readonly name: WeKnoraSettingsAction;
+  readonly title: string;
+}[] = [
+  { name: 'view', title: 'View WeKnora instances and capability checks' },
+  {
+    name: 'connectionConfig',
+    title: 'Configure WeKnora management connections',
+  },
+  { name: 'accounts', title: 'Manage WeKnora account bindings' },
+  { name: 'spaces', title: 'Manage WeKnora spaces and members' },
+  { name: 'models', title: 'Manage WeKnora model configurations' },
+  { name: 'agents', title: 'Manage WeKnora agents' },
+  { name: 'sharing', title: 'Manage WeKnora sharing organizations' },
+  { name: 'grantExecution', title: 'Execute WeKnora grant profiles' },
+  { name: 'revoke', title: 'Revoke WeKnora managed relations' },
+  { name: 'accountDisable', title: 'Disable or restore WeKnora accounts' },
+  { name: 'taskRecovery', title: 'Recover WeKnora management tasks' },
+  { name: 'audit', title: 'View WeKnora management audit events' },
+];
 
 export function registerPortalSettings(authz: AppAuthorization): void {
   authz.ui.sections.add({
@@ -54,6 +77,21 @@ export function registerPortalSettings(authz: AppAuthorization): void {
           title: 'Configure Octop instances and create agent grants',
         },
       ],
+    },
+    {
+      id: 'enterpriseAppPortal.memberResources',
+      title: 'Employee resource initialization',
+      actions: [
+        { name: 'preview', title: 'Preview employee resource initialization' },
+        { name: 'execute', title: 'Run employee resource initialization' },
+        { name: 'issueModelKey', title: 'Issue an employee model key' },
+        { name: 'issueSpaceKey', title: 'Issue a personal space key' },
+      ],
+    },
+    {
+      id: SETTINGS_WEKNORA,
+      title: 'WeKnora resource management',
+      actions: [...WEKNORA_ACTION_TITLES],
     },
   ] as const;
   for (const item of items) {

@@ -19,6 +19,7 @@ import {
 } from '../config.js';
 import type { EnterprisePortalServices } from '../services/composition.js';
 import { registerAgentGrantRoutes } from './agent-grants.js';
+import { registerWeKnoraRoutes } from './weknora.js';
 import {
   createRouteTicketRedeemRouter,
   registerRouteTicketSessionRoutes,
@@ -532,6 +533,11 @@ export function createPortalRouter(
   );
 
   registerAgentGrantRoutes(router, {
+    services,
+    permit,
+    identityOf,
+  });
+  registerWeKnoraRoutes(router, {
     services,
     permit,
     identityOf,

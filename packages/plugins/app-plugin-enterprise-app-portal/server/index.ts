@@ -9,6 +9,11 @@ export type {
   EnterpriseAppPortalRoutingConfig,
   PortalAppType,
   ResolvedCasdoorManagement,
+  WeKnoraRuntimeConfig,
+  WeKnoraSourceTenantKeyRef,
+  WeKnoraSystemAdminCredentialRef,
+  WeKnoraTenantOperatorCredentialRef,
+  MemberInitializationConfig,
 } from './config.js';
 export { resolveCasdoorManagement } from './config.js';
 export {
@@ -39,6 +44,14 @@ export {
   SETTINGS_AUDIT,
   SETTINGS_CASDOOR,
   SETTINGS_CATALOG,
+  SETTINGS_WEKNORA,
+  WEKNORA_API_ALLOW_HTTP_ENV,
+  WEKNORA_API_ALLOW_PRIVATE_DNS_ENV,
+  WEKNORA_API_HOST_ALLOWLIST_ENV,
+  WEKNORA_MAX_WRITE_TASKS_ENV,
+  WEKNORA_PLATFORM_API_KEY_REFS_ENV,
+  WEKNORA_REMOTE_TIMEOUT_MS_ENV,
+  WEKNORA_SETTINGS_ACTIONS,
 } from './config.js';
 export { createEnterprisePortalServices } from './services/composition.js';
 export type { EnterprisePortalServices } from './services/composition.js';

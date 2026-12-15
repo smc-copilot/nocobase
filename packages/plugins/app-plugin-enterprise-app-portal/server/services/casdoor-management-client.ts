@@ -23,6 +23,10 @@ export interface CasdoorUserView {
   readonly groups: readonly string[];
   readonly isForbidden: boolean;
   readonly isDeleted: boolean;
+  /** Management id when it is not the owner/name locator. */
+  readonly subjectId?: string | null;
+  /** Casdoor employeeNo, otherwise properties.employeeNo. Not the login name. */
+  readonly employeeNo?: string | null;
 }
 
 export interface CasdoorApplicationView {
@@ -136,11 +140,18 @@ function parseUser(value: unknown): CasdoorUserView | undefined {
   if (!isRecord(value)) return undefined;
   const owner = readString(value.owner) ?? '';
   const name = readString(value.name) ?? '';
-  const id =
-    readString(value.id) ?? (owner && name ? `${owner}/${name}` : undefined);
-  if (!id || !name) return undefined;
+  const id = readString(value.id) ?? '';
+  const locator = owner && name ? `${owner}/${name}` : '';
+  const subjectId = id !== '' && id !== locator ? id : null;
+  const storedId = id || locator;
+  if (!storedId || !name) return undefined;
+  const properties = isRecord(value.properties) ? value.properties : undefined;
+  const employeeNo =
+    readString(value.employeeNo)?.trim() ||
+    (properties ? readString(properties.employeeNo)?.trim() : '') ||
+    null;
   return {
-    id,
+    id: storedId,
     owner,
     name,
     displayName: readString(value.displayName) ?? name,
@@ -152,6 +163,8 @@ function parseUser(value: unknown): CasdoorUserView | undefined {
     groups: readStrings(value.groups),
     isForbidden: value.isForbidden === true,
     isDeleted: value.isDeleted === true,
+    subjectId,
+    employeeNo,
   };
 }
 

@@ -1,4 +1,5 @@
 import type { AppPluginApplication } from '@nocobase/app-server/plugins';
+import { secretsServiceToken } from '@nocobase/app-server/secrets';
 import { databaseManagerToken } from '@nocobase/db';
 import { ServiceProvider } from '@nocobase/service-provider';
 
@@ -34,7 +35,30 @@ export class EnterprisePortalProvider extends ServiceProvider<AppPluginApplicati
       createEnterprisePortalServices(
         () => resolver.resolve(databaseManagerToken),
         () => this.config(),
-        { env },
+        {
+          env,
+          seal: (plaintext) => {
+            if (!container.has(secretsServiceToken)) {
+              throw new Error('SECRET_UNAVAILABLE');
+            }
+            const secrets = container.resolve(secretsServiceToken);
+            const sealed = secrets.seal(plaintext, {
+              purpose: 'enterpriseAppPortal.memberModelKey',
+            });
+            return {
+              sealed,
+              keyVersion: secrets.inspect(sealed).version,
+            };
+          },
+          unseal: (sealed) => {
+            if (!container.has(secretsServiceToken)) {
+              throw new Error('SECRET_UNAVAILABLE');
+            }
+            return container.resolve(secretsServiceToken).open(sealed, {
+              purpose: 'enterpriseAppPortal.memberModelKey',
+            });
+          },
+        },
       ),
     );
   }

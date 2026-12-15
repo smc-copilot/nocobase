@@ -9,6 +9,7 @@ import {
   Cable,
   Table2,
   Bot,
+  Brain,
 } from 'lucide-react';
 import {
   defineAppRoutes,
@@ -143,6 +144,30 @@ const systemSettingsRoutes: AppClientRouteContribution = defineAppRoutes([
     },
     breadcrumb: { title: 'settings.portalAgentUsers' },
     componentLoader: () => import('./portal-agent-users.js'),
+  },
+  {
+    parent: 'settingsBusiness',
+    name: 'settingsPortalWeknora',
+    navigation: {
+      title: 'settings.portalWeknora',
+      description: 'settings.portalWeknoraDescription',
+      icon: Brain,
+    },
+    breadcrumb: { title: 'settings.portalWeknora' },
+    children: [
+      {
+        name: 'settingsPortalWeknoraInstance',
+        path: '/portal-weknora',
+        auth: 'required',
+        authz: {
+          resource: { type: 'settings', id: 'enterpriseAppPortal.weknora' },
+          action: 'view',
+        },
+        navigation: { title: 'settings.portalWeknoraInstance' },
+        breadcrumb: { title: 'settings.portalWeknoraInstance' },
+        componentLoader: () => import('./portal-weknora.js'),
+      },
+    ],
   },
   {
     parent: 'settingsBusiness',

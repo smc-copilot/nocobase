@@ -5,6 +5,7 @@ import {
   AUTO_LAUNCH_MODES,
   CASDOOR_AUTH_MODES,
   OCTOP_API_AUTH_MODES,
+  WEKNORA_ACCOUNT_CONTROL_MODES,
 } from '../config.js';
 import type {
   AuthorizedApplicationView,
@@ -28,6 +29,15 @@ import type {
   EmployeeOctopState,
 } from '../services/agent-grants-read.js';
 import type { OctopPublishedExpert } from '../services/octop-management-client.js';
+import type {
+  WeKnoraApplicationView,
+  WeKnoraCapabilitiesView,
+  WeKnoraInstanceConfigView,
+} from '../services/weknora/instance-service.js';
+import type {
+  WeKnoraCapabilityCheckItem,
+  WeKnoraCapabilityReport,
+} from '../services/weknora/capability-checks.js';
 
 export const AppCodeParam: z.ZodType<{ appCode: string }> = z.object({
   appCode: z
@@ -714,3 +724,279 @@ export const RouteTicketRedeemSchema: z.ZodType<{
     consumed: z.literal(true),
   })
   .meta({ ref: 'EnterpriseAppPortalRedeemedRouteTicket' });
+
+const credentialRefName = z
+  .string()
+  .regex(/^[A-Za-z][A-Za-z0-9._-]*$/u)
+  .max(64);
+
+export const WeKnoraInstanceConfigInput: z.ZodType<{
+  deploymentKey?: string;
+  apiBaseUrl?: string;
+  expectedVersion?: string | null;
+  managementEnabled?: boolean;
+  platformApiKeyRef?: string | null;
+  systemAdminCredentialRef?: string | null;
+  tenantOperatorCredentialRefs?: readonly string[];
+  sourceTenantKeyRefs?: readonly string[];
+  accountControlMode?: (typeof WEKNORA_ACCOUNT_CONTROL_MODES)[number];
+  probeTenantId?: string | null;
+  revision?: number;
+  confirmSameDeployment?: boolean;
+}> = z.strictObject({
+  deploymentKey: z.string().min(1).max(128).optional(),
+  apiBaseUrl: z.string().min(1).max(512).optional(),
+  expectedVersion: z.string().max(32).nullable().optional(),
+  managementEnabled: z.boolean().optional(),
+  platformApiKeyRef: credentialRefName.nullable().optional(),
+  systemAdminCredentialRef: credentialRefName.nullable().optional(),
+  tenantOperatorCredentialRefs: z.array(credentialRefName).max(32).optional(),
+  sourceTenantKeyRefs: z.array(credentialRefName).max(32).optional(),
+  accountControlMode: z.enum(WEKNORA_ACCOUNT_CONTROL_MODES).optional(),
+  probeTenantId: z
+    .string()
+    .regex(/^[1-9][0-9]{0,18}$/u)
+    .nullable()
+    .optional(),
+  revision: z.number().int().positive().optional(),
+  confirmSameDeployment: z.boolean().optional(),
+});
+
+export const WeKnoraTestConnectionInput: z.ZodType<{ revision?: number }> =
+  z.strictObject({
+    revision: z.number().int().positive().optional(),
+  });
+
+export const WeKnoraConfirmIdentityInput: z.ZodType<{
+  revision: number;
+  expectedIdentityFingerprint: string;
+  candidateIdentityFingerprint: string;
+  reason: string;
+  evidenceSummary: string;
+}> = z.strictObject({
+  revision: z.number().int().positive(),
+  expectedIdentityFingerprint: z.string().min(1).max(128),
+  candidateIdentityFingerprint: z.string().min(1).max(128),
+  reason: z.string().min(1).max(512),
+  evidenceSummary: z.string().min(1).max(1024),
+});
+
+export const WeKnoraDisableManagementInput: z.ZodType<{
+  revision: number;
+  reason?: string;
+}> = z.strictObject({
+  revision: z.number().int().positive(),
+  reason: z.string().max(512).optional(),
+});
+
+export const InstanceIdParam: z.ZodType<{ instanceId: string }> = z.object({
+  instanceId: z.string().min(1).max(64),
+});
+
+export const WeKnoraCapabilitiesQuery: z.ZodType<{ checkId?: string }> =
+  z.object({
+    checkId: z.string().min(1).max(64).optional(),
+  });
+
+const WeKnoraAvailableRefsSchema = z.object({
+  platformApiKeyRefs: z.array(z.string()),
+  systemAdminCredentialRefs: z.array(z.string()),
+  tenantOperatorCredentialRefs: z.array(z.string()),
+  sourceTenantKeyRefs: z.array(z.string()),
+});
+
+const WeKnoraIdentityViewSchema = z.object({
+  fingerprint: z.string(),
+  appType: z.string().nullable(),
+  casdoorAppKey: z.string().nullable(),
+  deploymentKey: z.string().nullable(),
+  normalizedTarget: z.string().nullable(),
+  confirmationMethod: z
+    .enum(['administratorRegistration', 'administratorSameDeployment'])
+    .nullable(),
+  confirmedAt: z.string().nullable(),
+  confirmationReason: z.string().nullable(),
+  evidenceSummary: z.string().nullable(),
+});
+
+export const WeKnoraApplicationSchema: z.ZodType<WeKnoraApplicationView> = z
+  .object({
+    appCode: z.string(),
+    instanceId: z.string().nullable(),
+    name: z.string(),
+    appType: z.string(),
+    casdoorAppKey: z.string().nullable(),
+    enabled: z.boolean(),
+    adopted: z.boolean(),
+    managementEnabled: z.boolean(),
+    writeFrozen: z.boolean(),
+    freezeReason: z.string().nullable(),
+    catalogState: z.enum([
+      'current',
+      'typeDrifted',
+      'mappingDrifted',
+      'missing',
+      'unadopted',
+    ]),
+    deploymentKey: z.string().nullable(),
+    expectedVersion: z.string().nullable(),
+    lastCheckedAt: z.string().nullable(),
+  })
+  .meta({ ref: 'EnterpriseAppPortalWeKnoraApplication' });
+
+export const WeKnoraInstanceConfigSchema: z.ZodType<WeKnoraInstanceConfigView> =
+  z
+    .object({
+      appCode: z.string(),
+      instanceId: z.string().nullable(),
+      deploymentKey: z.string().nullable(),
+      apiBaseUrl: z.string().nullable(),
+      expectedVersion: z.string(),
+      managementEnabled: z.boolean(),
+      platformApiKeyRef: z.string().nullable(),
+      systemAdminCredentialRef: z.string().nullable(),
+      tenantOperatorCredentialRefs: z.array(z.string()),
+      sourceTenantKeyRefs: z.array(z.string()),
+      accountControlMode: z.enum(WEKNORA_ACCOUNT_CONTROL_MODES),
+      probeTenantId: z.string().nullable(),
+      revision: z.number().int().nullable(),
+      writeFrozen: z.boolean(),
+      freezeReason: z.string().nullable(),
+      catalogState: z.enum([
+        'current',
+        'typeDrifted',
+        'mappingDrifted',
+        'missing',
+        'unadopted',
+      ]),
+      catalogAppType: z.string().nullable(),
+      casdoorAppKey: z.string().nullable(),
+      confirmedIdentity: WeKnoraIdentityViewSchema.nullable(),
+      candidateIdentity: WeKnoraIdentityViewSchema.nullable(),
+      availableCredentialRefs: WeKnoraAvailableRefsSchema,
+    })
+    .meta({ ref: 'EnterpriseAppPortalWeKnoraInstanceConfig' });
+
+const WeKnoraCheckVerdict = z.enum([
+  'passed',
+  'failed',
+  'unknown',
+  'notConfigured',
+  'pendingExecutionVerification',
+  'unavailable',
+]);
+
+const WeKnoraCapabilitySubItemSchema = z.object({
+  id: z.enum(['models', 'agents', 'organizations']),
+  verdict: WeKnoraCheckVerdict,
+  reasonCode: z.string(),
+  summary: z.string(),
+  readAccess: WeKnoraCheckVerdict,
+  writeAccess: WeKnoraCheckVerdict,
+});
+
+export const WeKnoraCapabilityCheckItemSchema: z.ZodType<WeKnoraCapabilityCheckItem> =
+  z
+    .object({
+      category: z.enum([
+        'network',
+        'version',
+        'platformCredential',
+        'userManagement',
+        'spaceOperations',
+        'rbacEnforcement',
+        'modelsAgents',
+        'sharing',
+      ]),
+      verdict: WeKnoraCheckVerdict,
+      reasonCode: z.string(),
+      summary: z.string(),
+      observedVersion: z.string().nullable().optional(),
+      normalizedVersion: z.string().nullable().optional(),
+      readAccess: WeKnoraCheckVerdict.optional(),
+      writeAccess: WeKnoraCheckVerdict.optional(),
+      rbacEnforced: z.boolean().nullable().optional(),
+      principalKind: z
+        .enum([
+          'platformKey',
+          'systemAdminSession',
+          'tenantOperator',
+          'anonymous',
+        ])
+        .nullable()
+        .optional(),
+      credentialRef: z.string().nullable().optional(),
+      probeTenantId: z.string().nullable().optional(),
+      subItems: z.array(WeKnoraCapabilitySubItemSchema).optional(),
+    })
+    .meta({ ref: 'EnterpriseAppPortalWeKnoraCapabilityCheck' });
+
+export const WeKnoraCapabilityReportSchema: z.ZodType<WeKnoraCapabilityReport> =
+  z
+    .object({
+      checkId: z.string(),
+      schemaVersion: z.number().int(),
+      instanceId: z.string(),
+      appCode: z.string(),
+      configRevision: z.number().int(),
+      checkedAt: z.string(),
+      startedAt: z.string(),
+      finishedAt: z.string(),
+      expectedVersion: z.string(),
+      probeTenantId: z.string().nullable(),
+      identityFingerprint: z.string(),
+      targetFingerprint: z.string(),
+      policyFingerprint: z.string(),
+      checks: z.array(WeKnoraCapabilityCheckItemSchema),
+      evidence: z.record(z.string(), z.unknown()),
+      unknownTreatedAsNotPassed: z.literal(true),
+    })
+    .meta({ ref: 'EnterpriseAppPortalWeKnoraCapabilityReport' });
+
+export const WeKnoraCapabilitiesSchema: z.ZodType<WeKnoraCapabilitiesView> = z
+  .object({
+    checkId: z.string().nullable(),
+    schemaVersion: z.number().int().nullable(),
+    instanceId: z.string().nullable(),
+    appCode: z.string(),
+    configRevision: z.number().int().nullable(),
+    currentConfigRevision: z.number().int().nullable(),
+    checkedAt: z.string().nullable(),
+    startedAt: z.string().nullable(),
+    finishedAt: z.string().nullable(),
+    currentness: z.enum([
+      'current',
+      'stale',
+      'superseded',
+      'historical',
+      'absent',
+      'error',
+    ]),
+    stale: z.boolean(),
+    staleReasons: z.array(z.string()),
+    unknownTreatedAsNotPassed: z.literal(true),
+    expectedVersion: z.string().nullable(),
+    probeTenantId: z.string().nullable(),
+    identityFingerprint: z.string().nullable(),
+    targetFingerprint: z.string().nullable(),
+    policyFingerprint: z.string().nullable(),
+    checks: z.array(WeKnoraCapabilityCheckItemSchema),
+    evidence: z.record(z.string(), z.unknown()),
+  })
+  .meta({ ref: 'EnterpriseAppPortalWeKnoraCapabilities' });
+
+export const WeKnoraDisableManagementSchema: z.ZodType<{
+  changed: boolean;
+  revision: number;
+  managementEnabled: false;
+  writeFrozen: boolean;
+  freezeReason: string | null;
+}> = z
+  .object({
+    changed: z.boolean(),
+    revision: z.number().int(),
+    managementEnabled: z.literal(false),
+    writeFrozen: z.boolean(),
+    freezeReason: z.string().nullable(),
+  })
+  .meta({ ref: 'EnterpriseAppPortalWeKnoraDisableManagement' });
