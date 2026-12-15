@@ -481,4 +481,115 @@ describe('agent grants page', () => {
       screen.getByRole('button', { name: copy.portalAgentGrantsReconcile }),
     ).toBeVisible();
   });
+
+  it('does not toast success for PARTIAL resource fill and ignores a late response', async () => {
+    const user = userEvent.setup();
+    const pendingFills: Array<(value: { data: { status: string } }) => void> =
+      [];
+    const view = await renderWithApp(<PortalAgentGrantsPage />, {
+      namespace: packageMetadata.name,
+      namespaces: { [packageMetadata.name]: enUS },
+      services: (app) => {
+        app.container.singleton(
+          authorizationClientToken,
+          (resolver) =>
+            new AuthorizationClient(resolver.resolve(apiClientToken)),
+        );
+      },
+      fetch: answerApi(async ({ method, path }) => {
+        if (path === 'authorization/permissions') {
+          return { data: { unrestricted: true, permissions: [] } };
+        }
+        if (path === 'enterpriseAppPortal/agentGrants/applications') {
+          return {
+            data: [
+              {
+                appCode: 'octop-a',
+                name: 'Octop A',
+                appType: 'octop',
+                casdoorAppKey: 'OctopA',
+                agentGrantsEnabled: true,
+                apiBaseUrlConfigured: true,
+                apiAuthMode: 'bearer_env',
+              },
+            ],
+          };
+        }
+        if (path.endsWith('/memberResources')) {
+          return { data: {} };
+        }
+        if (path.endsWith('/octopState')) {
+          return {
+            data: {
+              accountExists: true,
+              disabled: false,
+              octopUserId: '9',
+              experts: [],
+            },
+          };
+        }
+        if (path.endsWith('/employees')) {
+          return {
+            data: [
+              {
+                casdoorUserId: 'org/alice',
+                username: 'alice',
+                displayName: 'Alice',
+                email: 'alice@example.com',
+                accountExists: true,
+                octopUserId: '9',
+                disabled: false,
+                syncedAt: '2026-11-21T08:00:00.000Z',
+                experts: [],
+              },
+              {
+                casdoorUserId: 'org/bob',
+                username: 'bob',
+                displayName: 'Bob',
+                email: 'bob@example.com',
+                accountExists: true,
+                octopUserId: '22',
+                disabled: false,
+                syncedAt: '2026-11-21T08:00:00.000Z',
+                experts: [],
+              },
+            ],
+          };
+        }
+        if (method === 'POST' && path.endsWith('/initializations')) {
+          return new Promise<{ data: { status: string } }>((resolve) => {
+            pendingFills.push(resolve);
+          });
+        }
+        return { data: [] };
+      }),
+    });
+
+    await user.click(await screen.findByRole('radio', { name: /Octop A/i }));
+    expect(await screen.findByText('Alice')).toBeInTheDocument();
+    await user.click(screen.getByText('Alice'));
+    await user.click(
+      screen.getByRole('button', { name: copy.portalAgentGrantsFillResources }),
+    );
+    await waitFor(() => expect(pendingFills).toHaveLength(1));
+    await user.click(screen.getByText('Bob'));
+    pendingFills.shift()?.({ data: { status: 'PARTIAL' } });
+    await waitFor(() => expect(view.toasts()).toEqual([]));
+
+    await user.click(screen.getByText('Alice'));
+    await user.click(
+      screen.getByRole('button', { name: copy.portalAgentGrantsFillResources }),
+    );
+    await waitFor(() => expect(pendingFills).toHaveLength(1));
+    pendingFills.shift()?.({ data: { status: 'PARTIAL' } });
+    await waitFor(() =>
+      expect(view.toasts()).toMatchObject([
+        {
+          type: 'warning',
+          title: `${copy.portalAgentGrantsFillIncomplete} (PARTIAL)`,
+        },
+      ]),
+    );
+    expect(view.toasts().some((toast) => toast.type === 'success')).toBe(false);
+  });
 });

@@ -41,7 +41,20 @@ export class EnterprisePortalProvider extends ServiceProvider<AppPluginApplicati
             if (!container.has(secretsServiceToken)) {
               throw new Error('SECRET_UNAVAILABLE');
             }
-            return container.resolve(secretsServiceToken).seal(plaintext, {
+            const secrets = container.resolve(secretsServiceToken);
+            const sealed = secrets.seal(plaintext, {
+              purpose: 'enterpriseAppPortal.memberModelKey',
+            });
+            return {
+              sealed,
+              keyVersion: secrets.inspect(sealed).version,
+            };
+          },
+          unseal: (sealed) => {
+            if (!container.has(secretsServiceToken)) {
+              throw new Error('SECRET_UNAVAILABLE');
+            }
+            return container.resolve(secretsServiceToken).open(sealed, {
               purpose: 'enterpriseAppPortal.memberModelKey',
             });
           },

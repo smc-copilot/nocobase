@@ -169,7 +169,7 @@ export function registerMemberInitRoutes(
     }),
     apiValidator('param', z.strictObject({ runId: z.string().uuid() })),
     async (context) => {
-      const data = options
+      const data = await options
         .services()
         .memberInit.getRun(
           context.req.valid('param').runId,
@@ -232,7 +232,7 @@ export function registerMemberInitRoutes(
     apiValidator('param', z.strictObject({ runId: z.string().uuid() })),
     apiValidator('json', z.strictObject({})),
     async (context) => {
-      const data = options
+      const data = await options
         .services()
         .memberInit.reconcile(
           context.req.valid('param').runId,
@@ -275,6 +275,7 @@ export function registerMemberInitRoutes(
         actorId: options.identityOf(context).userId,
         appCode: '',
         idemKey,
+        planId: context.req.valid('json').planId,
       });
       return context.json({ data }, 202);
     },

@@ -62,5 +62,53 @@ describe('NEW-API employee token', () => {
       remoteId: '42',
       reused: false,
     });
+    expect(result.sealed).toBe('sealed');
+    expect(result.keyVersion).toBe(1);
+  });
+
+  it('does not claim a same-name token without ownership evidence', async () => {
+    const result = await issueEmployeeToken(
+      env,
+      { name: 'p-employee', policy },
+      async (url) => {
+        if (String(url).includes('/search')) {
+          return json({
+            success: true,
+            data: { items: [{ id: 7, name: 'p-employee' }], total: 1 },
+          });
+        }
+        throw new Error('must not issue a second token');
+      },
+      () => 'sealed',
+    );
+    expect(result).toMatchObject({
+      state: 'BLOCKED',
+      errorCode: 'TOKEN_CONFLICT',
+    });
+  });
+
+  it('does not mark KEY VERIFIED when the secret cannot be retrieved', async () => {
+    const result = await issueEmployeeToken(
+      env,
+      {
+        name: 'p-employee',
+        policy,
+        existing: {
+          externalTokenId: '42',
+          sealed: null,
+          keyVersion: null,
+          tokenName: 'p-employee',
+        },
+      },
+      async (url) => {
+        if (String(url).endsWith('/key')) {
+          return json({ success: true, data: {} });
+        }
+        return json({ success: true });
+      },
+      () => 'sealed',
+    );
+    expect(result.state).not.toBe('VERIFIED');
+    expect(result.errorCode).toBe('SECRET_UNAVAILABLE');
   });
 });

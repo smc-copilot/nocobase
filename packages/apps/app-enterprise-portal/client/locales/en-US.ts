@@ -235,6 +235,8 @@ const enUS = {
     portalAgentGrantsInstallExperts: 'Install experts',
     portalAgentGrantsFillResources: 'Initialize / fill resources',
     portalAgentGrantsFillDone: 'Resource initialization submitted',
+    portalAgentGrantsFillIncomplete:
+      'Resource initialization did not finish successfully',
     portalAgentGrantsFillFailed: 'Resource initialization was not submitted',
     portalAgentGrantsUnboundOctop: 'Octop account is not bound',
     portalAgentGrantsInstallDone: 'Expert install submitted',

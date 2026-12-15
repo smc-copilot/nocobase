@@ -182,6 +182,105 @@ export function parseAdminUsers(
   return { ok: true, value: { users: record.users } };
 }
 
+export function parseAuthMe(
+  observation: NativeHttpObservation,
+): NativeContractResult<{
+  userId: string | undefined;
+  isSystemAdmin: boolean;
+  canAccessAllTenants: boolean;
+  role: string | undefined;
+}> {
+  const http = classifyHttpFailure(observation, true);
+  if (http) return http;
+  const record = asRecord(observation.body);
+  const data = asRecord(record?.data);
+  const user = asRecord(data?.user) ?? asRecord(record?.user) ?? data;
+  if (record?.success !== true || !user) {
+    return fail(
+      observation.status,
+      NATIVE_REASON.RESPONSE_CONTRACT_MISMATCH,
+      'Auth me did not match success + data.user.',
+    );
+  }
+  const userId = readNonEmptyString(user.id);
+  return {
+    ok: true,
+    value: {
+      userId,
+      isSystemAdmin: user.is_system_admin === true,
+      canAccessAllTenants: user.can_access_all_tenants === true,
+      role: readNonEmptyString(user.role),
+    },
+  };
+}
+
+export function parseTenantCurrent(
+  observation: NativeHttpObservation,
+): NativeContractResult<{ id: unknown }> {
+  const http = classifyHttpFailure(observation, true);
+  if (http) return http;
+  const record = asRecord(observation.body);
+  const data = asRecord(record?.data) ?? record;
+  if (record?.success !== true || !data || data.id === undefined) {
+    return fail(
+      observation.status,
+      NATIVE_REASON.RESPONSE_CONTRACT_MISMATCH,
+      'Current tenant did not match success + data.id.',
+    );
+  }
+  return { ok: true, value: { id: data.id } };
+}
+
+export function parseTenantMembers(
+  observation: NativeHttpObservation,
+): NativeContractResult<{
+  members: unknown[];
+  total: number | undefined;
+  page: number | undefined;
+  pageSize: number | undefined;
+}> {
+  const http = classifyHttpFailure(observation, true);
+  if (http) return http;
+  const record = asRecord(observation.body);
+  const data = asRecord(record?.data);
+  const members = data?.members ?? record?.members;
+  if (record?.success !== true || !Array.isArray(members)) {
+    return fail(
+      observation.status,
+      NATIVE_REASON.RESPONSE_CONTRACT_MISMATCH,
+      'Tenant members did not match success + data.members[].',
+    );
+  }
+  return {
+    ok: true,
+    value: {
+      members,
+      total: isNonNegativeInt(data?.total) ? Number(data?.total) : undefined,
+      page: isNonNegativeInt(data?.page) ? Number(data?.page) : undefined,
+      pageSize: isNonNegativeInt(data?.page_size)
+        ? Number(data?.page_size)
+        : undefined,
+    },
+  };
+}
+
+export function parseDefaultSettings(
+  observation: NativeHttpObservation,
+): NativeContractResult<Record<string, unknown>> {
+  const http = classifyHttpFailure(observation, true);
+  if (http) return http;
+  const record = asRecord(observation.body);
+  const data = asRecord(record?.data);
+  if (record?.success !== true || !data) {
+    return fail(
+      observation.status,
+      NATIVE_REASON.RESPONSE_CONTRACT_MISMATCH,
+      'Default settings did not match success + data.',
+    );
+  }
+  return { ok: true, value: data };
+}
+
 export function parseSystemInfo(
   observation: NativeHttpObservation,
 ): NativeContractResult<{ version: string | undefined }> {

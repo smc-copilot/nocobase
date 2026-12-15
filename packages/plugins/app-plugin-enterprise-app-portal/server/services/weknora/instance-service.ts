@@ -528,6 +528,16 @@ export class WeKnoraInstanceService {
     return this.writes.beginRemoteWrite(instance);
   }
 
+  public async getInstanceById(
+    instanceId: string,
+  ): Promise<WeKnoraInstanceRecord | undefined> {
+    return this.store.getById(instanceId);
+  }
+
+  public assertInstanceWriteAllowed(instance: WeKnoraInstanceRecord): void {
+    this.writes.assertRemoteWriteAllowed(instance);
+  }
+
   public async requireInstance(
     appCode: string,
   ): Promise<WeKnoraInstanceRecord> {

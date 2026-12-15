@@ -7,6 +7,7 @@ import { portalError } from '../../errors.js';
 import type { AgentGrantsService } from '../agent-grants.js';
 import type { AgentGrantsReadService } from '../agent-grants-read.js';
 import type { CasdoorApplicationGrants } from '../casdoor-application-grants.js';
+import type { DnsLookup } from '../url-guard.js';
 import {
   resolveMemberIdentity,
   tokenNameFromEmail,
@@ -22,25 +23,101 @@ import {
   executeInitialization,
   type ExecuteInitResult,
   type MemberInitPorts,
+  type ModelPortResult,
+  type RemoteResult,
 } from './execute.js';
 import {
   createWeKnoraAccount,
-  findPersonalSpace,
+  managementRoleInSpace,
+  readManagementIdentity,
+  verifyPersonalSpace,
 } from '../weknora/member-account.js';
+import { WeKnoraInitClient } from '../weknora/init-client.js';
+import { tryResolveSystemAdmin } from '../weknora/credentials.js';
 import {
+  assertWeKnoraApiBaseUrl,
+  parseWeKnoraManagementUrl,
+} from '../weknora/url-guard.js';
+import { weknoraGuardOptionsFrom } from '../weknora/runtime-config.js';
+import type { WeKnoraInstanceRecord } from '../weknora/instance-store.js';
+import type { WeKnoraInstanceService } from '../weknora/instance-service.js';
+import type { WeKnoraOutboundRequest } from '../weknora/http-client.js';
+import { configureEmployeeModels } from './models.js';
+import { issueDedicatedSpaceKey } from './space-key.js';
+import {
+  locatorFromStoredHash,
+  requestDigest,
+  sameInitRequest,
+  type InitRequestPayload,
+} from './request-hash.js';
+import {
+  authenticateModelCatalog,
   fetchIssuerGroups,
   issueEmployeeToken,
+  type SealSecret,
+  type UnsealSecret,
 } from '../new-api/token-client.js';
+import { redactUnknown } from '../weknora/redact.js';
+import { positiveIntegerId } from '../weknora/tenant-id.js';
+
+export interface MemberInitResourceView {
+  readonly weknoraUser: {
+    readonly userId: string | null;
+    readonly homeTenantId: string | null;
+    readonly state: string;
+  };
+  readonly weknoraSpace: {
+    readonly targetTenantId: string | null;
+    readonly employeeRole: string | null;
+    readonly state: string;
+    readonly verifiedAt?: string | null;
+  };
+  readonly modelKey: {
+    readonly state: string;
+    readonly group?: string | null;
+    readonly verifiedAt?: string | null;
+    readonly errorCode?: string;
+  };
+  readonly models: ReadonlyArray<{
+    readonly purpose: string;
+    readonly name: string | null;
+    readonly modelId: string | null;
+    readonly state: string;
+    readonly configured: boolean;
+    readonly verified: boolean;
+    readonly errorCode?: string;
+  }>;
+  readonly defaults: {
+    readonly state: string;
+    readonly matches: {
+      readonly chat: boolean;
+      readonly vision: boolean;
+      readonly embedding: boolean;
+      readonly rerank: boolean;
+    };
+    readonly configuredCount: number;
+    readonly verifiedCount: number;
+  };
+  readonly spaceKey: {
+    readonly state: string;
+    readonly errorCode?: string;
+    readonly nextAction?: string;
+  };
+}
 
 export interface MemberInitRunView {
   readonly runId: string;
   readonly kind: string;
   readonly appCode: string;
   readonly memberId: string | null;
+  readonly casdoorSubjectId: string | null;
+  readonly locator: string | null;
   readonly status: string;
   readonly steps: ExecuteInitResult['steps'];
   readonly effects: ExecuteInitResult['effects'];
+  readonly resources?: MemberInitResourceView;
   readonly errorCode?: string;
+  readonly historicalMemberUnlinked?: boolean;
 }
 
 interface StoredRun extends MemberInitRunView {
@@ -50,9 +127,6 @@ interface StoredRun extends MemberInitRunView {
 }
 
 export class MemberInitializationService {
-  private readonly runs = new Map<string, StoredRun>();
-  private readonly idem = new Map<string, string>();
-
   public constructor(
     private readonly database: () => DatabaseManager,
     private readonly config: () => EnterpriseAppPortalConfig,
@@ -60,7 +134,11 @@ export class MemberInitializationService {
     private readonly agentGrants: AgentGrantsService,
     private readonly read: AgentGrantsReadService,
     private readonly grants: CasdoorApplicationGrants,
-    private readonly sealSecret?: (plaintext: string) => string,
+    private readonly weknora: WeKnoraInstanceService,
+    private readonly fetchImpl: typeof fetch,
+    private readonly lookup: DnsLookup | undefined,
+    private readonly sealSecret: SealSecret | undefined,
+    private readonly unsealSecret: UnsealSecret | undefined,
   ) {}
 
   public async sync(appCode: string): Promise<{
@@ -154,15 +232,17 @@ export class MemberInitializationService {
     readonly email: string;
     readonly weknoraUserId: string;
     readonly homeTenantId: string | null;
+    readonly state?: string;
   }): Promise<string> {
     const query = this.database().connection().query;
     const now = new Date();
     const existing = await query
       .selectFrom('enterprisePortalWeKnoraUserBindings')
-      .select(['id'])
+      .select(['id', 'weknoraUserId', 'homeTenantId'])
       .where('instanceId', '=', input.instanceId)
       .where('memberId', '=', input.memberId)
       .executeTakeFirst();
+    const homeTenantId = positiveIntegerId(input.homeTenantId);
     if (existing) {
       await query
         .updateTable('enterprisePortalWeKnoraUserBindings')
@@ -170,8 +250,8 @@ export class MemberInitializationService {
           locator: input.locator,
           emailAtBind: input.email,
           weknoraUserId: input.weknoraUserId,
-          homeTenantId: input.homeTenantId,
-          state: 'VERIFIED',
+          homeTenantId,
+          state: input.state ?? 'VERIFIED',
           verifiedAt: now,
           updatedAt: now,
         })
@@ -189,8 +269,8 @@ export class MemberInitializationService {
         locator: input.locator,
         emailAtBind: input.email,
         weknoraUserId: input.weknoraUserId,
-        homeTenantId: input.homeTenantId,
-        state: 'VERIFIED',
+        homeTenantId,
+        state: input.state ?? 'VERIFIED',
         verifiedAt: now,
         leaseOwner: null,
         leaseUntil: null,
@@ -209,6 +289,7 @@ export class MemberInitializationService {
     readonly targetTenantId: string;
     readonly employeeRole: string;
     readonly ownerIds: readonly string[];
+    readonly state?: string;
   }): Promise<void> {
     const query = this.database().connection().query;
     const now = new Date();
@@ -222,7 +303,7 @@ export class MemberInitializationService {
       mode: 'personal',
       ownerIds: JSON.stringify(input.ownerIds),
       employeeRole: input.employeeRole,
-      state: 'VERIFIED',
+      state: input.state ?? 'VERIFIED',
       verifiedAt: now,
       updatedAt: now,
     };
@@ -250,56 +331,77 @@ export class MemberInitializationService {
       .execute();
   }
 
-  public async registrationSummary(
-    appCode: string,
-  ): Promise<
+  public async registrationSummary(appCode: string): Promise<
     Readonly<
-      Record<string, { readonly weknora: string; readonly newApi: string }>
+      Record<
+        string,
+        {
+          readonly weknora: string;
+          readonly newApi: string;
+          readonly memberId?: string;
+          readonly homeTenantId?: string | null;
+          readonly targetTenantId?: string | null;
+          readonly spaceState?: string;
+          readonly modelKeyState?: string;
+          readonly spaceKeyState?: string;
+          readonly configuredCount?: number;
+          readonly verifiedCount?: number;
+          readonly defaultsState?: string;
+          readonly latestRunId?: string;
+          readonly errorCode?: string;
+        }
+      >
     >
   > {
     try {
       const rows = await this.database()
         .connection()
         .query.selectFrom('enterprisePortalMemberInitRuns')
-        .select(['requestHash', 'plan', 'createdAt'])
+        .select([
+          'id',
+          'memberId',
+          'requestHash',
+          'plan',
+          'createdAt',
+          'status',
+          'errorCode',
+        ])
         .where('appCode', '=', appCode)
         .where('kind', '=', 'apply')
         .orderBy('createdAt', 'desc')
         .execute();
-      const summary: Record<string, { weknora: string; newApi: string }> = {};
-      for (const row of rows) {
-        const requestHash =
-          typeof row.requestHash === 'string' ? row.requestHash : '';
-        let casdoorUserId = '';
-        try {
-          casdoorUserId = String(
-            (JSON.parse(requestHash) as { casdoorUserId?: string })
-              .casdoorUserId ?? '',
-          );
-        } catch {
-          casdoorUserId = '';
-        }
-        if (!casdoorUserId || summary[casdoorUserId]) continue;
-        const planText = typeof row.plan === 'string' ? row.plan : '';
-        let steps: Array<{
-          stepKey?: string;
-          state?: string;
+      const summary: Record<
+        string,
+        {
+          weknora: string;
+          newApi: string;
+          memberId?: string;
+          homeTenantId?: string | null;
+          targetTenantId?: string | null;
+          spaceState?: string;
+          modelKeyState?: string;
+          spaceKeyState?: string;
+          configuredCount?: number;
+          verifiedCount?: number;
+          defaultsState?: string;
+          latestRunId?: string;
           errorCode?: string;
-        }> = [];
-        try {
-          const plan = JSON.parse(planText) as {
-            steps?: Array<{
-              stepKey?: string;
-              state?: string;
-              errorCode?: string;
-            }>;
-          };
-          steps = plan.steps ?? [];
-        } catch {
-          steps = [];
         }
+      > = {};
+      for (const row of rows) {
+        const plan = parsePlan(typeof row.plan === 'string' ? row.plan : '');
+        const casdoorUserId =
+          plan.locator ||
+          locatorFromStoredHash(
+            typeof row.requestHash === 'string' ? row.requestHash : '',
+          );
+        if (!casdoorUserId || summary[casdoorUserId]) continue;
+        const steps = plan.steps ?? [];
         const wk = steps.find((step) => step.stepKey === 'WK_USER');
         const key = steps.find((step) => step.stepKey === 'KEY');
+        const space = steps.find((step) => step.stepKey === 'WK_SPACE');
+        const spaceKey = steps.find((step) => step.stepKey === 'WK_KEY');
+        const defaults = steps.find((step) => step.stepKey === 'DEFAULTS');
         summary[casdoorUserId] = {
           weknora:
             wk?.state === 'VERIFIED'
@@ -316,6 +418,22 @@ export class MemberInitializationService {
                   key?.errorCode === 'GROUP_MISSING'
                 ? 'policyBlocked'
                 : 'unregistered',
+          memberId:
+            plan.memberId ??
+            (typeof row.memberId === 'string' ? row.memberId : undefined),
+          homeTenantId: plan.resources?.weknoraUser?.homeTenantId ?? null,
+          targetTenantId: plan.resources?.weknoraSpace?.targetTenantId ?? null,
+          spaceState: space?.state,
+          modelKeyState: key?.state,
+          spaceKeyState: spaceKey?.state,
+          configuredCount: plan.resources?.defaults?.configuredCount,
+          verifiedCount: plan.resources?.defaults?.verifiedCount,
+          defaultsState: defaults?.state,
+          latestRunId: String(row.id),
+          errorCode:
+            typeof row.errorCode === 'string'
+              ? row.errorCode
+              : space?.errorCode,
         };
       }
       return summary;
@@ -347,16 +465,18 @@ export class MemberInitializationService {
       readonly directory?: boolean;
     };
   }): Promise<MemberInitRunView> {
-    const hash = JSON.stringify({
+    const payload: InitRequestPayload = {
       mode: input.mode,
       casdoorUserId: input.casdoorUserId,
       templates: input.grant?.expertTemplateIds ?? [],
-    });
-    const idemId = `${input.actorId}:${input.appCode}:${input.idemKey}`;
-    const existingId = this.idem.get(idemId);
-    if (existingId) {
-      const existing = this.runs.get(existingId);
-      if (existing && existing.requestHash !== hash) {
+    };
+    const existing = await this.findIdempotent(
+      input.actorId,
+      input.appCode,
+      input.idemKey,
+    );
+    if (existing) {
+      if (!sameInitRequest(existing.requestHash, payload)) {
         throw portalError(
           'ABORTED',
           'IDEMPOTENCY_CONFLICT',
@@ -365,21 +485,64 @@ export class MemberInitializationService {
           409,
         );
       }
-      if (existing) return existing;
+      return existing;
     }
-    const view = await this.run({
+    return this.run({
       ...input,
       kind: 'apply',
       idemKey: input.idemKey,
       write: true,
     });
-    this.idem.set(idemId, view.runId);
-    return view;
   }
 
-  public reconcile(runId: string, actorId: string): MemberInitRunView {
-    const run = this.getRun(runId, actorId);
-    return { ...run, kind: 'reconcile' };
+  public async reconcile(
+    runId: string,
+    actorId: string,
+  ): Promise<MemberInitRunView> {
+    const parent = await this.getRun(runId, actorId);
+    const binding = await this.resolveBinding(parent.appCode);
+    const instance = binding
+      ? await this.weknora.getInstanceById(binding.weknoraInstanceId)
+      : undefined;
+    let remote: Record<string, string> = {};
+    if (instance && parent.resources?.weknoraUser.userId) {
+      const session = await this.openInitClient(instance);
+      if (session.ok) {
+        const space = await verifyPersonalSpace(session.client, {
+          weknoraUserId: parent.resources.weknoraUser.userId,
+          homeTenantId: parent.resources.weknoraUser.homeTenantId,
+          isNewAccount: false,
+        });
+        remote = {
+          spaceState: space.state,
+          spaceError: space.errorCode ?? '',
+        };
+      }
+    }
+    const view: StoredRun = {
+      ...parent,
+      runId: randomUUID(),
+      kind: 'reconcile',
+      actorId,
+      idemKey: null,
+      requestHash: requestDigest({
+        mode: 'resourcesOnly',
+        casdoorUserId: parent.locator ?? '',
+        templates: [],
+      }),
+      status: parent.status,
+      steps: parent.steps.map((step) =>
+        step.stepKey === 'WK_SPACE' && remote.spaceState
+          ? {
+              ...step,
+              state: remote.spaceState,
+              errorCode: remote.spaceError || step.errorCode,
+            }
+          : step,
+      ),
+    };
+    await this.persist(view, parent.runId);
+    return this.toPublicView(view);
   }
 
   public async retry(input: {
@@ -387,8 +550,9 @@ export class MemberInitializationService {
     readonly actorId: string;
     readonly appCode: string;
     readonly idemKey: string;
+    readonly planId?: string;
   }): Promise<MemberInitRunView> {
-    const parent = this.getRun(input.runId, input.actorId);
+    const parent = await this.getRun(input.runId, input.actorId);
     if (parent.steps.some((step) => step.state === 'UNKNOWN')) {
       throw portalError(
         'FAILED_PRECONDITION',
@@ -398,12 +562,39 @@ export class MemberInitializationService {
         409,
       );
     }
-    return parent;
+    if (
+      input.planId &&
+      input.planId !== input.runId &&
+      input.planId !== parent.runId
+    ) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'PLAN_STALE',
+        'Retry requires a recoverable plan. Use the initialization endpoint to fill remaining gaps.',
+        undefined,
+        422,
+      );
+    }
+    throw portalError(
+      'FAILED_PRECONDITION',
+      'PLAN_STALE',
+      'Retry requires a recoverable plan. Use the initialization endpoint to fill remaining gaps.',
+      undefined,
+      422,
+    );
   }
 
-  public getRun(runId: string, actorId: string): MemberInitRunView {
-    const run = this.runs.get(runId);
-    if (!run || run.actorId !== actorId) {
+  public async getRun(
+    runId: string,
+    actorId: string,
+  ): Promise<MemberInitRunView> {
+    const row = await this.database()
+      .connection()
+      .query.selectFrom('enterprisePortalMemberInitRuns')
+      .selectAll()
+      .where('id', '=', runId)
+      .executeTakeFirst();
+    if (!row || String(row.actorId) !== actorId) {
       throw portalError(
         'NOT_FOUND',
         'RUN_NOT_FOUND',
@@ -412,7 +603,7 @@ export class MemberInitializationService {
         404,
       );
     }
-    return run;
+    return this.rowToView(row);
   }
 
   private async run(input: {
@@ -444,21 +635,10 @@ export class MemberInitializationService {
         422,
       );
     }
-    const configured = settings?.bindings?.[input.appCode] ?? null;
-    const instanceId =
-      configured?.weknoraInstanceId ||
-      env.MEMBER_INIT_WEKNORA_INSTANCE_ID?.trim() ||
-      '';
-    const binding = instanceId
-      ? {
-          gatewayId:
-            configured?.gatewayId ||
-            env.MEMBER_INIT_GATEWAY_ID?.trim() ||
-            'new-api',
-          weknoraInstanceId: instanceId,
-          revision: configured?.revision || 'local',
-        }
-      : null;
+    const binding = await this.resolveBinding(input.appCode);
+    const instance = binding
+      ? await this.weknora.getInstanceById(binding.weknoraInstanceId)
+      : undefined;
     const user = await this.grants.findUser(input.casdoorUserId);
     if (!user || user.isForbidden || user.isDeleted) {
       throw portalError(
@@ -484,9 +664,38 @@ export class MemberInitializationService {
       (settings?.tokenPolicy as TokenPolicy | null) ??
       tokenPolicyFromEnv(this.env(), names);
     const issuerGroups = input.write
-      ? await fetchIssuerGroups(this.env())
+      ? await fetchIssuerGroups(this.env(), this.fetchImpl)
       : (settings?.issuerGroups ?? []);
     const tokenName = tokenNameFromEmail(identity.email);
+    const member = await this.upsertMember(user.owner, identity);
+    const existingKey = await this.loadModelKey(member.id, binding?.gatewayId);
+    let account: RemoteResult | undefined;
+    let spaceHome: string | null = null;
+    let session:
+      | Awaited<ReturnType<MemberInitializationService['openInitClient']>>
+      | undefined;
+    let ownerConfirmed = false;
+    let serviceRole: 'admin' | 'owner' | 'none' = 'none';
+    let employeeKeyPlain: string | undefined;
+    let provenKey = false;
+    if (
+      existingKey?.sealed &&
+      existingKey.state === 'VERIFIED' &&
+      this.unsealSecret
+    ) {
+      try {
+        employeeKeyPlain = this.unsealSecret(existingKey.sealed);
+        provenKey = Boolean(employeeKeyPlain);
+      } catch {
+        provenKey = false;
+      }
+    }
+    let lastModels: ModelPortResult | undefined;
+
+    if (input.write && instance) {
+      session = await this.openInitClient(instance);
+    }
+
     const ports: MemberInitPorts = {
       runOctop:
         input.write && input.mode === 'grantAndInitialize'
@@ -529,19 +738,34 @@ export class MemberInitializationService {
       createWeKnoraUser:
         input.write && identity.employeeNo && identity.email
           ? async () => {
-              const result = await createWeKnoraAccount(this.env(), {
+              if (!session || !session.ok) {
+                return {
+                  state: 'BLOCKED',
+                  errorCode: session?.errorCode ?? 'CONFIG_MISSING',
+                };
+              }
+              if (!session.identity.isSystemAdmin) {
+                return { state: 'BLOCKED', errorCode: 'WK_ACCESS_DENIED' };
+              }
+              const bound = await this.loadUserBinding(
+                binding!.weknoraInstanceId,
+                member.id,
+              );
+              const result = await createWeKnoraAccount(session.client, {
                 employeeNo: identity.employeeNo!,
                 email: identity.email!,
+                boundUserId: bound?.weknoraUserId,
               });
+              account = result;
               if (result.state === 'VERIFIED' && result.remoteId && binding) {
-                const member = await this.upsertMember(user.owner, identity);
                 await this.upsertWeKnoraBinding({
                   instanceId: binding.weknoraInstanceId,
                   memberId: member.id,
-                  locator: identity.employeeNo!,
+                  locator: identity.locator,
                   email: identity.email!,
                   weknoraUserId: result.remoteId,
                   homeTenantId: result.homeTenantId ?? null,
+                  state: result.homeTenantId ? 'VERIFIED' : 'PENDING',
                 });
               }
               return result;
@@ -550,58 +774,225 @@ export class MemberInitializationService {
       readSpace:
         input.write && identity.employeeNo
           ? async () => {
-              const space = await findPersonalSpace(
-                this.env(),
-                identity.employeeNo!,
-              );
+              if (!session || !session.ok) {
+                return {
+                  state: 'BLOCKED',
+                  errorCode: session?.errorCode ?? 'CONFIG_MISSING',
+                };
+              }
+              const nativeId = account?.remoteId;
+              if (!nativeId) {
+                return { state: 'BLOCKED', errorCode: 'WAIT_SPACE' };
+              }
+              const space = await verifyPersonalSpace(session.client, {
+                weknoraUserId: nativeId,
+                homeTenantId: account?.homeTenantId ?? null,
+                isNewAccount: account?.reused === false,
+              });
+              spaceHome = space.homeTenantId ?? space.targetTenantId ?? null;
               if (
                 space.state === 'VERIFIED' &&
-                space.remoteId &&
+                space.targetTenantId &&
                 space.employeeIsOwner &&
                 binding &&
                 identity.email
               ) {
-                const member = await this.upsertMember(user.owner, identity);
                 const userBindingId = await this.upsertWeKnoraBinding({
                   instanceId: binding.weknoraInstanceId,
                   memberId: member.id,
-                  locator: identity.employeeNo!,
+                  locator: identity.locator,
                   email: identity.email,
-                  weknoraUserId: space.ownerUserId ?? identity.employeeNo!,
-                  homeTenantId: space.remoteId,
+                  weknoraUserId: nativeId,
+                  homeTenantId: account?.homeTenantId ?? null,
                 });
                 await this.upsertWeKnoraSpace({
                   instanceId: binding.weknoraInstanceId,
                   userBindingId,
-                  targetTenantId: space.remoteId,
+                  targetTenantId: space.targetTenantId,
                   employeeRole: 'owner',
-                  ownerIds: space.ownerUserId ? [space.ownerUserId] : [],
+                  ownerIds: space.ownerIds ?? [],
                 });
+                const role = await managementRoleInSpace(
+                  session.client,
+                  space.targetTenantId,
+                  session.identity.userId,
+                );
+                ownerConfirmed = role === 'owner';
+                serviceRole =
+                  role === 'owner'
+                    ? 'owner'
+                    : role === 'admin' ||
+                        session.identity.canAccessAllTenants ||
+                        session.identity.isSystemAdmin
+                      ? 'admin'
+                      : 'none';
+                if (
+                  session.identity.canAccessAllTenants &&
+                  serviceRole === 'none'
+                ) {
+                  serviceRole = 'admin';
+                }
+              } else if (session.identity.canAccessAllTenants) {
+                serviceRole = 'admin';
               }
-              return space;
+              return {
+                ...space,
+                managementIsOwner: ownerConfirmed,
+                managementRole: serviceRole,
+              };
             }
           : undefined,
+      issueSpaceKey: input.write
+        ? async () => {
+            if (!session || !session.ok || !spaceHome) {
+              return { state: 'BLOCKED', errorCode: 'WAIT_OWNER' };
+            }
+            const keyPolicy =
+              (settings?.keyPolicy as KeyPolicy | null) ??
+              spaceKeyPolicy(this.env());
+            if (!keyPolicy) {
+              return { state: 'BLOCKED', errorCode: 'KEY_SCOPE_REQUIRED' };
+            }
+            return issueDedicatedSpaceKey(session.client, {
+              tenantId: spaceHome,
+              policy: keyPolicy,
+            });
+          }
+        : undefined,
       issueModelKey:
         input.write && identity.identity === 'VERIFIED' && policy && tokenName
-          ? () =>
-              issueEmployeeToken(
+          ? async () => {
+              const issued = await issueEmployeeToken(
                 this.env(),
                 {
                   name: tokenName,
                   policy,
+                  existing: existingKey
+                    ? {
+                        externalTokenId: existingKey.externalTokenId ?? '',
+                        sealed: existingKey.sealed,
+                        keyVersion: existingKey.keyVersion,
+                        tokenName: existingKey.tokenName,
+                      }
+                    : null,
                 },
-                fetch,
+                this.fetchImpl,
                 this.sealSecret,
-              )
+              );
+              if (issued.state === 'VERIFIED' && issued.remoteId && binding) {
+                const sealed = issued.sealed ?? existingKey?.sealed ?? null;
+                const keyVersion =
+                  issued.keyVersion ?? existingKey?.keyVersion ?? 1;
+                if (sealed && this.unsealSecret) {
+                  try {
+                    employeeKeyPlain = this.unsealSecret(sealed);
+                  } catch {
+                    return {
+                      state: 'BLOCKED',
+                      errorCode: 'SECRET_UNAVAILABLE',
+                      remoteId: issued.remoteId,
+                      reused: issued.reused,
+                    };
+                  }
+                }
+                if (!employeeKeyPlain) {
+                  return {
+                    state: 'BLOCKED',
+                    errorCode: 'SECRET_UNAVAILABLE',
+                    remoteId: issued.remoteId,
+                    reused: issued.reused,
+                  };
+                }
+                const catalog = await authenticateModelCatalog(
+                  this.env(),
+                  employeeKeyPlain,
+                  this.fetchImpl,
+                );
+                if (!catalog.ok) {
+                  await this.upsertModelKey({
+                    memberId: member.id,
+                    gatewayId: binding.gatewayId,
+                    tokenName,
+                    group: policy.group,
+                    externalTokenId: issued.remoteId,
+                    sealed,
+                    keyVersion,
+                    state: 'SECRET_UNAVAILABLE',
+                    catalog: [],
+                  });
+                  return {
+                    state: 'BLOCKED',
+                    errorCode: catalog.errorCode,
+                    remoteId: issued.remoteId,
+                    reused: issued.reused,
+                  };
+                }
+                await this.upsertModelKey({
+                  memberId: member.id,
+                  gatewayId: binding.gatewayId,
+                  tokenName,
+                  group: policy.group,
+                  externalTokenId: issued.remoteId,
+                  sealed,
+                  keyVersion,
+                  state: 'VERIFIED',
+                  catalog: [...catalog.ids],
+                });
+                return {
+                  state: 'VERIFIED',
+                  remoteId: issued.remoteId,
+                  reused: issued.reused,
+                };
+              }
+              return {
+                state: issued.state,
+                errorCode: issued.errorCode,
+                remoteId: issued.remoteId,
+                reused: issued.reused,
+                posted: issued.posted,
+              };
+            }
           : undefined,
+      configureModels: input.write
+        ? async () => {
+            if (
+              !session ||
+              !session.ok ||
+              !spaceHome ||
+              !names ||
+              !employeeKeyPlain
+            ) {
+              lastModels = unavailableModels();
+              return lastModels;
+            }
+            const modelBase =
+              this.env().NEW_API_MODEL_BASE_URL?.trim().replace(/\/$/u, '') ??
+              '';
+            lastModels = await configureEmployeeModels(session.client, {
+              tenantId: spaceHome,
+              employeeKey: employeeKeyPlain,
+              modelBaseUrl: modelBase,
+              names,
+              probeEnabled: settings?.allowModelProbe === true,
+              env: this.env(),
+              fetchImpl: this.fetchImpl,
+            });
+            return lastModels;
+          }
+        : undefined,
     };
+
+    if (session?.ok && session.identity.isSystemAdmin) {
+      if (session.identity.canAccessAllTenants) serviceRole = 'admin';
+    }
+
     const planned = !input.write;
     const result = await executeInitialization(
       {
         mode: input.mode,
         identity,
         appAuthorized,
-        bindingPresent: Boolean(binding?.weknoraInstanceId),
+        bindingPresent: Boolean(binding?.weknoraInstanceId && instance),
         probeEnabled: settings?.allowModelProbe === true,
         hasProbeEvidence: false,
         tokenPolicy: policy,
@@ -612,10 +1003,10 @@ export class MemberInitializationService {
         keyPolicy:
           (settings?.keyPolicy as KeyPolicy | null) ??
           spaceKeyPolicy(this.env()),
-        ownerConfirmed: false,
-        serviceRole: 'admin',
+        ownerConfirmed,
+        serviceRole,
         modelNames: names,
-        existingProvenKey: false,
+        existingProvenKey: provenKey,
         boundUserName: null,
         boundEmail: null,
         duplicateEmployeeNo: false,
@@ -630,32 +1021,341 @@ export class MemberInitializationService {
           }
         : ports,
     );
+
+    const resources = buildResources(result.steps, {
+      userId: account?.remoteId ?? null,
+      homeTenantId: account?.homeTenantId ?? null,
+      targetTenantId: spaceHome,
+      group: policy?.group ?? null,
+      models: lastModels,
+      names,
+    });
+    const payload: InitRequestPayload = {
+      mode: input.mode,
+      casdoorUserId: input.casdoorUserId,
+      templates: input.grant?.expertTemplateIds ?? [],
+    };
     const view: StoredRun = {
       runId: randomUUID(),
       kind: input.kind,
       appCode: input.appCode,
-      memberId: identity.subjectId,
+      memberId: member.id,
+      casdoorSubjectId: identity.subjectId,
+      locator: identity.locator,
       actorId: input.actorId,
       status: planned ? 'PLANNED' : result.status,
       steps: result.steps,
       effects: result.effects,
+      resources,
       idemKey: input.idemKey,
-      requestHash: JSON.stringify({
-        mode: input.mode,
-        casdoorUserId: input.casdoorUserId,
-        templates: input.grant?.expertTemplateIds ?? [],
-      }),
+      requestHash: requestDigest(payload),
       ...(result.status === 'BLOCKED'
         ? { errorCode: result.steps.find((item) => item.errorCode)?.errorCode }
         : {}),
     };
-    this.runs.set(view.runId, view);
     await this.persist(view);
-    return view;
+    return this.toPublicView(view);
   }
 
-  private async persist(view: StoredRun): Promise<void> {
+  private async resolveBinding(appCode: string): Promise<{
+    gatewayId: string;
+    weknoraInstanceId: string;
+    revision: string;
+  } | null> {
+    const env = this.env();
+    const settings = this.config().memberInitialization;
+    const configured = settings?.bindings?.[appCode] ?? null;
+    const envInstance = env.MEMBER_INIT_WEKNORA_INSTANCE_ID?.trim() || '';
+    const envGateway = env.MEMBER_INIT_GATEWAY_ID?.trim() || '';
+    if (
+      configured?.weknoraInstanceId &&
+      envInstance &&
+      configured.weknoraInstanceId !== envInstance
+    ) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'CONFIG_MISSING',
+        'Member initialization instance binding conflicts with the environment override.',
+        undefined,
+        422,
+      );
+    }
+    const instanceId = configured?.weknoraInstanceId || envInstance;
+    if (!instanceId) return null;
+    const instance = await this.weknora.getInstanceById(instanceId);
+    if (!instance) return null;
+    if (
+      configured?.revision &&
+      String(instance.revision) !== String(configured.revision)
+    ) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'CONFIG_MISSING',
+        'The WeKnora instance revision does not match the initialization binding.',
+        undefined,
+        422,
+      );
+    }
+    return {
+      gatewayId: configured?.gatewayId || envGateway || 'new-api',
+      weknoraInstanceId: instance.id,
+      revision: String(instance.revision),
+    };
+  }
+
+  private async openInitClient(instance: WeKnoraInstanceRecord): Promise<
+    | {
+        ok: true;
+        client: WeKnoraInitClient;
+        identity: Awaited<ReturnType<typeof readManagementIdentity>> & {
+          isSystemAdmin: boolean;
+          canAccessAllTenants: boolean;
+          userId?: string;
+        };
+      }
+    | { ok: false; errorCode: string }
+  > {
+    const runtime = this.weknora.runtime();
+    const ref = instance.systemAdminCredentialRef;
+    if (!ref) return { ok: false, errorCode: 'CONFIG_MISSING' };
+    const resolved = tryResolveSystemAdmin(runtime, this.env(), ref);
+    if (!resolved.ok) return { ok: false, errorCode: 'CONFIG_MISSING' };
+    try {
+      await assertWeKnoraApiBaseUrl(
+        instance.apiBaseUrl,
+        runtime.apiHostAllowlist,
+        {
+          ...weknoraGuardOptionsFrom(this.config()),
+          lookup: this.lookup,
+        },
+      );
+    } catch {
+      return { ok: false, errorCode: 'WK_INSTANCE_UNBOUND' };
+    }
+    const client = new WeKnoraInitClient(
+      instance.apiBaseUrl,
+      resolved.principal,
+      this.fetchImpl,
+      runtime.remoteTimeoutMs,
+      {
+        writeGuard: {
+          beginRemoteWrite: () => this.weknora.beginRemoteWrite(instance),
+        },
+        instance,
+        gate: {
+          beforeRequest: async (request: WeKnoraOutboundRequest) => {
+            const current = await this.weknora.getInstanceById(instance.id);
+            if (!current || current.revision !== instance.revision) {
+              throw portalError(
+                'FAILED_PRECONDITION',
+                'WEKNORA_CHECK_CONTEXT_SUPERSEDED',
+                'The instance configuration changed during initialization.',
+              );
+            }
+            const expected = parseWeKnoraManagementUrl(current.apiBaseUrl);
+            if (request.url.host !== expected.host) {
+              throw portalError(
+                'PERMISSION_DENIED',
+                'WEKNORA_API_URL_NOT_ALLOWED',
+                'WeKnora requests cannot leave the approved management host.',
+              );
+            }
+          },
+        },
+      },
+    );
+    const loggedIn = await client.loginSystemAdmin();
+    if (!loggedIn) return { ok: false, errorCode: 'WK_LOGIN_FAILED' };
+    const identity = await readManagementIdentity(client);
+    if ('errorCode' in identity) {
+      return { ok: false, errorCode: identity.errorCode };
+    }
+    return { ok: true, client, identity };
+  }
+
+  private async loadUserBinding(
+    instanceId: string,
+    memberId: string,
+  ): Promise<
+    { weknoraUserId: string | null; homeTenantId: string | null } | undefined
+  > {
+    const row = await this.database()
+      .connection()
+      .query.selectFrom('enterprisePortalWeKnoraUserBindings')
+      .select(['weknoraUserId', 'homeTenantId'])
+      .where('instanceId', '=', instanceId)
+      .where('memberId', '=', memberId)
+      .executeTakeFirst();
+    if (!row) return undefined;
+    return {
+      weknoraUserId:
+        typeof row.weknoraUserId === 'string' ? row.weknoraUserId : null,
+      homeTenantId:
+        typeof row.homeTenantId === 'string' ? row.homeTenantId : null,
+    };
+  }
+
+  private async loadModelKey(
+    memberId: string,
+    gatewayId: string | undefined,
+  ): Promise<{
+    externalTokenId: string | null;
+    sealed: string | null;
+    keyVersion: number | null;
+    tokenName: string;
+    state: string;
+  } | null> {
+    if (!gatewayId) return null;
+    const row = await this.database()
+      .connection()
+      .query.selectFrom('enterprisePortalMemberModelKeys')
+      .select(['externalTokenId', 'sealed', 'keyVersion', 'tokenName', 'state'])
+      .where('memberId', '=', memberId)
+      .where('gatewayId', '=', gatewayId)
+      .executeTakeFirst();
+    if (!row) return null;
+    return {
+      externalTokenId:
+        typeof row.externalTokenId === 'string' ? row.externalTokenId : null,
+      sealed: typeof row.sealed === 'string' ? row.sealed : null,
+      keyVersion: typeof row.keyVersion === 'number' ? row.keyVersion : null,
+      tokenName: String(row.tokenName),
+      state: String(row.state),
+    };
+  }
+
+  private async upsertModelKey(input: {
+    readonly memberId: string;
+    readonly gatewayId: string;
+    readonly tokenName: string;
+    readonly group: string;
+    readonly externalTokenId: string;
+    readonly sealed: string | null;
+    readonly keyVersion: number;
+    readonly state: string;
+    readonly catalog: readonly string[];
+  }): Promise<void> {
+    const query = this.database().connection().query;
     const now = new Date();
+    const existing = await query
+      .selectFrom('enterprisePortalMemberModelKeys')
+      .select(['id'])
+      .where('memberId', '=', input.memberId)
+      .where('gatewayId', '=', input.gatewayId)
+      .executeTakeFirst();
+    const values = {
+      tokenName: input.tokenName,
+      group: input.group,
+      externalTokenId: input.externalTokenId,
+      sealed: input.sealed,
+      keyVersion: input.keyVersion,
+      state: input.state,
+      catalog: JSON.stringify(input.catalog),
+      checkedAt: now,
+      updatedAt: now,
+    };
+    if (existing) {
+      await query
+        .updateTable('enterprisePortalMemberModelKeys')
+        .set(values)
+        .where('id', '=', existing.id)
+        .execute();
+      return;
+    }
+    await query
+      .insertInto('enterprisePortalMemberModelKeys')
+      .values({
+        id: randomUUID(),
+        memberId: input.memberId,
+        gatewayId: input.gatewayId,
+        issuanceId: randomUUID(),
+        leaseOwner: null,
+        leaseUntil: null,
+        fence: 0,
+        rev: 1,
+        createdAt: now,
+        ...values,
+      })
+      .execute();
+  }
+
+  private async findIdempotent(
+    actorId: string,
+    appCode: string,
+    idemKey: string,
+  ): Promise<StoredRun | undefined> {
+    const row = await this.database()
+      .connection()
+      .query.selectFrom('enterprisePortalMemberInitRuns')
+      .selectAll()
+      .where('actorId', '=', actorId)
+      .where('appCode', '=', appCode)
+      .where('idemKey', '=', idemKey)
+      .executeTakeFirst();
+    if (!row) return undefined;
+    const view = this.rowToView(row);
+    return {
+      ...view,
+      actorId: String(row.actorId),
+      idemKey: typeof row.idemKey === 'string' ? row.idemKey : null,
+      requestHash: typeof row.requestHash === 'string' ? row.requestHash : '',
+    };
+  }
+
+  private rowToView(row: Record<string, unknown>): StoredRun {
+    const plan = parsePlan(typeof row.plan === 'string' ? row.plan : '');
+    const storedMemberId =
+      typeof row.memberId === 'string' ? row.memberId : null;
+    const memberId = plan.memberId ?? storedMemberId;
+    const historical =
+      Boolean(storedMemberId) &&
+      plan.memberId == null &&
+      plan.casdoorSubjectId === storedMemberId;
+    return {
+      runId: String(row.id),
+      kind: String(row.kind),
+      appCode: String(row.appCode),
+      memberId: historical ? null : memberId,
+      casdoorSubjectId: plan.casdoorSubjectId ?? null,
+      locator:
+        plan.locator ??
+        locatorFromStoredHash(
+          typeof row.requestHash === 'string' ? row.requestHash : '',
+        ),
+      actorId: String(row.actorId),
+      status: String(row.status),
+      steps: plan.steps ?? [],
+      effects: plan.effects ?? emptyEffects(),
+      resources: plan.resources,
+      idemKey: typeof row.idemKey === 'string' ? row.idemKey : null,
+      requestHash: typeof row.requestHash === 'string' ? row.requestHash : '',
+      historicalMemberUnlinked: historical || undefined,
+      ...(typeof row.errorCode === 'string'
+        ? { errorCode: row.errorCode }
+        : {}),
+    };
+  }
+
+  private toPublicView(view: StoredRun): MemberInitRunView {
+    const {
+      actorId: _actor,
+      idemKey: _idem,
+      requestHash: _hash,
+      ...publicView
+    } = view;
+    return redactUnknown(publicView) as MemberInitRunView;
+  }
+
+  private async persist(view: StoredRun, parentRunId?: string): Promise<void> {
+    const now = new Date();
+    const plan = JSON.stringify({
+      locator: view.locator,
+      casdoorSubjectId: view.casdoorSubjectId,
+      memberId: view.memberId,
+      steps: view.steps,
+      effects: view.effects,
+      resources: view.resources,
+    });
     await this.database()
       .connection()
       .query.insertInto('enterprisePortalMemberInitRuns')
@@ -665,9 +1365,9 @@ export class MemberInitializationService {
         actorId: view.actorId,
         appCode: view.appCode,
         memberId: view.memberId,
-        parentRunId: null,
+        parentRunId: parentRunId ?? null,
         planId: view.runId,
-        plan: JSON.stringify({ steps: view.steps, effects: view.effects }),
+        plan,
         planHash: null,
         expiresAt: null,
         idemKey: view.idemKey,
@@ -682,6 +1382,33 @@ export class MemberInitializationService {
         updatedAt: now,
       })
       .execute();
+    for (const item of view.steps) {
+      await this.database()
+        .connection()
+        .query.insertInto('enterprisePortalMemberInitSteps')
+        .values({
+          id: randomUUID(),
+          runId: view.runId,
+          stepKey: item.stepKey,
+          resourceKey: item.stepKey,
+          attempt: item.attempt,
+          state: item.state,
+          beforeHash: null,
+          afterHash: null,
+          remoteId: null,
+          submittedAt: now,
+          verifiedAt: item.state === 'VERIFIED' ? now : null,
+          errorCode: item.errorCode ?? null,
+          result: JSON.stringify({
+            action: item.action,
+            nextAction: item.nextAction,
+          }),
+          retryable: item.retryable,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .execute();
+    }
   }
 }
 
@@ -704,4 +1431,149 @@ function toDirectoryUser(user: {
   isDeleted: boolean;
 }): DirectoryUser {
   return user;
+}
+
+function parsePlan(text: string): {
+  locator?: string;
+  casdoorSubjectId?: string;
+  memberId?: string;
+  steps?: ExecuteInitResult['steps'];
+  effects?: ExecuteInitResult['effects'];
+  resources?: MemberInitResourceView;
+} {
+  try {
+    return JSON.parse(text) as {
+      locator?: string;
+      casdoorSubjectId?: string;
+      memberId?: string;
+      steps?: ExecuteInitResult['steps'];
+      effects?: ExecuteInitResult['effects'];
+      resources?: MemberInitResourceView;
+    };
+  } catch {
+    return {};
+  }
+}
+
+function emptyEffects(): ExecuteInitResult['effects'] {
+  return {
+    octopWrites: 0,
+    issuedTokens: 0,
+    userPosts: 0,
+    spaceWrites: 0,
+    keyWrites: 0,
+    modelWrites: 0,
+    defaultWrites: 0,
+    probeCalls: 0,
+    replayedOctopCreates: 0,
+  };
+}
+
+function unavailableModels(): ModelPortResult {
+  const blocked = {
+    verified: false,
+    configured: false,
+    reused: false,
+    errorCode: 'MODEL_EXECUTOR_UNAVAILABLE',
+  };
+  return {
+    catalog: { state: 'BLOCKED', errorCode: 'MODEL_EXECUTOR_UNAVAILABLE' },
+    chat: blocked,
+    vision: blocked,
+    embedding: blocked,
+    rerank: blocked,
+    defaults: {
+      state: 'BLOCKED',
+      errorCode: 'MODEL_EXECUTOR_UNAVAILABLE',
+      matches: { chat: false, vision: false, embedding: false, rerank: false },
+      configuredCount: 0,
+      verifiedCount: 0,
+      defaultWrites: 0,
+    },
+    createdModels: 0,
+    modelWrites: 0,
+    probeCalls: 0,
+    sharedChatVision: false,
+    chatVerified: false,
+    visionVerified: false,
+    embeddingVerified: false,
+    rerankVerified: false,
+  };
+}
+
+function buildResources(
+  steps: ExecuteInitResult['steps'],
+  facts: {
+    userId: string | null;
+    homeTenantId: string | null;
+    targetTenantId: string | null;
+    group: string | null;
+    models?: ModelPortResult;
+    names: ReturnType<typeof modelNamesOf>;
+  },
+): MemberInitResourceView {
+  const of = (key: string) => steps.find((step) => step.stepKey === key);
+  const purpose = (
+    key: string,
+    name: string | null | undefined,
+    model:
+      | { modelId?: string; configured?: boolean; verified?: boolean }
+      | undefined,
+  ) => {
+    const step = of(key);
+    return {
+      purpose: key.replace('MODEL_', '').toLowerCase(),
+      name: name ?? null,
+      modelId: model?.modelId ?? null,
+      state: step?.state ?? 'BLOCKED',
+      configured: Boolean(model?.configured),
+      verified: Boolean(model?.verified),
+      errorCode: step?.errorCode,
+    };
+  };
+  return {
+    weknoraUser: {
+      userId: of('WK_USER')?.state === 'VERIFIED' ? facts.userId : null,
+      homeTenantId:
+        of('WK_USER')?.state === 'VERIFIED' ? facts.homeTenantId : null,
+      state: of('WK_USER')?.state ?? 'BLOCKED',
+    },
+    weknoraSpace: {
+      targetTenantId:
+        of('WK_SPACE')?.state === 'VERIFIED' ? facts.targetTenantId : null,
+      employeeRole: of('WK_SPACE')?.state === 'VERIFIED' ? 'owner' : null,
+      state: of('WK_SPACE')?.state ?? 'BLOCKED',
+    },
+    modelKey: {
+      state: of('KEY')?.state ?? 'BLOCKED',
+      group: facts.group,
+      errorCode: of('KEY')?.errorCode,
+    },
+    models: [
+      purpose('MODEL_CHAT', facts.names?.chat, facts.models?.chat),
+      purpose('MODEL_VISION', facts.names?.vision, facts.models?.vision),
+      purpose(
+        'MODEL_EMBEDDING',
+        facts.names?.embedding,
+        facts.models?.embedding,
+      ),
+      purpose('MODEL_RERANK', facts.names?.rerank, facts.models?.rerank),
+    ],
+    defaults: {
+      state: of('DEFAULTS')?.state ?? 'BLOCKED',
+      matches: facts.models?.defaults?.matches ?? {
+        chat: false,
+        vision: false,
+        embedding: false,
+        rerank: false,
+      },
+      configuredCount: facts.models?.defaults?.configuredCount ?? 0,
+      verifiedCount: facts.models?.defaults?.verifiedCount ?? 0,
+    },
+    spaceKey: {
+      state: of('WK_KEY')?.state ?? 'BLOCKED',
+      errorCode: of('WK_KEY')?.errorCode,
+      nextAction: of('WK_KEY')?.nextAction,
+    },
+  };
 }

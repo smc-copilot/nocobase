@@ -261,6 +261,9 @@ export default function PortalAgentGrantsPage(): ReactElement {
 
   async function fillResources(): Promise<void> {
     if (!appCode || !selectedEmployee) return;
+    const requestApp = appCode;
+    const requestEmployee = selectedEmployee.id;
+    const current = ++employeeRequestIdRef.current;
     try {
       const response = await api.request<{ data?: { status?: string } }>({
         method: 'POST',
@@ -271,12 +274,24 @@ export default function PortalAgentGrantsPage(): ReactElement {
           casdoorUserId: selectedEmployee.id,
         },
       });
+      if (
+        current !== employeeRequestIdRef.current ||
+        appCode !== requestApp ||
+        employeeId !== requestEmployee
+      ) {
+        return;
+      }
       const status = response.data?.status;
+      const failed = ['PARTIAL', 'BLOCKED', 'FAILED', 'UNKNOWN'].includes(
+        status ?? '',
+      );
       toaster.show({
-        type: 'success',
-        title: status
-          ? `${t('settings.portalAgentGrantsFillDone')} (${status})`
-          : t('settings.portalAgentGrantsFillDone'),
+        type: failed ? 'warning' : 'success',
+        title: failed
+          ? `${t('settings.portalAgentGrantsFillIncomplete')} (${status})`
+          : status
+            ? `${t('settings.portalAgentGrantsFillDone')} (${status})`
+            : t('settings.portalAgentGrantsFillDone'),
       });
       if (!selectedEmployee.accountExists) {
         toaster.show({
@@ -286,6 +301,7 @@ export default function PortalAgentGrantsPage(): ReactElement {
       }
       setRegistrationTick((value) => value + 1);
     } catch (error) {
+      if (current !== employeeRequestIdRef.current) return;
       toaster.show({
         type: 'error',
         title: errorMessage(error, t('settings.portalAgentGrantsFillFailed')),

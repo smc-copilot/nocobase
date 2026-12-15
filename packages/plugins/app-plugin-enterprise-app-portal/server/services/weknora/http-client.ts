@@ -12,9 +12,11 @@ export interface WeKnoraHttpResult {
   readonly body: unknown;
 }
 
+export type WeKnoraHttpMethod = 'GET' | 'POST' | 'PUT';
+
 export interface WeKnoraOutboundRequest {
   readonly url: URL;
-  readonly method: 'GET' | 'POST';
+  readonly method: WeKnoraHttpMethod;
   readonly path: string;
   readonly sendsCredentials: boolean;
   readonly tenantId?: string;

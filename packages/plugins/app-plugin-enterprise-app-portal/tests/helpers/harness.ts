@@ -41,6 +41,10 @@ export async function createPortalHarness(
     readonly lookup?: DnsLookup;
     readonly fetchImpl?: typeof fetch;
     readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly seal?: (
+      plaintext: string,
+    ) => string | { sealed: string; keyVersion: number };
+    readonly unseal?: (sealed: string) => string;
   } = {},
 ): Promise<PortalHarness> {
   const testDatabase = await createTestDatabase();
@@ -61,6 +65,8 @@ export async function createPortalHarness(
       fetchImpl:
         options.fetchImpl ?? (async () => new Response('ok', { status: 200 })),
       env: options.env ?? {},
+      seal: options.seal,
+      unseal: options.unseal,
     },
   );
   return {

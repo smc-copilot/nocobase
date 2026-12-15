@@ -230,6 +230,34 @@ describe('member initialization', () => {
     ).toBeNull();
   });
 
+  it('issues the space key only when management is the actual Owner', async () => {
+    const result = await executeInitialization(
+      input({ ownerConfirmed: false, serviceRole: 'none' }),
+      {
+        createWeKnoraUser: async () => ({ state: 'VERIFIED' }),
+        readSpace: async () => ({
+          state: 'VERIFIED',
+          employeeIsOwner: true,
+          managementIsOwner: true,
+          managementRole: 'owner',
+        }),
+        issueSpaceKey: async () => ({ state: 'VERIFIED', remoteId: 'k1' }),
+        issueModelKey: async () => ({ state: 'VERIFIED', remoteId: '9' }),
+        configureModels: async () => ({
+          chatVerified: true,
+          visionVerified: true,
+          embeddingVerified: true,
+          rerankVerified: true,
+          sharedChatVision: true,
+          createdModels: 1,
+        }),
+      },
+    );
+    expect(result.steps.find((step) => step.stepKey === 'WK_KEY')?.state).toBe(
+      'VERIFIED',
+    );
+  });
+
   it('TEST-A-WKY-002 waits for the space owner and still configures models', async () => {
     const result = await executeInitialization(
       input({ ownerConfirmed: false }),
@@ -255,6 +283,25 @@ describe('member initialization', () => {
       result.steps.find((step) => step.stepKey === 'MODEL_VISION')?.action,
     ).toBe('REUSE');
     expect(result.status).toBe('PARTIAL');
+  });
+
+  it('blocks model steps when probe is on but configureModels is not wired', async () => {
+    const result = await executeInitialization(input({ probeEnabled: true }), {
+      createWeKnoraUser: async () => ({ state: 'VERIFIED' }),
+      readSpace: async () => ({ state: 'VERIFIED', employeeIsOwner: true }),
+      issueModelKey: async () => ({ state: 'VERIFIED', remoteId: '9' }),
+    });
+    expect(
+      result.steps
+        .filter((step) => step.stepKey.startsWith('MODEL_'))
+        .every((step) => step.errorCode === 'MODEL_EXECUTOR_UNAVAILABLE'),
+    ).toBe(true);
+    expect(
+      result.steps.find((step) => step.stepKey === 'DEFAULTS')?.errorCode,
+    ).toBe('MODEL_EXECUTOR_UNAVAILABLE');
+    expect(
+      result.steps.find((step) => step.stepKey === 'CATALOG')?.state,
+    ).not.toBe('VERIFIED');
   });
 
   it('TEST-A-MDL-002 keeps separate models when the vision name differs', async () => {

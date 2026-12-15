@@ -1,6 +1,30 @@
 import type { RemoteResult } from '../member-initialization/execute.js';
 import type { TokenPolicy } from '../member-initialization/policy.js';
 
+export const MEMBER_MODEL_KEY_PURPOSE = 'enterpriseAppPortal.memberModelKey';
+
+export interface SealResult {
+  readonly sealed: string;
+  readonly keyVersion: number;
+}
+
+export type SealSecret = (plaintext: string) => SealResult | string;
+export type UnsealSecret = (sealed: string) => string;
+
+export interface IssuedTokenResult extends RemoteResult {
+  readonly sealed?: string;
+  readonly keyVersion?: number;
+  readonly group?: string;
+  readonly tokenName?: string;
+}
+
+export interface ExistingTokenBinding {
+  readonly externalTokenId: string;
+  readonly sealed: string | null;
+  readonly keyVersion: number | null;
+  readonly tokenName: string;
+}
+
 /** Groups currently assigned to the NEW-API issuer account. */
 export async function fetchIssuerGroups(
   env: Readonly<Record<string, string | undefined>>,
@@ -26,17 +50,35 @@ export async function fetchIssuerGroups(
   if (data && typeof data === 'object') return Object.keys(data);
   return [];
 }
+
 export async function issueEmployeeToken(
   env: Readonly<Record<string, string | undefined>>,
-  input: { readonly name: string; readonly policy: TokenPolicy },
+  input: {
+    readonly name: string;
+    readonly policy: TokenPolicy;
+    readonly existing?: ExistingTokenBinding | null;
+  },
   fetchImpl: typeof fetch = fetch,
-  seal?: (plaintext: string) => string,
-): Promise<RemoteResult> {
+  seal?: SealSecret,
+): Promise<IssuedTokenResult> {
   const base = env.NEW_API_BASE_URL?.trim().replace(/\/$/u, '');
   const access = env.NEW_API_ACCESS_TOKEN;
   const userId = env.NEW_API_USER_ID?.trim();
   if (!base || !access || !userId) {
     return { state: 'BLOCKED', errorCode: 'CONFIG_MISSING' };
+  }
+  if (input.existing?.externalTokenId) {
+    return finishToken(
+      base,
+      access,
+      userId,
+      input.existing.externalTokenId,
+      undefined,
+      fetchImpl,
+      seal,
+      true,
+      input.existing.sealed,
+    );
   }
   const existing = await searchTokenByName(
     base,
@@ -45,19 +87,8 @@ export async function issueEmployeeToken(
     input.name,
     fetchImpl,
   );
-  if (existing === 'conflict')
+  if (existing === 'conflict' || existing) {
     return { state: 'BLOCKED', errorCode: 'TOKEN_CONFLICT' };
-  if (existing) {
-    return finishToken(
-      base,
-      access,
-      userId,
-      existing.id,
-      undefined,
-      fetchImpl,
-      seal,
-      true,
-    );
   }
   const expired =
     Math.floor(Date.now() / 1000) + input.policy.ttlDays * 24 * 60 * 60;
@@ -76,7 +107,7 @@ export async function issueEmployeeToken(
   });
   const created = await readTokenBody(response);
   if (!response.ok || created.success === false) {
-    return { state: 'FAILED', errorCode: 'REMOTE_UNKNOWN' };
+    return { state: 'FAILED', errorCode: 'REMOTE_UNKNOWN', posted: true };
   }
   if (created.data?.id !== undefined) {
     return finishToken(
@@ -88,6 +119,7 @@ export async function issueEmployeeToken(
       fetchImpl,
       seal,
       false,
+      null,
     );
   }
   const adopted = await searchTokenByName(
@@ -98,8 +130,9 @@ export async function issueEmployeeToken(
     fetchImpl,
   );
   if (adopted === 'conflict')
-    return { state: 'BLOCKED', errorCode: 'TOKEN_CONFLICT' };
-  if (!adopted) return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
+    return { state: 'BLOCKED', errorCode: 'TOKEN_CONFLICT', posted: true };
+  if (!adopted)
+    return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN', posted: true };
   return finishToken(
     base,
     access,
@@ -109,7 +142,45 @@ export async function issueEmployeeToken(
     fetchImpl,
     seal,
     false,
+    null,
   );
+}
+
+export async function authenticateModelCatalog(
+  env: Readonly<Record<string, string | undefined>>,
+  apiKey: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<
+  { ok: true; ids: readonly string[] } | { ok: false; errorCode: string }
+> {
+  const base = env.NEW_API_MODEL_BASE_URL?.trim().replace(/\/$/u, '');
+  if (!base) return { ok: false, errorCode: 'CONFIG_MISSING' };
+  const response = await fetchImpl(`${base}/models`, {
+    headers: {
+      accept: 'application/json',
+      authorization: `Bearer ${apiKey}`,
+    },
+  });
+  if (response.status === 401 || response.status === 403) {
+    return { ok: false, errorCode: 'SECRET_UNAVAILABLE' };
+  }
+  if (!response.ok) return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
+  }
+  const data = (body as { data?: unknown }).data;
+  if (!Array.isArray(data)) return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
+  const ids = data
+    .map((item) =>
+      item && typeof item === 'object' && 'id' in item
+        ? String((item as { id: unknown }).id)
+        : '',
+    )
+    .filter((id) => id.length > 0);
+  return { ok: true, ids: unique(ids) };
 }
 
 async function finishToken(
@@ -119,9 +190,10 @@ async function finishToken(
   id: string,
   knownSecret: string | undefined,
   fetchImpl: typeof fetch,
-  seal: ((plaintext: string) => string) | undefined,
+  seal: SealSecret | undefined,
   reused: boolean,
-): Promise<RemoteResult> {
+  storedSealed: string | null | undefined,
+): Promise<IssuedTokenResult> {
   let secret = knownSecret;
   if (!secret) {
     const keyResponse = await fetchImpl(`${base}/api/token/${id}/key`, {
@@ -132,26 +204,52 @@ async function finishToken(
       secretOf(keyBody.data) ??
       (typeof keyBody.key === 'string' ? keyBody.key : undefined);
   }
-  if (secret) {
-    if (!seal)
+  if (!secret) {
+    if (storedSealed) {
       return {
-        state: 'BLOCKED',
-        errorCode: 'SECRET_UNAVAILABLE',
+        state: 'VERIFIED',
         remoteId: id,
         reused,
-      };
-    try {
-      seal(secret);
-    } catch {
-      return {
-        state: 'BLOCKED',
-        errorCode: 'SECRET_UNAVAILABLE',
-        remoteId: id,
-        reused,
+        sealed: storedSealed,
       };
     }
+    return {
+      state: 'BLOCKED',
+      errorCode: 'SECRET_UNAVAILABLE',
+      remoteId: id,
+      reused,
+    };
   }
-  return { state: 'VERIFIED', remoteId: id, reused };
+  if (!seal) {
+    return {
+      state: 'BLOCKED',
+      errorCode: 'SECRET_UNAVAILABLE',
+      remoteId: id,
+      reused,
+    };
+  }
+  try {
+    const sealed = normalizeSeal(seal(secret));
+    return {
+      state: 'VERIFIED',
+      remoteId: id,
+      reused,
+      sealed: sealed.sealed,
+      keyVersion: sealed.keyVersion,
+    };
+  } catch {
+    return {
+      state: 'BLOCKED',
+      errorCode: 'SECRET_UNAVAILABLE',
+      remoteId: id,
+      reused,
+    };
+  }
+}
+
+export function normalizeSeal(value: SealResult | string): SealResult {
+  if (typeof value === 'string') return { sealed: value, keyVersion: 1 };
+  return value;
 }
 
 async function searchTokenByName(
@@ -214,4 +312,15 @@ async function readTokenBody(response: Response): Promise<TokenBody> {
   } catch {
     return {};
   }
+}
+
+function unique(values: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of values) {
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    result.push(value);
+  }
+  return result;
 }

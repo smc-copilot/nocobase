@@ -26,6 +26,7 @@ import { RouteTicketService } from './route-ticket.js';
 import { RouteTicketStore } from './route-ticket-store.js';
 import { UserPreferenceService } from './user-preferences.js';
 import { MemberInitializationService } from './member-initialization/service.js';
+import type { SealSecret, UnsealSecret } from './new-api/token-client.js';
 import { WeKnoraInstanceService } from './weknora/instance-service.js';
 import { WeKnoraInstanceStore } from './weknora/instance-store.js';
 
@@ -55,7 +56,8 @@ export function createEnterprisePortalServices(
     readonly fetchImpl?: typeof fetch;
     readonly now?: () => Date;
     readonly env?: Readonly<Record<string, string | undefined>>;
-    readonly seal?: (plaintext: string) => string;
+    readonly seal?: SealSecret;
+    readonly unseal?: UnsealSecret;
   } = {},
 ): EnterprisePortalServices {
   const audit = new AccessAuditLog(database);
@@ -199,7 +201,11 @@ export function createEnterprisePortalServices(
     agentGrants,
     agentGrantsRead,
     grants,
+    weknora,
+    fetchImpl,
+    options.lookup,
     options.seal,
+    options.unseal,
   );
   return {
     catalog,

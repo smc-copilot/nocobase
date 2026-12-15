@@ -5,9 +5,13 @@ import {
   extractNativeLoginToken,
   parseAdminUsers,
   parseAgentList,
+  parseAuthMe,
+  parseDefaultSettings,
   parseModelList,
   parseOrganizationList,
   parseSystemInfo,
+  parseTenantCurrent,
+  parseTenantMembers,
   parseTenantsAll,
 } from '../../server/services/weknora/native-contracts.js';
 
@@ -77,6 +81,53 @@ describe('WeKnora native v0.9.0 contracts (isolation)', () => {
       parseSystemInfo(json({ success: true, data: { version: 'v0.9.0' } })).ok,
     ).toBe(true);
     expect(parseSystemInfo(json({ version: 'v0.9.0' })).ok).toBe(false);
+  });
+
+  it('parses auth/me, current tenant, members, and default settings', () => {
+    const me = parseAuthMe(
+      json({
+        success: true,
+        data: {
+          user: {
+            id: 'admin-1',
+            is_system_admin: true,
+            can_access_all_tenants: true,
+            role: 'admin',
+          },
+        },
+      }),
+    );
+    expect(me.ok).toBe(true);
+    if (me.ok) {
+      expect(me.value.isSystemAdmin).toBe(true);
+      expect(me.value.canAccessAllTenants).toBe(true);
+    }
+    expect(parseAuthMe(json({ data: { user: { id: 'x' } } })).ok).toBe(false);
+    const current = parseTenantCurrent(
+      json({ success: true, data: { id: 17 } }),
+    );
+    expect(current.ok).toBe(true);
+    if (current.ok) expect(current.value.id).toBe(17);
+    const members = parseTenantMembers(
+      json({
+        success: true,
+        data: {
+          members: [{ user_id: 'u1' }],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        },
+      }),
+    );
+    expect(members.ok).toBe(true);
+    const settings = parseDefaultSettings(
+      json({
+        success: true,
+        data: { chat_model_id: 'm1', utility_model_id: 'u1' },
+      }),
+    );
+    expect(settings.ok).toBe(true);
+    if (settings.ok) expect(settings.value.utility_model_id).toBe('u1');
   });
 
   it('does not treat missing or placeholder versions as a pass', () => {

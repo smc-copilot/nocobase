@@ -223,6 +223,7 @@ const zhCN: AppResource = {
     portalAgentGrantsInstallExperts: '安装专家',
     portalAgentGrantsFillResources: '初始化 / 补齐资源',
     portalAgentGrantsFillDone: '资源补齐已提交',
+    portalAgentGrantsFillIncomplete: '资源补齐没有全部完成',
     portalAgentGrantsFillFailed: '资源补齐没有提交',
     portalAgentGrantsUnboundOctop: '未绑定 Octop',
     portalAgentGrantsInstallDone: '专家安装已提交',
