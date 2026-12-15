@@ -334,3 +334,58 @@ describeMigration('enterprise_app_portal_202611231200_route_tickets', {
     await expectCollection('enterprisePortalRouteTickets').not.toExist();
   },
 });
+
+describeMigration('enterprise_app_portal_202612150001_member_initialization', {
+  sources: [
+    source(
+      '@superice/app-plugin-enterprise-app-portal',
+      '../../database/migrations',
+    ),
+  ],
+  up: async ({ expectCollection }) => {
+    await expectCollection('enterprisePortalMembers').toHaveField('subjectId', {
+      type: 'string',
+      nullable: true,
+      length: 128,
+    });
+    await expectCollection('enterprisePortalMembers').toHaveField(
+      'employeeNo',
+      {
+        type: 'string',
+        nullable: true,
+        length: 128,
+      },
+    );
+    await expectCollection('enterprisePortalMemberGrants').toHaveField(
+      'access',
+    );
+    await expectCollection('enterprisePortalMemberModelKeys').toHaveField(
+      'group',
+      {
+        type: 'string',
+        nullable: true,
+        length: 128,
+      },
+    );
+    await expectCollection('enterprisePortalWeKnoraUserBindings').toHaveField(
+      'locator',
+    );
+    await expectCollection('enterprisePortalWeKnoraSpaceBindings').toHaveField(
+      'targetTenantId',
+    );
+    await expectCollection(
+      'enterprisePortalWeKnoraResourceBindings',
+    ).toHaveField('slot');
+    await expectCollection('enterprisePortalMemberInitRuns').toHaveField(
+      'kind',
+    );
+    await expectCollection('enterprisePortalMemberInitSteps').toHaveField(
+      'stepKey',
+    );
+  },
+  down: async ({ expectCollection }) => {
+    await expectCollection('enterprisePortalMembers').not.toExist();
+    await expectCollection('enterprisePortalMemberInitRuns').not.toExist();
+    await expectCollection('enterprisePortalMemberInitSteps').not.toExist();
+  },
+});

@@ -99,6 +99,15 @@ const enterpriseAppPortal: AppConfigFactory<EnterpriseAppPortalConfig> =
         tenantOperatorCredentialRefs: [],
         sourceTenantKeyRefs: [],
       },
+      memberInitialization: {
+        enabled: false,
+        bindings: {},
+        tokenPolicy: null,
+        keyPolicy: null,
+        allowModelProbe: false,
+        revision: '0',
+        issuerGroups: [],
+      },
     }),
     env: {
       [CASDOOR_ENDPOINT_ENV]: envString('access.managementApi.endpoint', {

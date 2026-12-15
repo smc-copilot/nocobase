@@ -13,6 +13,7 @@ export type {
   WeKnoraSourceTenantKeyRef,
   WeKnoraSystemAdminCredentialRef,
   WeKnoraTenantOperatorCredentialRef,
+  MemberInitializationConfig,
 } from './config.js';
 export { resolveCasdoorManagement } from './config.js';
 export {

@@ -11,6 +11,7 @@ import {
 import type { Context, MiddlewareHandler } from 'hono';
 import type { Hono } from 'hono';
 
+import { registerMemberInitRoutes } from './member-init.js';
 import { SETTINGS_AGENT_GRANTS } from '../config.js';
 import type {
   AgentGrantExpertItemRecord,
@@ -445,4 +446,6 @@ export function registerAgentGrantRoutes(
       return context.json({ data: serializeOperation(operation) });
     },
   );
+
+  registerMemberInitRoutes(router, options);
 }

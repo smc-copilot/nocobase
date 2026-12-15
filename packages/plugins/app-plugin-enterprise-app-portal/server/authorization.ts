@@ -79,6 +79,16 @@ export function registerPortalSettings(authz: AppAuthorization): void {
       ],
     },
     {
+      id: 'enterpriseAppPortal.memberResources',
+      title: 'Employee resource initialization',
+      actions: [
+        { name: 'preview', title: 'Preview employee resource initialization' },
+        { name: 'execute', title: 'Run employee resource initialization' },
+        { name: 'issueModelKey', title: 'Issue an employee model key' },
+        { name: 'issueSpaceKey', title: 'Issue a personal space key' },
+      ],
+    },
+    {
       id: SETTINGS_WEKNORA,
       title: 'WeKnora resource management',
       actions: [...WEKNORA_ACTION_TITLES],

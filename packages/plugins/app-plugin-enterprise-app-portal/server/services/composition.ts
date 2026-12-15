@@ -25,6 +25,7 @@ import { resolveOctopInstance } from './octop-instance-config.js';
 import { RouteTicketService } from './route-ticket.js';
 import { RouteTicketStore } from './route-ticket-store.js';
 import { UserPreferenceService } from './user-preferences.js';
+import { MemberInitializationService } from './member-initialization/service.js';
 import { WeKnoraInstanceService } from './weknora/instance-service.js';
 import { WeKnoraInstanceStore } from './weknora/instance-store.js';
 
@@ -43,6 +44,7 @@ export interface EnterprisePortalServices {
   readonly subjects: CasdoorSubjectResolver;
   readonly routeTickets: RouteTicketService;
   readonly weknora: WeKnoraInstanceService;
+  readonly memberInit: MemberInitializationService;
 }
 
 export function createEnterprisePortalServices(
@@ -53,6 +55,7 @@ export function createEnterprisePortalServices(
     readonly fetchImpl?: typeof fetch;
     readonly now?: () => Date;
     readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly seal?: (plaintext: string) => string;
   } = {},
 ): EnterprisePortalServices {
   const audit = new AccessAuditLog(database);
@@ -189,6 +192,15 @@ export function createEnterprisePortalServices(
     options.lookup,
     fetchImpl,
   );
+  const memberInit = new MemberInitializationService(
+    database,
+    config,
+    env,
+    agentGrants,
+    agentGrantsRead,
+    grants,
+    options.seal,
+  );
   return {
     catalog,
     access,
@@ -204,5 +216,6 @@ export function createEnterprisePortalServices(
     subjects,
     routeTickets,
     weknora,
+    memberInit,
   };
 }

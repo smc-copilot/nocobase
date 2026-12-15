@@ -166,6 +166,8 @@ describe('CasdoorManagementClient', () => {
           groups: [],
           isForbidden: false,
           isDeleted: false,
+          subjectId: null,
+          employeeNo: null,
         },
       ],
       total: 4,

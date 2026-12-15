@@ -1,8 +1,8 @@
-import { useApiClient, useToaster } from '@nocobase/app-client';
+import { createUuid, useApiClient, useToaster } from '@nocobase/app-client';
 import { useCan } from '@nocobase/app-plugin-authorization/client';
 import { useTranslation } from '@nocobase/i18n/client';
 import { ArrowDownIcon, ArrowUpIcon } from 'lucide-react';
-import { useMemo, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 
 import { PageContainer } from '#components/page-container';
 import { PageHeader } from '#components/page-header';
@@ -60,6 +60,27 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+function registrationLabel(
+  value: string | undefined,
+  kind: 'weknora' | 'newApi',
+  t: (key: string) => string,
+): string {
+  if (kind === 'weknora') {
+    if (value === 'registered')
+      return t('settings.portalAgentGrantsWeKnoraRegistered');
+    if (value === 'missingEmployeeNo') {
+      return t('settings.portalAgentGrantsWeKnoraMissingNo');
+    }
+    if (value === 'loginFailed')
+      return t('settings.portalAgentGrantsWeKnoraLoginFailed');
+    return t('settings.portalAgentGrantsWeKnoraUnregistered');
+  }
+  if (value === 'issued') return t('settings.portalAgentGrantsNewApiIssued');
+  if (value === 'policyBlocked')
+    return t('settings.portalAgentGrantsNewApiPolicy');
+  return t('settings.portalAgentGrantsNewApiUnregistered');
+}
+
 function employeeSyncColumn(
   employee: AgentGrantEmployee,
   t: (key: string) => string,
@@ -93,6 +114,30 @@ export default function PortalAgentGrantsPage(): ReactElement {
   const [operation, setOperation] = useState<AgentGrantOperation>();
   const [removeTarget, setRemoveTarget] = useState<AgentGrantEmployee>();
   const [removing, setRemoving] = useState(false);
+  const [registration, setRegistration] = useState<
+    Record<string, { weknora?: string; newApi?: string }>
+  >({});
+  const [registrationTick, setRegistrationTick] = useState(0);
+
+  useEffect(() => {
+    if (!appCode) return;
+    let cancelled = false;
+    void api
+      .request<{
+        data?: Record<string, { weknora?: string; newApi?: string }>;
+      }>({
+        path: agentGrantApplicationPath(appCode, 'memberResources'),
+      })
+      .then((response) => {
+        if (!cancelled) setRegistration(response.data ?? {});
+      })
+      .catch(() => {
+        if (!cancelled) setRegistration({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, appCode, registrationTick]);
 
   const applicationsQuery = useSettingsData<{ data: readonly unknown[] }>(
     agentGrantApplicationsPath(),
@@ -212,6 +257,40 @@ export default function PortalAgentGrantsPage(): ReactElement {
   function openDialog(): void {
     if (!selectedEmployee) return;
     setDialogOpen(true);
+  }
+
+  async function fillResources(): Promise<void> {
+    if (!appCode || !selectedEmployee) return;
+    try {
+      const response = await api.request<{ data?: { status?: string } }>({
+        method: 'POST',
+        path: agentGrantApplicationPath(appCode, 'initializations'),
+        headers: { 'idempotency-key': createUuid() },
+        json: {
+          mode: 'resourcesOnly',
+          casdoorUserId: selectedEmployee.id,
+        },
+      });
+      const status = response.data?.status;
+      toaster.show({
+        type: 'success',
+        title: status
+          ? `${t('settings.portalAgentGrantsFillDone')} (${status})`
+          : t('settings.portalAgentGrantsFillDone'),
+      });
+      if (!selectedEmployee.accountExists) {
+        toaster.show({
+          type: 'warning',
+          title: t('settings.portalAgentGrantsUnboundOctop'),
+        });
+      }
+      setRegistrationTick((value) => value + 1);
+    } catch (error) {
+      toaster.show({
+        type: 'error',
+        title: errorMessage(error, t('settings.portalAgentGrantsFillFailed')),
+      });
+    }
   }
 
   function handleGrantCompleted(created: AgentGrantOperation): void {
@@ -413,6 +492,14 @@ export default function PortalAgentGrantsPage(): ReactElement {
                     ? t('settings.portalAgentGrantsCreate')
                     : t('settings.portalAgentGrantsInstallExperts')}
                 </Button>
+                <Button
+                  type='button'
+                  variant='outline'
+                  disabled={!selectedEmployee}
+                  onClick={() => void fillResources()}
+                >
+                  {t('settings.portalAgentGrantsFillResources')}
+                </Button>
               </div>
             ) : null}
           </div>
@@ -460,6 +547,12 @@ export default function PortalAgentGrantsPage(): ReactElement {
                     </TableHead>
                     <TableHead>
                       {t('settings.portalAgentGrantsColumnExperts')}
+                    </TableHead>
+                    <TableHead>
+                      {t('settings.portalAgentGrantsColumnWeKnora')}
+                    </TableHead>
+                    <TableHead>
+                      {t('settings.portalAgentGrantsColumnNewApi')}
                     </TableHead>
                     {canConfigure ? (
                       <TableHead className='w-24'>
@@ -518,6 +611,20 @@ export default function PortalAgentGrantsPage(): ReactElement {
                             t('settings.portalAgentGrantsNoExperts')
                           ) : (
                             '—'
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {registrationLabel(
+                            registration[employee.id]?.weknora,
+                            'weknora',
+                            t,
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {registrationLabel(
+                            registration[employee.id]?.newApi,
+                            'newApi',
+                            t,
                           )}
                         </TableCell>
                         {canConfigure ? (

@@ -279,6 +279,41 @@ export interface EnterpriseAppPortalConfig {
   readonly identityHub?: HubAdmissionConfig;
   /** Independent WeKnora resource-management runtime. Default: writes off. */
   readonly weknora?: WeKnoraRuntimeConfig;
+  /**
+   * Employee resource initialization. Disabled until a deployment sets
+   * `enabled` and a per-application binding. Token and space-key policies
+   * have no silent defaults.
+   */
+  readonly memberInitialization?: MemberInitializationConfig;
+}
+
+export interface MemberInitializationBinding {
+  readonly gatewayId: string;
+  readonly weknoraInstanceId: string;
+  readonly revision: string;
+}
+
+export interface MemberInitializationConfig {
+  readonly enabled?: boolean;
+  readonly bindings?: Readonly<
+    Record<string, MemberInitializationBinding | undefined>
+  >;
+  readonly tokenPolicy?: {
+    readonly group: string;
+    readonly unlimited: boolean;
+    readonly quota: number;
+    readonly ttlDays: number;
+    readonly allowedModels: readonly string[];
+  } | null;
+  readonly keyPolicy?: {
+    readonly coverage: string;
+    readonly knowledgeBaseIds: readonly string[];
+    readonly ttlDays: number;
+  } | null;
+  readonly allowModelProbe?: boolean;
+  readonly revision?: string;
+  /** Groups currently visible on the NEW-API issuer account. */
+  readonly issuerGroups?: readonly string[];
 }
 
 export interface HubAdmissionConfig {
