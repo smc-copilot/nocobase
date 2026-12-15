@@ -138,6 +138,7 @@ interface StoredRun extends MemberInitRunView {
   readonly idemKey: string | null;
   readonly requestHash: string;
   readonly leaseUntil?: Date | null;
+  readonly createdAt?: Date | null;
 }
 
 const RESERVE_LEASE_MS = 15 * 60 * 1000;
@@ -1378,6 +1379,7 @@ export class MemberInitializationService {
       idemKey: typeof row.idemKey === 'string' ? row.idemKey : null,
       requestHash: typeof row.requestHash === 'string' ? row.requestHash : '',
       leaseUntil: dateOrNull(row.leaseUntil),
+      createdAt: dateOrNull(row.createdAt),
     };
   }
 
@@ -1413,6 +1415,7 @@ export class MemberInitializationService {
         ? { errorCode: row.errorCode }
         : {}),
       leaseUntil: dateOrNull(row.leaseUntil),
+      createdAt: dateOrNull(row.createdAt),
     };
   }
 
@@ -1422,6 +1425,7 @@ export class MemberInitializationService {
       idemKey: _idem,
       requestHash: _hash,
       leaseUntil: _lease,
+      createdAt: _created,
       ...publicView
     } = view;
     return redactUnknown(publicView) as MemberInitRunView;
@@ -1441,7 +1445,7 @@ export class MemberInitializationService {
       );
     }
     if (existing.status === 'PENDING') {
-      if (leaseIsActive(existing.leaseUntil)) {
+      if (reservationBusy(existing)) {
         throw portalError(
           'ABORTED',
           'RESOURCE_BUSY',
@@ -1453,6 +1457,12 @@ export class MemberInitializationService {
       await this.markReservedFailed(existing.runId, {
         reason: 'REMOTE_UNKNOWN',
       });
+      const latest = await this.findIdempotent(
+        existing.actorId,
+        existing.appCode,
+        existing.idemKey ?? '',
+      );
+      if (latest) return this.toPublicView(latest);
       return this.toPublicView({
         ...existing,
         status: 'FAILED',
@@ -1531,6 +1541,7 @@ export class MemberInitializationService {
         updatedAt: new Date(),
       })
       .where('id', '=', runId)
+      .where('status', '=', 'PENDING')
       .execute();
   }
 
@@ -1725,8 +1736,20 @@ export class MemberInitializationService {
             keys.body,
             resources.spaceKey.remoteId,
           );
-          out.WK_KEY =
-            listed.state === 'PRESENT' ? { state: 'VERIFIED' } : listed;
+          if (listed.state !== 'PRESENT') {
+            out.WK_KEY = listed;
+          } else {
+            const binding = await this.loadSpaceKeyBinding(tenantId);
+            const sealed =
+              binding?.remoteId === resources.spaceKey.remoteId &&
+              Boolean(binding.sealed);
+            out.WK_KEY = sealed
+              ? { state: 'VERIFIED' }
+              : {
+                  state: 'UNKNOWN',
+                  errorCode: 'SECRET_UNAVAILABLE',
+                };
+          }
         }
       }
     }
@@ -1851,6 +1874,13 @@ function dateOrNull(value: unknown): Date | null {
 
 function leaseIsActive(leaseUntil: Date | null | undefined): boolean {
   return Boolean(leaseUntil && leaseUntil.getTime() > Date.now());
+}
+
+function reservationBusy(existing: StoredRun): boolean {
+  if (leaseIsActive(existing.leaseUntil)) return true;
+  if (existing.leaseUntil != null) return false;
+  const created = existing.createdAt?.getTime() ?? 0;
+  return created + RESERVE_LEASE_MS > Date.now();
 }
 
 function parsePlan(text: string): {

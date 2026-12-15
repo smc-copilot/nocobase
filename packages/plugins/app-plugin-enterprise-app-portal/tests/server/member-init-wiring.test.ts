@@ -74,6 +74,7 @@ async function seedPortal(
     readonly tokenKey?: string | null;
     readonly weknoraUserPresent?: boolean;
     readonly canAccessAllTenants?: boolean;
+    readonly spaceKeys?: readonly Record<string, unknown>[];
   } = {},
 ): Promise<{
   harness: PortalHarness;
@@ -90,6 +91,7 @@ async function seedPortal(
   const tokenKey =
     options.tokenKey === undefined ? 'sk-employee-key' : options.tokenKey;
   const canAccessAllTenants = options.canAccessAllTenants !== false;
+  const listedSpaceKeys = options.spaceKeys ?? [];
   const createdModels = new Map<
     string,
     { id: string; supportsVision: boolean }
@@ -287,7 +289,7 @@ async function seedPortal(
         return json({ success: true, data: defaults });
       }
       if (url.pathname.includes('/api-keys') && method === 'GET') {
-        return json({ success: true, data: [] });
+        return json({ success: true, data: listedSpaceKeys });
       }
       if (url.pathname.includes('/api-keys') && method === 'POST') {
         throw new Error('space key must wait for actual Owner');
@@ -821,6 +823,95 @@ describe('member initialization production wiring', () => {
     expect(replayed.steps).toEqual([]);
   });
 
+  it('keeps a recent legacy reservation busy instead of failing it', async () => {
+    const { harness } = await seedPortal();
+    opened.push(harness);
+    const idemKey = randomUUID();
+    await insertReservation(harness, {
+      status: 'PENDING',
+      locator: LOCATOR,
+      createdAt: new Date(),
+      leaseUntil: null,
+      idemKey,
+      requestHash: requestDigest({
+        mode: 'resourcesOnly',
+        casdoorUserId: LOCATOR,
+        templates: [],
+      }),
+    });
+    await expect(
+      harness.services.memberInit.apply({
+        actorId: 'admin-1',
+        appCode: 'octop',
+        casdoorUserId: LOCATOR,
+        mode: 'resourcesOnly',
+        idemKey,
+      }),
+    ).rejects.toMatchObject({ reason: 'RESOURCE_BUSY' });
+  });
+
+  it('does not overwrite a completed run when failing an expired reservation', async () => {
+    const { harness } = await seedPortal();
+    opened.push(harness);
+    const idemKey = randomUUID();
+    const requestHash = requestDigest({
+      mode: 'resourcesOnly',
+      casdoorUserId: LOCATOR,
+      templates: [],
+    });
+    await insertReservation(harness, {
+      status: 'PENDING',
+      locator: LOCATOR,
+      createdAt: new Date(Date.now() - 60_000),
+      leaseUntil: new Date(Date.now() - 1000),
+      idemKey,
+      requestHash,
+    });
+    await harness.database
+      .connection()
+      .query.updateTable('enterprisePortalMemberInitRuns')
+      .set({
+        status: 'SUCCEEDED',
+        errorCode: null,
+        plan: JSON.stringify({
+          locator: LOCATOR,
+          steps: [
+            {
+              stepKey: 'WK_USER',
+              action: 'REUSE',
+              state: 'VERIFIED',
+              attempt: 1,
+              retryable: false,
+              nextAction: 'NONE',
+            },
+          ],
+          effects: {
+            octopWrites: 0,
+            issuedTokens: 0,
+            userPosts: 0,
+            spaceWrites: 0,
+            keyWrites: 0,
+            modelWrites: 0,
+            defaultWrites: 0,
+            probeCalls: 0,
+            replayedOctopCreates: 0,
+          },
+        }),
+        updatedAt: new Date(),
+      })
+      .where('idemKey', '=', idemKey)
+      .execute();
+    const replayed = await harness.services.memberInit.apply({
+      actorId: 'admin-1',
+      appCode: 'octop',
+      casdoorUserId: LOCATOR,
+      mode: 'resourcesOnly',
+      idemKey,
+    });
+    expect(replayed.status).toBe('SUCCEEDED');
+    expect(replayed.steps).toHaveLength(1);
+  });
+
   it('marks a deleted space key UNKNOWN on reconcile and clears stale step errors', async () => {
     const { harness } = await seedPortal();
     opened.push(harness);
@@ -868,6 +959,73 @@ describe('member initialization production wiring', () => {
     expect(stepOf(reconciled, 'WK_KEY')?.errorCode).toBe('REMOTE_UNKNOWN');
     expect(stepOf(reconciled, 'WK_SPACE')?.state).toBe('VERIFIED');
     expect(stepOf(reconciled, 'WK_SPACE')?.errorCode).toBeUndefined();
+  });
+
+  it('does not verify a listed space key without a sealed secret', async () => {
+    const { harness } = await seedPortal({
+      spaceKeys: [
+        {
+          id: 'k-managed',
+          name: 'portal-retrieve',
+          full_access: false,
+          capabilities: ['retrieve'],
+          status: 'active',
+        },
+      ],
+    });
+    opened.push(harness);
+    const run = await harness.services.memberInit.apply({
+      actorId: 'admin-1',
+      appCode: 'octop',
+      casdoorUserId: LOCATOR,
+      mode: 'resourcesOnly',
+      idemKey: randomUUID(),
+    });
+    const stored = await harness.database
+      .connection()
+      .query.selectFrom('enterprisePortalMemberInitRuns')
+      .select(['plan'])
+      .where('id', '=', run.runId)
+      .executeTakeFirst();
+    const plan = JSON.parse(String(stored?.plan ?? '{}')) as {
+      steps?: Array<{ stepKey: string; errorCode?: string; state: string }>;
+      resources?: {
+        spaceKey?: {
+          state?: string;
+          remoteId?: string | null;
+          errorCode?: string;
+        };
+      };
+    };
+    plan.resources = {
+      ...plan.resources,
+      spaceKey: {
+        state: 'BLOCKED',
+        remoteId: 'k-managed',
+        errorCode: 'SECRET_UNAVAILABLE',
+      },
+    };
+    plan.steps = (plan.steps ?? []).map((step) =>
+      step.stepKey === 'WK_KEY'
+        ? {
+            ...step,
+            state: 'BLOCKED',
+            errorCode: 'SECRET_UNAVAILABLE',
+          }
+        : step,
+    );
+    await harness.database
+      .connection()
+      .query.updateTable('enterprisePortalMemberInitRuns')
+      .set({ plan: JSON.stringify(plan), updatedAt: new Date() })
+      .where('id', '=', run.runId)
+      .execute();
+    const reconciled = await harness.services.memberInit.reconcile(
+      run.runId,
+      'admin-1',
+    );
+    expect(stepOf(reconciled, 'WK_KEY')?.state).not.toBe('VERIFIED');
+    expect(stepOf(reconciled, 'WK_KEY')?.errorCode).toBe('SECRET_UNAVAILABLE');
   });
 });
 
