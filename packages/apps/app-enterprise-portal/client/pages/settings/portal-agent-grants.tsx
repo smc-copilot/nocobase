@@ -101,7 +101,8 @@ export default function PortalAgentGrantsPage(): ReactElement {
   const toaster = useToaster();
   const canConfigure = useCan({ ...AGENT_GRANTS, action: 'configure' }).can;
   const employeeRequestIdRef = useRef(0);
-  const fillingRef = useRef(false);
+  const fillLocksRef = useRef(new Set<string>());
+  const selectionRef = useRef({ app: '', employee: '' });
 
   const [appCode, setAppCode] = useState('');
   const [employeeId, setEmployeeId] = useState('');
@@ -219,6 +220,18 @@ export default function PortalAgentGrantsPage(): ReactElement {
 
   usePolledAgentGrantOperation(operation, setOperation);
 
+  function fillLockOf(app: string, employee: string): string {
+    return `${app}:${employee}`;
+  }
+
+  function fillingFor(app: string, employee: string): boolean {
+    return (
+      Boolean(app) &&
+      Boolean(employee) &&
+      fillLocksRef.current.has(fillLockOf(app, employee))
+    );
+  }
+
   function selectApplication(nextAppCode: string): void {
     setAppCode(nextAppCode);
     setEmployeeId('');
@@ -227,7 +240,7 @@ export default function PortalAgentGrantsPage(): ReactElement {
     setOctopState(undefined);
     setOperation(undefined);
     setDialogOpen(false);
-    fillingRef.current = false;
+    selectionRef.current = { app: nextAppCode, employee: '' };
     setFilling(false);
     ++employeeRequestIdRef.current;
   }
@@ -239,8 +252,8 @@ export default function PortalAgentGrantsPage(): ReactElement {
     setEmployeeId(nextEmployeeId);
     if (!options?.keepOperation) setOperation(undefined);
     setDialogOpen(false);
-    fillingRef.current = false;
-    setFilling(false);
+    selectionRef.current = { app: appCode, employee: nextEmployeeId };
+    setFilling(fillingFor(appCode, nextEmployeeId));
     if (!appCode || !nextEmployeeId) {
       setOctopState(undefined);
       return;
@@ -266,8 +279,10 @@ export default function PortalAgentGrantsPage(): ReactElement {
   }
 
   async function fillResources(): Promise<void> {
-    if (!appCode || !selectedEmployee || fillingRef.current) return;
-    fillingRef.current = true;
+    if (!appCode || !selectedEmployee) return;
+    const lock = fillLockOf(appCode, selectedEmployee.id);
+    if (fillLocksRef.current.has(lock)) return;
+    fillLocksRef.current.add(lock);
     const requestApp = appCode;
     const requestEmployee = selectedEmployee.id;
     const current = ++employeeRequestIdRef.current;
@@ -290,16 +305,14 @@ export default function PortalAgentGrantsPage(): ReactElement {
         return;
       }
       const status = response.data?.status;
-      const failed = ['PARTIAL', 'BLOCKED', 'FAILED', 'UNKNOWN'].includes(
-        status ?? '',
-      );
+      const succeeded = status === 'SUCCEEDED';
       toaster.show({
-        type: failed ? 'warning' : 'success',
-        title: failed
-          ? `${t('settings.portalAgentGrantsFillIncomplete')} (${status})`
+        type: succeeded ? 'success' : 'warning',
+        title: succeeded
+          ? `${t('settings.portalAgentGrantsFillDone')} (${status})`
           : status
-            ? `${t('settings.portalAgentGrantsFillDone')} (${status})`
-            : t('settings.portalAgentGrantsFillDone'),
+            ? `${t('settings.portalAgentGrantsFillIncomplete')} (${status})`
+            : t('settings.portalAgentGrantsFillIncomplete'),
       });
       if (!selectedEmployee.accountExists) {
         toaster.show({
@@ -315,8 +328,9 @@ export default function PortalAgentGrantsPage(): ReactElement {
         title: errorMessage(error, t('settings.portalAgentGrantsFillFailed')),
       });
     } finally {
-      fillingRef.current = false;
-      if (current === employeeRequestIdRef.current) setFilling(false);
+      fillLocksRef.current.delete(lock);
+      const selected = selectionRef.current;
+      setFilling(fillingFor(selected.app, selected.employee));
     }
   }
 

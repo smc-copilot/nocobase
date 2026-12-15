@@ -227,38 +227,44 @@ export async function configureEmployeeModels(
         input.tenantId,
         byPurpose.chat.modelId,
       );
-      const parameters = {
-        ...(current.parameters ?? {}),
-        provider:
-          readNonEmptyString(current.parameters?.provider) ?? 'generic',
-        base_url:
-          readNonEmptyString(current.parameters?.base_url) ??
-          input.modelBaseUrl,
-        api_key: input.employeeKey,
-        supports_vision: true,
-      };
-      const updated = await client.put(
-        `/models/${byPurpose.chat.modelId}`,
-        {
-          name: current.name || chatName,
-          type: current.type || TYPE_OF.chat,
-          source: current.source ?? 'remote',
-          parameters,
-        },
-        input.tenantId,
-      );
-      modelWrites += 1;
-      if (updated.status >= 200 && updated.status < 300) {
-        byPurpose.vision = {
-          verified: true,
-          configured: true,
-          reused: true,
-          modelId: byPurpose.chat.modelId,
-          name: visionName,
-        };
-      } else {
-        byPurpose.vision = emptyPurpose('PROBE_FAILED');
+      if (!current.ok) {
+        byPurpose.vision = emptyPurpose(current.errorCode);
         visionOk = false;
+      } else {
+        const parameters = {
+          ...(current.model.parameters ?? {}),
+          provider:
+            readNonEmptyString(current.model.parameters?.provider) ??
+            'generic',
+          base_url:
+            readNonEmptyString(current.model.parameters?.base_url) ??
+            input.modelBaseUrl,
+          api_key: input.employeeKey,
+          supports_vision: true,
+        };
+        const updated = await client.put(
+          `/models/${byPurpose.chat.modelId}`,
+          {
+            name: current.model.name || chatName,
+            type: current.model.type || TYPE_OF.chat,
+            source: current.model.source ?? 'remote',
+            parameters,
+          },
+          input.tenantId,
+        );
+        modelWrites += 1;
+        if (updated.status >= 200 && updated.status < 300) {
+          byPurpose.vision = {
+            verified: true,
+            configured: true,
+            reused: true,
+            modelId: byPurpose.chat.modelId,
+            name: visionName,
+          };
+        } else {
+          byPurpose.vision = emptyPurpose('PROBE_FAILED');
+          visionOk = false;
+        }
       }
     } else {
       const saved = await ensure('vision', visionName, true);
@@ -486,14 +492,18 @@ async function readModelRecord(
   client: WeKnoraInitClient,
   tenantId: string,
   id: string,
-): Promise<SpaceModel> {
+): Promise<
+  { ok: true; model: SpaceModel } | { ok: false; errorCode: string }
+> {
   const result = await client.get(`/models/${id}`, undefined, tenantId);
   if (result.status < 200 || result.status >= 300) {
-    return { id, name: '', type: '' };
+    return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
   }
   const data =
     asRecord(asRecord(result.body)?.data) ?? asRecord(result.body) ?? {};
-  return spaceModelOf({ id, ...data }) ?? { id, name: '', type: '' };
+  const model = spaceModelOf({ id, ...data });
+  if (!model) return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
+  return { ok: true, model };
 }
 
 function spaceModelOf(item: unknown): SpaceModel | undefined {

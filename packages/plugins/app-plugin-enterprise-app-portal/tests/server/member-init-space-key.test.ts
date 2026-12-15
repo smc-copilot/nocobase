@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { issueDedicatedSpaceKey } from '../../server/services/member-initialization/space-key.js';
+import {
+  issueDedicatedSpaceKey,
+  spaceKeyListedState,
+} from '../../server/services/member-initialization/space-key.js';
 import { WeKnoraInitClient } from '../../server/services/weknora/init-client.js';
 import type { WeKnoraInstanceRecord } from '../../server/services/weknora/instance-store.js';
 
@@ -136,5 +139,45 @@ describe('issueDedicatedSpaceKey', () => {
     );
     expect(result.state).not.toBe('VERIFIED');
     expect(methods.some((entry) => entry.startsWith('POST '))).toBe(false);
+  });
+
+  it('does not treat a missing or expired listed key as present', () => {
+    expect(
+      spaceKeyListedState({ success: true, data: [] }, 'k-managed').state,
+    ).toBe('UNKNOWN');
+    expect(
+      spaceKeyListedState(
+        {
+          success: true,
+          data: [
+            {
+              id: 'k-managed',
+              name: 'portal-retrieve',
+              full_access: false,
+              capabilities: ['retrieve'],
+              status: 'expired',
+            },
+          ],
+        },
+        'k-managed',
+      ).state,
+    ).toBe('UNKNOWN');
+    expect(
+      spaceKeyListedState(
+        {
+          success: true,
+          data: [
+            {
+              id: 'k-managed',
+              name: 'portal-retrieve',
+              full_access: false,
+              capabilities: ['retrieve'],
+              status: 'active',
+            },
+          ],
+        },
+        'k-managed',
+      ).state,
+    ).toBe('PRESENT');
   });
 });

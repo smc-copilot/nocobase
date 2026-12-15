@@ -6,6 +6,7 @@ import {
   PUBLIC_LOOKUP,
   type PortalHarness,
 } from '../helpers/harness.js';
+import { requestDigest } from '../../server/services/member-initialization/request-hash.js';
 
 const ADMIN_PASSWORD = 'wk-admin-password';
 const EMPLOYEE = 'SMC-SZ-HR21007';
@@ -737,4 +738,159 @@ describe('member initialization production wiring', () => {
     expect(stepOf(run, 'MODEL_CHAT')?.errorCode).toBe('MODEL_ROLE_DENIED');
     expect(stepOf(run, 'WK_USER')?.state).toBe('VERIFIED');
   });
+
+  it('does not let an empty reservation hide a prior registration summary', async () => {
+    const { harness } = await seedPortal();
+    opened.push(harness);
+    const run = await harness.services.memberInit.apply({
+      actorId: 'admin-1',
+      appCode: 'octop',
+      casdoorUserId: LOCATOR,
+      mode: 'resourcesOnly',
+      idemKey: randomUUID(),
+    });
+    await insertReservation(harness, {
+      status: 'PENDING',
+      locator: LOCATOR,
+      createdAt: new Date(Date.now() + 1000),
+    });
+    await insertReservation(harness, {
+      status: 'FAILED',
+      locator: LOCATOR,
+      createdAt: new Date(Date.now() + 2000),
+    });
+    const summary =
+      await harness.services.memberInit.registrationSummary('octop');
+    expect(summary[LOCATOR]?.memberId).toBe(run.memberId);
+    expect(summary[LOCATOR]?.latestRunId).toBe(run.runId);
+    expect(summary[LOCATOR]?.weknora).toBe('registered');
+  });
+
+  it('rejects idempotent replay of an unfinished reservation', async () => {
+    const { harness } = await seedPortal();
+    opened.push(harness);
+    const idemKey = randomUUID();
+    await insertReservation(harness, {
+      status: 'PENDING',
+      locator: LOCATOR,
+      createdAt: new Date(),
+      idemKey,
+      requestHash: requestDigest({
+        mode: 'resourcesOnly',
+        casdoorUserId: LOCATOR,
+        templates: [],
+      }),
+    });
+    await expect(
+      harness.services.memberInit.apply({
+        actorId: 'admin-1',
+        appCode: 'octop',
+        casdoorUserId: LOCATOR,
+        mode: 'resourcesOnly',
+        idemKey,
+      }),
+    ).rejects.toMatchObject({ reason: 'RESOURCE_BUSY' });
+  });
+
+  it('marks a deleted space key UNKNOWN on reconcile and clears stale step errors', async () => {
+    const { harness } = await seedPortal();
+    opened.push(harness);
+    const run = await harness.services.memberInit.apply({
+      actorId: 'admin-1',
+      appCode: 'octop',
+      casdoorUserId: LOCATOR,
+      mode: 'resourcesOnly',
+      idemKey: randomUUID(),
+    });
+    const stored = await harness.database
+      .connection()
+      .query.selectFrom('enterprisePortalMemberInitRuns')
+      .select(['plan'])
+      .where('id', '=', run.runId)
+      .executeTakeFirst();
+    const plan = JSON.parse(String(stored?.plan ?? '{}')) as {
+      steps?: Array<{ stepKey: string; errorCode?: string; state: string }>;
+      resources?: {
+        spaceKey?: { state?: string; remoteId?: string | null };
+      };
+    };
+    plan.resources = {
+      ...plan.resources,
+      spaceKey: { state: 'VERIFIED', remoteId: 'key-gone' },
+    };
+    plan.steps = (plan.steps ?? []).map((step) =>
+      step.stepKey === 'WK_SPACE'
+        ? { ...step, errorCode: 'WAIT_SPACE' }
+        : step.stepKey === 'WK_KEY'
+          ? { ...step, state: 'VERIFIED', errorCode: undefined }
+          : step,
+    );
+    await harness.database
+      .connection()
+      .query.updateTable('enterprisePortalMemberInitRuns')
+      .set({ plan: JSON.stringify(plan), updatedAt: new Date() })
+      .where('id', '=', run.runId)
+      .execute();
+    const reconciled = await harness.services.memberInit.reconcile(
+      run.runId,
+      'admin-1',
+    );
+    expect(stepOf(reconciled, 'WK_KEY')?.state).toBe('UNKNOWN');
+    expect(stepOf(reconciled, 'WK_KEY')?.errorCode).toBe('REMOTE_UNKNOWN');
+    expect(stepOf(reconciled, 'WK_SPACE')?.state).toBe('VERIFIED');
+    expect(stepOf(reconciled, 'WK_SPACE')?.errorCode).toBeUndefined();
+  });
 });
+
+async function insertReservation(
+  harness: PortalHarness,
+  input: {
+    readonly status: 'PENDING' | 'FAILED';
+    readonly locator: string;
+    readonly createdAt: Date;
+    readonly idemKey?: string;
+    readonly requestHash?: string;
+  },
+): Promise<void> {
+  const runId = randomUUID();
+  await harness.database
+    .connection()
+    .query.insertInto('enterprisePortalMemberInitRuns')
+    .values({
+      id: runId,
+      kind: 'apply',
+      actorId: 'admin-1',
+      appCode: 'octop',
+      memberId: null,
+      parentRunId: null,
+      planId: runId,
+      plan: JSON.stringify({
+        locator: input.locator,
+        steps: [],
+        effects: {
+          octopWrites: 0,
+          issuedTokens: 0,
+          userPosts: 0,
+          spaceWrites: 0,
+          keyWrites: 0,
+          modelWrites: 0,
+          defaultWrites: 0,
+          probeCalls: 0,
+          replayedOctopCreates: 0,
+        },
+      }),
+      planHash: null,
+      expiresAt: null,
+      idemKey: input.idemKey ?? randomUUID(),
+      requestHash: input.requestHash ?? randomUUID().replaceAll('-', ''),
+      configRevision: '0',
+      operationId: null,
+      status: input.status,
+      errorCode: input.status === 'FAILED' ? 'REMOTE_UNKNOWN' : null,
+      leaseUntil: null,
+      fence: 0,
+      createdAt: input.createdAt,
+      updatedAt: input.createdAt,
+    })
+    .execute();
+}

@@ -111,20 +111,38 @@ function isDedicatedRetrieveKey(key: ListedSpaceKey): boolean {
   );
 }
 
+export function spaceKeyListedState(
+  body: unknown,
+  remoteId: string,
+): { state: 'PRESENT' } | { state: 'UNKNOWN'; errorCode: 'REMOTE_UNKNOWN' } {
+  const parsed = parseKeyList(body);
+  if (!parsed.ok) {
+    return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
+  }
+  const key = parsed.keys.find((item) => item.id === remoteId);
+  if (!key || keyIsExpiredOrDisabled(key)) {
+    return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
+  }
+  return { state: 'PRESENT' };
+}
+
 function isUsableManagedKey(key: ListedSpaceKey): boolean {
-  if (!isDedicatedRetrieveKey(key)) return false;
-  if (key.expired) return false;
-  if (key.expiresAt !== undefined && key.expiresAt <= Date.now()) return false;
+  return isDedicatedRetrieveKey(key) && !keyIsExpiredOrDisabled(key);
+}
+
+function keyIsExpiredOrDisabled(key: ListedSpaceKey): boolean {
+  if (key.expired) return true;
+  if (key.expiresAt !== undefined && key.expiresAt <= Date.now()) return true;
   if (key.status) {
     const status = key.status.toLowerCase();
     if (status === 'disabled' || status === 'revoked' || status === 'expired') {
-      return false;
+      return true;
     }
     if (status !== 'active' && status !== 'enabled' && status !== 'valid') {
-      return false;
+      return true;
     }
   }
-  return true;
+  return false;
 }
 
 function parseKeyList(

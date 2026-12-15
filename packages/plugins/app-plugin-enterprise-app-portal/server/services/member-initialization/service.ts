@@ -53,6 +53,7 @@ import { configureEmployeeModels } from './models.js';
 import {
   issueDedicatedSpaceKey,
   SPACE_API_KEY_SLOT,
+  spaceKeyListedState,
 } from './space-key.js';
 import {
   locatorFromStoredHash,
@@ -411,6 +412,7 @@ export class MemberInitializationService {
           );
         if (!casdoorUserId || summary[casdoorUserId]) continue;
         const steps = plan.steps ?? [];
+        if (String(row.status) === 'PENDING' || steps.length === 0) continue;
         const wk = steps.find((step) => step.stepKey === 'WK_USER');
         const key = steps.find((step) => step.stepKey === 'KEY');
         const space = steps.find((step) => step.stepKey === 'WK_SPACE');
@@ -546,7 +548,7 @@ export class MemberInitializationService {
           steps[index] = {
             ...current,
             state: next.state,
-            errorCode: next.errorCode ?? current.errorCode,
+            errorCode: next.errorCode,
           };
         }
       }
@@ -1432,6 +1434,15 @@ export class MemberInitializationService {
         409,
       );
     }
+    if (existing.status === 'PENDING') {
+      throw portalError(
+        'ABORTED',
+        'RESOURCE_BUSY',
+        'Another initialization with this Idempotency-Key is already running.',
+        undefined,
+        409,
+      );
+    }
     return this.toPublicView(existing);
   }
 
@@ -1691,6 +1702,15 @@ export class MemberInitializationService {
           out.WK_KEY = { state: 'BLOCKED', errorCode: 'WAIT_OWNER' };
         } else if (keys.status < 200 || keys.status >= 300) {
           out.WK_KEY = { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
+        } else {
+          const listed = spaceKeyListedState(
+            keys.body,
+            resources.spaceKey.remoteId,
+          );
+          out.WK_KEY =
+            listed.state === 'PRESENT'
+              ? { state: resources.spaceKey.state }
+              : listed;
         }
       }
     }

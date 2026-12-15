@@ -176,4 +176,44 @@ describe('configureEmployeeModels', () => {
     expect(visionPut.parameters?.base_url).toBe('http://models.example');
     expect(result.vision.verified).toBe(true);
   });
+
+  it('does not PUT a shared vision model when the current record cannot be read', async () => {
+    const puts: unknown[] = [];
+    const result = await configureEmployeeModels(
+      fakeClient((method, path, body) => {
+        if (method === 'PUT' && path.startsWith('/models/')) {
+          puts.push(body);
+          return json({ success: true, data: { id: 'm-chat' } });
+        }
+        if (method === 'GET' && path === '/models') {
+          return json({ success: true, data: [] });
+        }
+        if (method === 'POST' && path === '/models') {
+          return json({ success: true, data: { id: 'm-chat' } }, 201);
+        }
+        if (method === 'GET' && path === '/models/m-chat') {
+          return json({ success: false }, 500);
+        }
+        if (path.includes('default-settings')) {
+          return json({
+            success: true,
+            data: { utility_model_id: 'u', asr_model_id: 'a' },
+          });
+        }
+        return json({ success: true, data: {} });
+      }),
+      {
+        tenantId: '17',
+        employeeKey: 'sk-test',
+        modelBaseUrl: 'http://models.example',
+        names,
+        probeEnabled: true,
+        env: catalogEnv,
+        fetchImpl: catalogFetch,
+      },
+    );
+    expect(puts).toEqual([]);
+    expect(result.vision.verified).toBe(false);
+    expect(result.vision.errorCode).toBe('REMOTE_UNKNOWN');
+  });
 });
