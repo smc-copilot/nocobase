@@ -1028,7 +1028,7 @@ describe('member initialization production wiring', () => {
     expect(stepOf(reconciled, 'WK_KEY')?.errorCode).toBe('SECRET_UNAVAILABLE');
   });
 
-  it('verifies a listed space key using the sealed binding, not the tenant id', async () => {
+  it('verifies a listed space key using this space sealed binding', async () => {
     const { harness } = await seedPortal({
       spaceKeys: [
         {
@@ -1048,64 +1048,18 @@ describe('member initialization production wiring', () => {
       mode: 'resourcesOnly',
       idemKey: randomUUID(),
     });
-    const now = new Date();
-    await harness.database
+    const space = await harness.database
       .connection()
-      .query.insertInto('enterprisePortalWeKnoraResourceBindings')
-      .values({
-        id: randomUUID(),
-        spaceId: randomUUID(),
-        slot: 'space-api-key',
-        type: 'space-api-key',
-        purposes: JSON.stringify(['retrieve']),
-        managedFields: JSON.stringify(['full_access', 'capabilities']),
-        lastApplied: null,
-        observedHash: null,
-        scope: JSON.stringify({
-          name: 'portal-retrieve',
-          full_access: false,
-          capabilities: ['retrieve'],
-        }),
-        leaseOwner: null,
-        leaseUntil: null,
-        fence: 0,
-        rev: 1,
-        remoteId: 'k-managed',
-        sealed: 'sealed-space-key',
-        keyVersion: 1,
-        state: 'VERIFIED',
-        verifiedAt: now,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .execute();
-    const stored = await harness.database
-      .connection()
-      .query.selectFrom('enterprisePortalMemberInitRuns')
-      .select(['plan'])
-      .where('id', '=', run.runId)
+      .query.selectFrom('enterprisePortalWeKnoraSpaceBindings')
+      .select(['id'])
+      .where('targetTenantId', '=', HOME_TENANT)
       .executeTakeFirst();
-    const plan = JSON.parse(String(stored?.plan ?? '{}')) as {
-      steps?: Array<{ stepKey: string; errorCode?: string; state: string }>;
-      resources?: {
-        spaceKey?: { state?: string; remoteId?: string | null };
-      };
-    };
-    plan.resources = {
-      ...plan.resources,
-      spaceKey: { state: 'VERIFIED', remoteId: 'k-managed' },
-    };
-    plan.steps = (plan.steps ?? []).map((step) =>
-      step.stepKey === 'WK_KEY'
-        ? { ...step, state: 'VERIFIED', errorCode: undefined }
-        : step,
-    );
-    await harness.database
-      .connection()
-      .query.updateTable('enterprisePortalMemberInitRuns')
-      .set({ plan: JSON.stringify(plan), updatedAt: now })
-      .where('id', '=', run.runId)
-      .execute();
+    expect(space?.id).toBeTruthy();
+    await insertSealedSpaceKey(harness, String(space?.id), 'k-managed');
+    await patchSpaceKey(harness, run.runId, {
+      state: 'VERIFIED',
+      remoteId: 'k-managed',
+    });
     const reconciled = await harness.services.memberInit.reconcile(
       run.runId,
       'admin-1',
@@ -1113,7 +1067,112 @@ describe('member initialization production wiring', () => {
     expect(stepOf(reconciled, 'WK_KEY')?.state).toBe('VERIFIED');
     expect(stepOf(reconciled, 'WK_KEY')?.errorCode).toBeUndefined();
   });
+
+  it('does not verify a listed key sealed for another space', async () => {
+    const { harness } = await seedPortal({
+      spaceKeys: [
+        {
+          id: 'k-managed',
+          name: 'portal-retrieve',
+          full_access: false,
+          capabilities: ['retrieve'],
+          status: 'active',
+        },
+      ],
+    });
+    opened.push(harness);
+    const run = await harness.services.memberInit.apply({
+      actorId: 'admin-1',
+      appCode: 'octop',
+      casdoorUserId: LOCATOR,
+      mode: 'resourcesOnly',
+      idemKey: randomUUID(),
+    });
+    await insertSealedSpaceKey(harness, randomUUID(), 'k-managed');
+    await patchSpaceKey(harness, run.runId, {
+      state: 'VERIFIED',
+      remoteId: 'k-managed',
+    });
+    const reconciled = await harness.services.memberInit.reconcile(
+      run.runId,
+      'admin-1',
+    );
+    expect(stepOf(reconciled, 'WK_KEY')?.state).not.toBe('VERIFIED');
+    expect(stepOf(reconciled, 'WK_KEY')?.errorCode).toBe('SECRET_UNAVAILABLE');
+  });
 });
+
+async function insertSealedSpaceKey(
+  harness: PortalHarness,
+  spaceId: string,
+  remoteId: string,
+): Promise<void> {
+  const now = new Date();
+  await harness.database
+    .connection()
+    .query.insertInto('enterprisePortalWeKnoraResourceBindings')
+    .values({
+      id: randomUUID(),
+      spaceId,
+      slot: 'space-api-key',
+      type: 'space-api-key',
+      purposes: JSON.stringify(['retrieve']),
+      managedFields: JSON.stringify(['full_access', 'capabilities']),
+      lastApplied: null,
+      observedHash: null,
+      scope: JSON.stringify({
+        name: 'portal-retrieve',
+        full_access: false,
+        capabilities: ['retrieve'],
+      }),
+      leaseOwner: null,
+      leaseUntil: null,
+      fence: 0,
+      rev: 1,
+      remoteId,
+      sealed: 'sealed-space-key',
+      keyVersion: 1,
+      state: 'VERIFIED',
+      verifiedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .execute();
+}
+
+async function patchSpaceKey(
+  harness: PortalHarness,
+  runId: string,
+  spaceKey: { readonly state: string; readonly remoteId: string },
+): Promise<void> {
+  const stored = await harness.database
+    .connection()
+    .query.selectFrom('enterprisePortalMemberInitRuns')
+    .select(['plan'])
+    .where('id', '=', runId)
+    .executeTakeFirst();
+  const plan = JSON.parse(String(stored?.plan ?? '{}')) as {
+    steps?: Array<{ stepKey: string; errorCode?: string; state: string }>;
+    resources?: {
+      spaceKey?: { state?: string; remoteId?: string | null };
+    };
+  };
+  plan.resources = {
+    ...plan.resources,
+    spaceKey,
+  };
+  plan.steps = (plan.steps ?? []).map((step) =>
+    step.stepKey === 'WK_KEY'
+      ? { ...step, state: spaceKey.state, errorCode: undefined }
+      : step,
+  );
+  await harness.database
+    .connection()
+    .query.updateTable('enterprisePortalMemberInitRuns')
+    .set({ plan: JSON.stringify(plan), updatedAt: new Date() })
+    .where('id', '=', runId)
+    .execute();
+}
 
 async function insertReservation(
   harness: PortalHarness,

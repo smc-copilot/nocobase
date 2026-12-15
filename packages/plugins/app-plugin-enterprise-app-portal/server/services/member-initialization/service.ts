@@ -544,6 +544,7 @@ export class MemberInitializationService {
         const reconciled = await this.reconcileRemote(
           session.client,
           parent.resources,
+          instance.id,
         );
         for (let index = 0; index < steps.length; index += 1) {
           const current = steps[index];
@@ -1599,19 +1600,26 @@ export class MemberInitializationService {
     return spaceKeyBindingOf(row);
   }
 
-  private async loadSpaceKeyBindingByRemoteId(remoteId: string): Promise<{
-    remoteId: string | null;
-    sealed: string | null;
-    keyVersion: number | null;
-  } | null> {
-    const row = await this.database()
-      .connection()
-      .query.selectFrom('enterprisePortalWeKnoraResourceBindings')
-      .select(['remoteId', 'sealed', 'keyVersion'])
-      .where('remoteId', '=', remoteId)
-      .where('slot', '=', SPACE_API_KEY_SLOT)
+  private async findSpaceBindingId(input: {
+    readonly instanceId: string;
+    readonly weknoraUserId: string;
+    readonly targetTenantId: string;
+  }): Promise<string | null> {
+    const query = this.database().connection().query;
+    const user = await query
+      .selectFrom('enterprisePortalWeKnoraUserBindings')
+      .select(['id'])
+      .where('instanceId', '=', input.instanceId)
+      .where('weknoraUserId', '=', input.weknoraUserId)
       .executeTakeFirst();
-    return spaceKeyBindingOf(row);
+    if (!user) return null;
+    const space = await query
+      .selectFrom('enterprisePortalWeKnoraSpaceBindings')
+      .select(['id'])
+      .where('userBindingId', '=', String(user.id))
+      .where('targetTenantId', '=', input.targetTenantId)
+      .executeTakeFirst();
+    return space ? String(space.id) : null;
   }
 
   private async upsertSpaceKeyBinding(input: {
@@ -1674,6 +1682,7 @@ export class MemberInitializationService {
   private async reconcileRemote(
     client: WeKnoraInitClient,
     resources: MemberInitResourceView,
+    instanceId: string,
   ): Promise<Record<string, { state: string; errorCode?: string }>> {
     const out: Record<string, { state: string; errorCode?: string }> = {};
     if (resources.weknoraUser.userId) {
@@ -1749,9 +1758,17 @@ export class MemberInitializationService {
           if (listed.state !== 'PRESENT') {
             out.WK_KEY = listed;
           } else {
-            const binding = await this.loadSpaceKeyBindingByRemoteId(
-              resources.spaceKey.remoteId,
-            );
+            const spaceBindingId =
+              resources.weknoraUser.userId == null
+                ? null
+                : await this.findSpaceBindingId({
+                    instanceId,
+                    weknoraUserId: resources.weknoraUser.userId,
+                    targetTenantId: tenantId,
+                  });
+            const binding = spaceBindingId
+              ? await this.loadSpaceKeyBinding(spaceBindingId)
+              : null;
             const sealed =
               binding?.remoteId === resources.spaceKey.remoteId &&
               Boolean(binding.sealed);
