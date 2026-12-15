@@ -137,7 +137,10 @@ interface StoredRun extends MemberInitRunView {
   readonly actorId: string;
   readonly idemKey: string | null;
   readonly requestHash: string;
+  readonly leaseUntil?: Date | null;
 }
+
+const RESERVE_LEASE_MS = 15 * 60 * 1000;
 
 export class MemberInitializationService {
   public constructor(
@@ -1374,6 +1377,7 @@ export class MemberInitializationService {
       actorId: String(row.actorId),
       idemKey: typeof row.idemKey === 'string' ? row.idemKey : null,
       requestHash: typeof row.requestHash === 'string' ? row.requestHash : '',
+      leaseUntil: dateOrNull(row.leaseUntil),
     };
   }
 
@@ -1408,6 +1412,7 @@ export class MemberInitializationService {
       ...(typeof row.errorCode === 'string'
         ? { errorCode: row.errorCode }
         : {}),
+      leaseUntil: dateOrNull(row.leaseUntil),
     };
   }
 
@@ -1416,15 +1421,16 @@ export class MemberInitializationService {
       actorId: _actor,
       idemKey: _idem,
       requestHash: _hash,
+      leaseUntil: _lease,
       ...publicView
     } = view;
     return redactUnknown(publicView) as MemberInitRunView;
   }
 
-  private replayIdempotent(
+  private async replayIdempotent(
     existing: StoredRun,
     payload: InitRequestPayload,
-  ): MemberInitRunView {
+  ): Promise<MemberInitRunView> {
     if (!sameInitRequest(existing.requestHash, payload)) {
       throw portalError(
         'ABORTED',
@@ -1435,13 +1441,24 @@ export class MemberInitializationService {
       );
     }
     if (existing.status === 'PENDING') {
-      throw portalError(
-        'ABORTED',
-        'RESOURCE_BUSY',
-        'Another initialization with this Idempotency-Key is already running.',
-        undefined,
-        409,
-      );
+      if (leaseIsActive(existing.leaseUntil)) {
+        throw portalError(
+          'ABORTED',
+          'RESOURCE_BUSY',
+          'Another initialization with this Idempotency-Key is already running.',
+          undefined,
+          409,
+        );
+      }
+      await this.markReservedFailed(existing.runId, {
+        reason: 'REMOTE_UNKNOWN',
+      });
+      return this.toPublicView({
+        ...existing,
+        status: 'FAILED',
+        errorCode: 'REMOTE_UNKNOWN',
+        leaseUntil: null,
+      });
     }
     return this.toPublicView(existing);
   }
@@ -1481,7 +1498,7 @@ export class MemberInitializationService {
           operationId: null,
           status: 'PENDING',
           errorCode: null,
-          leaseUntil: null,
+          leaseUntil: new Date(now.getTime() + RESERVE_LEASE_MS),
           fence: 0,
           createdAt: now,
           updatedAt: now,
@@ -1510,6 +1527,7 @@ export class MemberInitializationService {
       .set({
         status: 'FAILED',
         errorCode: reason.slice(0, 64),
+        leaseUntil: null,
         updatedAt: new Date(),
       })
       .where('id', '=', runId)
@@ -1708,9 +1726,7 @@ export class MemberInitializationService {
             resources.spaceKey.remoteId,
           );
           out.WK_KEY =
-            listed.state === 'PRESENT'
-              ? { state: resources.spaceKey.state }
-              : listed;
+            listed.state === 'PRESENT' ? { state: 'VERIFIED' } : listed;
         }
       }
     }
@@ -1822,6 +1838,19 @@ function toDirectoryUser(user: {
   isDeleted: boolean;
 }): DirectoryUser {
   return user;
+}
+
+function dateOrNull(value: unknown): Date | null {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value;
+  if (typeof value === 'string' || typeof value === 'number') {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  return null;
+}
+
+function leaseIsActive(leaseUntil: Date | null | undefined): boolean {
+  return Boolean(leaseUntil && leaseUntil.getTime() > Date.now());
 }
 
 function parsePlan(text: string): {

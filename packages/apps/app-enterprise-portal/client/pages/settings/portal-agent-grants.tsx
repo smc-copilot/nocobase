@@ -285,7 +285,7 @@ export default function PortalAgentGrantsPage(): ReactElement {
     fillLocksRef.current.add(lock);
     const requestApp = appCode;
     const requestEmployee = selectedEmployee.id;
-    const current = ++employeeRequestIdRef.current;
+    ++employeeRequestIdRef.current;
     setFilling(true);
     try {
       const response = await api.request<{ data?: { status?: string } }>({
@@ -297,10 +297,11 @@ export default function PortalAgentGrantsPage(): ReactElement {
           casdoorUserId: selectedEmployee.id,
         },
       });
+      setRegistrationTick((value) => value + 1);
+      const selected = selectionRef.current;
       if (
-        current !== employeeRequestIdRef.current ||
-        appCode !== requestApp ||
-        employeeId !== requestEmployee
+        selected.app !== requestApp ||
+        selected.employee !== requestEmployee
       ) {
         return;
       }
@@ -320,9 +321,14 @@ export default function PortalAgentGrantsPage(): ReactElement {
           title: t('settings.portalAgentGrantsUnboundOctop'),
         });
       }
-      setRegistrationTick((value) => value + 1);
     } catch (error) {
-      if (current !== employeeRequestIdRef.current) return;
+      const selected = selectionRef.current;
+      if (
+        selected.app !== requestApp ||
+        selected.employee !== requestEmployee
+      ) {
+        return;
+      }
       toaster.show({
         type: 'error',
         title: errorMessage(error, t('settings.portalAgentGrantsFillFailed')),

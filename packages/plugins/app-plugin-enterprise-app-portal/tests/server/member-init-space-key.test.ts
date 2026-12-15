@@ -170,6 +170,23 @@ describe('issueDedicatedSpaceKey', () => {
             {
               id: 'k-managed',
               name: 'portal-retrieve',
+              full_access: true,
+              capabilities: ['retrieve'],
+              status: 'active',
+            },
+          ],
+        },
+        'k-managed',
+      ).state,
+    ).toBe('UNKNOWN');
+    expect(
+      spaceKeyListedState(
+        {
+          success: true,
+          data: [
+            {
+              id: 'k-managed',
+              name: 'portal-retrieve',
               full_access: false,
               capabilities: ['retrieve'],
               status: 'active',

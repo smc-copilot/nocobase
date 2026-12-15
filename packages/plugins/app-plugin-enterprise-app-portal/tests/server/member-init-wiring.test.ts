@@ -774,6 +774,7 @@ describe('member initialization production wiring', () => {
       status: 'PENDING',
       locator: LOCATOR,
       createdAt: new Date(),
+      leaseUntil: new Date(Date.now() + 60_000),
       idemKey,
       requestHash: requestDigest({
         mode: 'resourcesOnly',
@@ -790,6 +791,34 @@ describe('member initialization production wiring', () => {
         idemKey,
       }),
     ).rejects.toMatchObject({ reason: 'RESOURCE_BUSY' });
+  });
+
+  it('fails closed when a reserved idempotency key has no active lease', async () => {
+    const { harness } = await seedPortal();
+    opened.push(harness);
+    const idemKey = randomUUID();
+    await insertReservation(harness, {
+      status: 'PENDING',
+      locator: LOCATOR,
+      createdAt: new Date(Date.now() - 60_000),
+      leaseUntil: new Date(Date.now() - 1000),
+      idemKey,
+      requestHash: requestDigest({
+        mode: 'resourcesOnly',
+        casdoorUserId: LOCATOR,
+        templates: [],
+      }),
+    });
+    const replayed = await harness.services.memberInit.apply({
+      actorId: 'admin-1',
+      appCode: 'octop',
+      casdoorUserId: LOCATOR,
+      mode: 'resourcesOnly',
+      idemKey,
+    });
+    expect(replayed.status).toBe('FAILED');
+    expect(replayed.errorCode).toBe('REMOTE_UNKNOWN');
+    expect(replayed.steps).toEqual([]);
   });
 
   it('marks a deleted space key UNKNOWN on reconcile and clears stale step errors', async () => {
@@ -848,6 +877,7 @@ async function insertReservation(
     readonly status: 'PENDING' | 'FAILED';
     readonly locator: string;
     readonly createdAt: Date;
+    readonly leaseUntil?: Date | null;
     readonly idemKey?: string;
     readonly requestHash?: string;
   },
@@ -887,7 +917,7 @@ async function insertReservation(
       operationId: null,
       status: input.status,
       errorCode: input.status === 'FAILED' ? 'REMOTE_UNKNOWN' : null,
-      leaseUntil: null,
+      leaseUntil: input.leaseUntil ?? null,
       fence: 0,
       createdAt: input.createdAt,
       updatedAt: input.createdAt,

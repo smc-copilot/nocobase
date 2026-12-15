@@ -120,7 +120,7 @@ export function spaceKeyListedState(
     return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
   }
   const key = parsed.keys.find((item) => item.id === remoteId);
-  if (!key || keyIsExpiredOrDisabled(key)) {
+  if (!key || !isUsableManagedKey(key)) {
     return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
   }
   return { state: 'PRESENT' };
