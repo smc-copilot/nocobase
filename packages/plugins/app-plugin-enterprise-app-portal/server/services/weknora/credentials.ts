@@ -1,3 +1,7 @@
+import {
+  LEGACY_WEKNORA_PORTAL_MODEL_KEY_ENV,
+  WEKNORA_API_PLATFORM_KEY_ENV,
+} from '../../config.js';
 import { portalError } from '../../errors.js';
 import type { ResolvedWeKnoraRuntime } from './runtime-config.js';
 
@@ -119,12 +123,38 @@ export function assertApprovedSourceTenantKeyRefs(
   return names;
 }
 
+/**
+ * Member-init model writes, detail reads, default settings, and reconcile use
+ * this ref. Empty stored refs and the former WEKNORA_PORTAL_MODEL_KEY alias
+ * resolve to WEKNORA_API_PLATFORM_KEY so that env-only and unselected instances
+ * pick up the already configured Portal platform key.
+ */
+export function effectiveMemberInitPlatformApiKeyRef(
+  storedRef: string | null | undefined,
+): string {
+  const ref = storedRef?.trim() || '';
+  if (!ref || ref === LEGACY_WEKNORA_PORTAL_MODEL_KEY_ENV) {
+    return WEKNORA_API_PLATFORM_KEY_ENV;
+  }
+  return ref;
+}
+
+function platformKeyRefApproved(
+  runtime: ResolvedWeKnoraRuntime,
+  ref: string,
+): boolean {
+  return (
+    ref === WEKNORA_API_PLATFORM_KEY_ENV ||
+    runtime.platformApiKeyRefs.includes(ref)
+  );
+}
+
 export function resolvePlatformKey(
   runtime: ResolvedWeKnoraRuntime,
   env: Readonly<Record<string, string | undefined>>,
   ref: string,
 ): WeKnoraResolvedPrincipal {
-  if (!runtime.platformApiKeyRefs.includes(ref)) {
+  if (!platformKeyRefApproved(runtime, ref)) {
     throw portalError(
       'FAILED_PRECONDITION',
       'WEKNORA_CREDENTIAL_UNAVAILABLE',

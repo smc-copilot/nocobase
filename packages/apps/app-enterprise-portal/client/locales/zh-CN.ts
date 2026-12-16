@@ -339,13 +339,27 @@ const zhCN: AppResource = {
     memberResourceKeyName: 'KEY 名',
     memberResourceApiKey: 'API 密钥',
     memberResourceGroup: '分组',
-    memberResourceModels: '可用模型',
+    memberResourceModels: '令牌模型限制',
     memberResourceModelsEmpty: '还没有模型',
     memberResourceModelChat: '对话',
     memberResourceModelVision: '视觉',
     memberResourceModelEmbedding: 'Embedding',
     memberResourceModelRerank: 'ReRank',
     memberResourceLoadFailed: '无法读取员工资源。',
+    portalAgentGrantsOwnerPending:
+      '四项模型配置和默认设置已保存。空间 Key 待 Owner 授权。',
+    memberResourcePlatformKey:
+      '无法读取模型。请检查此实例的平台 API Key 配置。',
+    memberResourceAccessDenied:
+      'WeKnora 拒绝访问。请检查账号、空间或模型读取权限。',
+    memberResourceSpaceUnverified: '员工的个人空间尚未核实，暂不展示模型。',
+    memberResourceStatusFailed: '账号状态变更未确认，请重新打开查看。',
+    memberResourceDefault: '默认',
+    memberResourceSnapshot:
+      '无法读取 NEW-API 当前配置。下方显示本地保存的记录。',
+    memberResourceKeyUnavailable: '暂无可显示的密钥',
+    memberResourceNoSnapshot: '本地没有保存模型列表',
+    memberResourceNoLimits: '令牌未返回模型限制清单',
     portalAgentUsersInitialize: '初始化',
     portalAgentUsersEmpty: '没有已授权员工。',
     portalWeknora: 'WeKnora 资源管理',

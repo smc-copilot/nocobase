@@ -1,7 +1,7 @@
 import { useApiClient, useToaster } from '@nocobase/app-client';
 import { useCan } from '@nocobase/app-plugin-authorization/client';
 import { useTranslation } from '@nocobase/i18n/client';
-import { useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 
 import { PageContainer } from '#components/page-container';
 import { PageHeader } from '#components/page-header';
@@ -65,6 +65,7 @@ import {
   readAgentGrantUsers,
   uniqueDepartments,
 } from './portal-agent-users-model.js';
+import { ResourceReadNotice } from './member-resources/read-notice.js';
 import { NewApiResourceDialog } from './member-resources/new-api-dialog.js';
 import { memberUsersPath } from './member-resources/paths.js';
 import { WeKnoraResourceDialog } from './member-resources/weknora-dialog.js';
@@ -120,9 +121,14 @@ export default function PortalAgentUsersPage(): ReactElement {
   const [selectedKey, setSelectedKey] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
   const [operation, setOperation] = useState<AgentGrantOperation>();
-  const [resourceFlags, setResourceFlags] = useState<
-    Record<string, { weknora?: string; newApi?: string }>
-  >({});
+  const flags = useSettingsData<{
+    data?: Record<string, { weknora?: string; newApi?: string }>;
+  }>(memberUsersPath(), {
+    active: canPreviewResources,
+    scopes: ['memberResources/users'],
+  });
+  const resourceFlags =
+    flags.loading || flags.error ? {} : (flags.data?.data ?? {});
   const [weknoraUserId, setWeknoraUserId] = useState('');
   const [newApiUserId, setNewApiUserId] = useState('');
 
@@ -146,23 +152,6 @@ export default function PortalAgentUsersPage(): ReactElement {
   );
   const departments = useMemo(() => uniqueDepartments(users), [users]);
 
-  useEffect(() => {
-    if (!canPreviewResources) return;
-    let cancelled = false;
-    void api
-      .request<{
-        data?: Record<string, { weknora?: string; newApi?: string }>;
-      }>({ path: memberUsersPath() })
-      .then((response) => {
-        if (!cancelled) setResourceFlags(response.data ?? {});
-      })
-      .catch(() => {
-        if (!cancelled) setResourceFlags({});
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [api, canPreviewResources]);
   const filtered = useMemo(
     () =>
       filterAgentGrantUsers(users, {
@@ -270,6 +259,14 @@ export default function PortalAgentUsersPage(): ReactElement {
         title={t('settings.portalAgentUsers')}
         description={t('settings.portalAgentUsersDescription')}
       />
+      {canPreviewResources &&
+      !flags.loading &&
+      (flags.error || !flags.data?.data) ? (
+        <ResourceReadNotice
+          message={t('settings.memberResourceLoadFailed')}
+          reload={flags.reload}
+        />
+      ) : null}
       {!canConfigure ? (
         <Alert className='mb-4'>
           <AlertTitle>{t('settings.portalAgentGrantsReadOnly')}</AlertTitle>
@@ -534,7 +531,7 @@ export default function PortalAgentUsersPage(): ReactElement {
         />
       ) : null}
       <WeKnoraResourceDialog
-        open={weknoraUserId !== ''}
+        open={canPreviewResources && weknoraUserId !== ''}
         casdoorUserId={weknoraUserId}
         displayName={
           users.find((row) => row.id === weknoraUserId)?.displayName ?? ''
@@ -545,7 +542,7 @@ export default function PortalAgentUsersPage(): ReactElement {
         }}
       />
       <NewApiResourceDialog
-        open={newApiUserId !== ''}
+        open={canPreviewResources && newApiUserId !== ''}
         casdoorUserId={newApiUserId}
         displayName={
           users.find((row) => row.id === newApiUserId)?.displayName ?? ''

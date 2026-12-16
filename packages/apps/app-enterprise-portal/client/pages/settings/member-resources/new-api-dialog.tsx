@@ -1,6 +1,5 @@
-import { useApiClient } from '@nocobase/app-client';
 import { useTranslation } from '@nocobase/i18n/client';
-import { useEffect, useState, type ReactElement } from 'react';
+import type { ReactElement } from 'react';
 
 import {
   Dialog,
@@ -11,6 +10,8 @@ import {
 } from '#components/ui/dialog';
 import { Input } from '#components/ui/input';
 import { Label } from '#components/ui/label';
+import { useListData } from '#hooks/use-list-data';
+import { ResourceReadNotice } from './read-notice.js';
 import { memberUserPath } from './paths.js';
 
 interface NewApiDetail {
@@ -33,33 +34,13 @@ export function NewApiResourceDialog({
   readonly onOpenChange: (open: boolean) => void;
 }): ReactElement {
   const { t } = useTranslation();
-  const api = useApiClient();
-  const [detail, setDetail] = useState<NewApiDetail>();
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    void api
-      .request<{ data?: NewApiDetail }>({
-        path: memberUserPath(casdoorUserId, 'newApi'),
-      })
-      .then((response) => {
-        if (!cancelled) setDetail(response.data);
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) {
-          setError(
-            reason instanceof Error
-              ? reason.message
-              : t('settings.memberResourceLoadFailed'),
-          );
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [api, casdoorUserId, open, t]);
+  const request = useListData<{ data?: NewApiDetail }>(
+    memberUserPath(casdoorUserId, 'newApi'),
+    { active: open && Boolean(casdoorUserId) },
+  );
+  const current =
+    request.loading || request.error ? undefined : request.data?.data;
+  const detail = current && Array.isArray(current.models) ? current : undefined;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -68,35 +49,58 @@ export function NewApiResourceDialog({
           <DialogTitle>{t('settings.memberResourceNewApiTitle')}</DialogTitle>
           <DialogDescription>{displayName}</DialogDescription>
         </DialogHeader>
-        {error ? <p className='text-sm text-destructive'>{error}</p> : null}
-        <div className='space-y-3'>
-          <div className='space-y-1'>
-            <Label>{t('settings.memberResourceKeyName')}</Label>
-            <Input readOnly value={detail?.tokenName ?? ''} />
+        {request.loading ? (
+          <p role='status'>{t('settings.loading')}</p>
+        ) : !detail || detail.errorCode ? (
+          <ResourceReadNotice
+            message={
+              detail
+                ? t('settings.memberResourceSnapshot')
+                : t('settings.memberResourceLoadFailed')
+            }
+            reload={request.reload}
+          />
+        ) : null}
+        {detail ? (
+          <div className='space-y-3'>
+            <div className='space-y-1'>
+              <Label>{t('settings.memberResourceKeyName')}</Label>
+              <Input readOnly value={detail.tokenName ?? ''} />
+            </div>
+            <div className='space-y-1'>
+              <Label>{t('settings.memberResourceApiKey')}</Label>
+              <Input
+                readOnly
+                value={
+                  typeof detail.maskedKey === 'string' &&
+                  /^(?:••••••••|.{3}••••.{4})$/u.test(detail.maskedKey)
+                    ? detail.maskedKey
+                    : t('settings.memberResourceKeyUnavailable')
+                }
+              />
+            </div>
+            <div className='space-y-1'>
+              <Label>{t('settings.memberResourceGroup')}</Label>
+              <Input readOnly value={detail.group ?? ''} />
+            </div>
+            <div className='space-y-1'>
+              <Label>{t('settings.memberResourceModels')}</Label>
+              {detail.models.length === 0 ? (
+                <p className='text-sm text-muted-foreground'>
+                  {detail.errorCode
+                    ? t('settings.memberResourceNoSnapshot')
+                    : t('settings.memberResourceNoLimits')}
+                </p>
+              ) : (
+                <ul className='space-y-1 text-sm'>
+                  {detail.models.map((model) => (
+                    <li key={model}>{model}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </div>
-          <div className='space-y-1'>
-            <Label>{t('settings.memberResourceApiKey')}</Label>
-            <Input readOnly value={detail?.maskedKey ?? ''} />
-          </div>
-          <div className='space-y-1'>
-            <Label>{t('settings.memberResourceGroup')}</Label>
-            <Input readOnly value={detail?.group ?? ''} />
-          </div>
-          <div className='space-y-1'>
-            <Label>{t('settings.memberResourceModels')}</Label>
-            {(detail?.models.length ?? 0) === 0 ? (
-              <p className='text-sm text-muted-foreground'>
-                {t('settings.memberResourceModelsEmpty')}
-              </p>
-            ) : (
-              <ul className='space-y-1 text-sm'>
-                {detail?.models.map((model) => (
-                  <li key={model}>{model}</li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
+        ) : null}
       </DialogContent>
     </Dialog>
   );

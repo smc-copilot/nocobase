@@ -425,6 +425,7 @@ export async function describeEmployeeToken(
   env: Readonly<Record<string, string | undefined>>,
   name: string,
   fetchImpl: typeof fetch = fetch,
+  expectedTokenId?: string | null,
 ): Promise<
   | { ok: true; group: string | null; models: readonly string[] }
   | { ok: false; errorCode: string }
@@ -445,23 +446,38 @@ export async function describeEmployeeToken(
   } catch {
     return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
   }
+  if (
+    !body ||
+    typeof body !== 'object' ||
+    ('success' in body && body.success !== true)
+  )
+    return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
   const data = (body as { data?: { items?: unknown } }).data;
-  const items = Array.isArray(data?.items) ? data.items : [];
+  if (!Array.isArray(data?.items))
+    return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
+  const items = data.items;
   const matches = items.filter((item) => {
     if (!item || typeof item !== 'object') return false;
     return (item as { name?: unknown }).name === name;
   });
   if (matches.length !== 1) return { ok: false, errorCode: 'TOKEN_CONFLICT' };
   const match = matches[0] as {
+    id?: unknown;
     group?: unknown;
+    model_limits_enabled?: unknown;
     model_limits?: unknown;
   };
+  if (expectedTokenId && String(match.id) !== expectedTokenId)
+    return { ok: false, errorCode: 'TOKEN_CONFLICT' };
   const limits =
-    typeof match.model_limits === 'string' ? match.model_limits : '';
+    match.model_limits_enabled !== false &&
+    typeof match.model_limits === 'string'
+      ? match.model_limits
+      : '';
   return {
     ok: true,
     group: typeof match.group === 'string' ? match.group : null,
-    models: unique(limits.split(',')),
+    models: unique(limits.split(',').map((value) => value.trim())),
   };
 }
 

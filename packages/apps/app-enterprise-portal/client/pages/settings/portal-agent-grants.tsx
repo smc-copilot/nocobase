@@ -19,6 +19,11 @@ import {
   TableHeader,
   TableRow,
 } from '#components/ui/table';
+import { announceDataChange } from '#hooks/use-data-changes';
+import {
+  onlySpaceKeyPending,
+  type ResourceRunResult,
+} from './member-resources/feedback.js';
 import { ConfirmAction, SettingsError, SettingsLoading } from './shared.js';
 import { useSettingsData } from './hooks.js';
 import {
@@ -288,7 +293,7 @@ export default function PortalAgentGrantsPage(): ReactElement {
     ++employeeRequestIdRef.current;
     setFilling(true);
     try {
-      const response = await api.request<{ data?: { status?: string } }>({
+      const response = await api.request<{ data?: ResourceRunResult }>({
         method: 'POST',
         path: agentGrantApplicationPath(appCode, 'initializations'),
         headers: { 'idempotency-key': createUuid() },
@@ -298,6 +303,7 @@ export default function PortalAgentGrantsPage(): ReactElement {
         },
       });
       setRegistrationTick((value) => value + 1);
+      announceDataChange({ scopes: ['memberResources/users'] });
       const selected = selectionRef.current;
       if (
         selected.app !== requestApp ||
@@ -311,9 +317,11 @@ export default function PortalAgentGrantsPage(): ReactElement {
         type: succeeded ? 'success' : 'warning',
         title: succeeded
           ? `${t('settings.portalAgentGrantsFillDone')} (${status})`
-          : status
-            ? `${t('settings.portalAgentGrantsFillIncomplete')} (${status})`
-            : t('settings.portalAgentGrantsFillIncomplete'),
+          : onlySpaceKeyPending(response.data)
+            ? t('settings.portalAgentGrantsOwnerPending')
+            : status
+              ? `${t('settings.portalAgentGrantsFillIncomplete')} (${status})`
+              : t('settings.portalAgentGrantsFillIncomplete'),
       });
       if (!selectedEmployee.accountExists) {
         toaster.show({

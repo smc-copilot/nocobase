@@ -360,13 +360,29 @@ const enUS = {
     memberResourceKeyName: 'Key name',
     memberResourceApiKey: 'API key',
     memberResourceGroup: 'Group',
-    memberResourceModels: 'Available models',
+    memberResourceModels: 'Token model limits',
     memberResourceModelsEmpty: 'No models yet',
     memberResourceModelChat: 'Chat',
     memberResourceModelVision: 'Vision',
     memberResourceModelEmbedding: 'Embedding',
     memberResourceModelRerank: 'ReRank',
     memberResourceLoadFailed: 'Unable to read the employee resource.',
+    portalAgentGrantsOwnerPending:
+      'All four model purposes and defaults are configured. The space key awaits owner approval.',
+    memberResourcePlatformKey:
+      'Cannot read models. Check the platform API key for this instance.',
+    memberResourceAccessDenied:
+      'WeKnora denied access. Check account, space and model permissions.',
+    memberResourceSpaceUnverified:
+      'Models are hidden until the employee’s personal space is verified.',
+    memberResourceStatusFailed:
+      'Account status change unconfirmed. Reopen to check.',
+    memberResourceDefault: 'Default',
+    memberResourceSnapshot:
+      'NEW-API could not be read. Showing the saved local record.',
+    memberResourceKeyUnavailable: 'Key unavailable',
+    memberResourceNoSnapshot: 'No local model list saved',
+    memberResourceNoLimits: 'The token returned no model limit list',
     portalAgentUsersInitialize: 'Initialize',
     portalAgentUsersEmpty: 'No authorized employees.',
     portalWeknora: 'WeKnora resource management',

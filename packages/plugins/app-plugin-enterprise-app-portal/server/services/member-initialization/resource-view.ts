@@ -22,10 +22,18 @@ export function modelSlotOf(type: string): ModelSlot | null {
   return null;
 }
 
+type DisplayModel = { id: string; name: string; isDefault?: true };
+
 export function groupModels(
-  models: readonly { id: string; name: string; type: string }[],
-): Record<ModelSlot, { id: string; name: string }[]> {
-  const grouped: Record<ModelSlot, { id: string; name: string }[]> = {
+  models: readonly {
+    id: string;
+    name: string;
+    type: string;
+    supportsVision?: boolean;
+    defaultFor?: readonly string[];
+  }[],
+): Record<ModelSlot, DisplayModel[]> {
+  const grouped: Record<ModelSlot, DisplayModel[]> = {
     chat: [],
     vision: [],
     embedding: [],
@@ -34,7 +42,20 @@ export function groupModels(
   for (const model of models) {
     const slot = modelSlotOf(model.type);
     if (!slot) continue;
-    grouped[slot].push({ id: model.id, name: model.name });
+    // WeKnora marks defaults by purpose. A shared model can be the
+    // default for chat only, vision only, both, or neither.
+    const add = (purpose: ModelSlot) => {
+      const isDefault = model.defaultFor?.some(
+        (value) => modelSlotOf(value) === purpose,
+      );
+      grouped[purpose].push({
+        id: model.id,
+        name: model.name,
+        ...(isDefault ? { isDefault: true as const } : {}),
+      });
+    };
+    add(slot);
+    if (slot === 'chat' && model.supportsVision) add('vision');
   }
   return grouped;
 }
