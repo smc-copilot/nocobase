@@ -9,7 +9,9 @@ import {
 } from '../../server/services/member-initialization/identity.js';
 import {
   keyPolicyBlock,
+  remainQuotaFromDisplayAmount,
   tokenPolicyBlock,
+  tokenPolicyFromEnv,
 } from '../../server/services/member-initialization/policy.js';
 import type { MemberIdentity } from '../../server/services/member-initialization/identity.js';
 import type { ExecuteInitInput } from '../../server/services/member-initialization/execute.js';
@@ -198,7 +200,14 @@ describe('member initialization', () => {
     );
     expect(
       tokenPolicyBlock(
-        { ...policy, ttlDays: -1 },
+        { ...policy, ttlDays: -1, amountCny: 300 },
+        ['fixture-group'],
+        Object.values(models),
+      ),
+    ).toBeNull();
+    expect(
+      tokenPolicyBlock(
+        { ...policy, ttlDays: 0 },
         ['fixture-group'],
         Object.values(models),
       ),
@@ -210,6 +219,37 @@ describe('member initialization', () => {
         Object.values(models),
       ),
     ).toBe('ISSUE_POLICY_BLOCKED');
+  });
+
+  it('converts the CNY display amount into NEW-API quota units', () => {
+    expect(
+      remainQuotaFromDisplayAmount(300, {
+        quotaPerUnit: 500000,
+        displayType: 'CNY',
+        usdExchangeRate: 7.3,
+        customCurrencyExchangeRate: 1,
+      }),
+    ).toBe(20547945);
+    const fromEnv = tokenPolicyFromEnv(
+      {
+        NEW_API_TOKEN_GROUP: 'default',
+        NEW_API_MODEL_AMOUNT: '300.00',
+        NEW_API_MODEL_CHAT: models.chat,
+        NEW_API_MODEL_VISION: models.vision,
+        NEW_API_MODEL_EMBEDDING: models.embedding,
+        NEW_API_MODEL_RERANK: models.rerank,
+      },
+      models,
+    );
+    expect(fromEnv).toMatchObject({
+      group: 'default',
+      unlimited: false,
+      amountCny: 300,
+      ttlDays: -1,
+    });
+    expect(tokenPolicyFromEnv({ NEW_API_TOKEN_GROUP: 'default' }, models)).toBe(
+      null,
+    );
   });
 
   it('TEST-A-WKY-003 rejects selected scope and allows dedicated empty lists', () => {

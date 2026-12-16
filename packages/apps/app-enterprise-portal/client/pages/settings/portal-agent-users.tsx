@@ -1,7 +1,7 @@
 import { useApiClient, useToaster } from '@nocobase/app-client';
 import { useCan } from '@nocobase/app-plugin-authorization/client';
 import { useTranslation } from '@nocobase/i18n/client';
-import { useMemo, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useState, type ReactElement } from 'react';
 
 import { PageContainer } from '#components/page-container';
 import { PageHeader } from '#components/page-header';
@@ -65,6 +65,13 @@ import {
   readAgentGrantUsers,
   uniqueDepartments,
 } from './portal-agent-users-model.js';
+import { NewApiResourceDialog } from './member-resources/new-api-dialog.js';
+import { memberUsersPath } from './member-resources/paths.js';
+import { WeKnoraResourceDialog } from './member-resources/weknora-dialog.js';
+
+const MEMBER_RESOURCES = {
+  resource: { type: 'settings', id: 'enterpriseAppPortal.memberResources' },
+} as const;
 
 const AGENT_GRANTS = {
   resource: { type: 'settings', id: 'enterpriseAppPortal.agentGrants' },
@@ -97,6 +104,14 @@ export default function PortalAgentUsersPage(): ReactElement {
   const api = useApiClient();
   const toaster = useToaster();
   const canConfigure = useCan({ ...AGENT_GRANTS, action: 'configure' }).can;
+  const canPreviewResources = useCan({
+    ...MEMBER_RESOURCES,
+    action: 'preview',
+  }).can;
+  const canChangeResourceStatus = useCan({
+    ...MEMBER_RESOURCES,
+    action: 'execute',
+  }).can;
 
   const [syncFilter, setSyncFilter] = useState<EmployeeSyncFilter>('all');
   const [appFilter, setAppFilter] = useState(AGENT_GRANT_FILTER_ALL);
@@ -105,6 +120,11 @@ export default function PortalAgentUsersPage(): ReactElement {
   const [selectedKey, setSelectedKey] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
   const [operation, setOperation] = useState<AgentGrantOperation>();
+  const [resourceFlags, setResourceFlags] = useState<
+    Record<string, { weknora?: string; newApi?: string }>
+  >({});
+  const [weknoraUserId, setWeknoraUserId] = useState('');
+  const [newApiUserId, setNewApiUserId] = useState('');
 
   const usersQuery = useSettingsData<{ data: readonly unknown[] }>(
     agentGrantUsersPath(),
@@ -125,6 +145,24 @@ export default function PortalAgentUsersPage(): ReactElement {
     [applicationsQuery.data],
   );
   const departments = useMemo(() => uniqueDepartments(users), [users]);
+
+  useEffect(() => {
+    if (!canPreviewResources) return;
+    let cancelled = false;
+    void api
+      .request<{
+        data?: Record<string, { weknora?: string; newApi?: string }>;
+      }>({ path: memberUsersPath() })
+      .then((response) => {
+        if (!cancelled) setResourceFlags(response.data ?? {});
+      })
+      .catch(() => {
+        if (!cancelled) setResourceFlags({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, canPreviewResources]);
   const filtered = useMemo(
     () =>
       filterAgentGrantUsers(users, {
@@ -436,16 +474,36 @@ export default function PortalAgentUsersPage(): ReactElement {
                       )}
                     </TableCell>
                     <TableCell>
-                      {/* Future per-user management actions go here. */}
-                      <Button
-                        type='button'
-                        variant='outline'
-                        size='sm'
-                        disabled
-                        onClick={(event) => event.stopPropagation()}
-                      >
-                        {t('settings.portalAgentUsersManage')}
-                      </Button>
+                      <div className='flex flex-wrap gap-1'>
+                        {canPreviewResources &&
+                        resourceFlags[employee.id]?.weknora === 'registered' ? (
+                          <Button
+                            type='button'
+                            variant='outline'
+                            size='sm'
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setWeknoraUserId(employee.id);
+                            }}
+                          >
+                            {t('settings.memberResourceKnowledge')}
+                          </Button>
+                        ) : null}
+                        {canPreviewResources &&
+                        resourceFlags[employee.id]?.newApi === 'issued' ? (
+                          <Button
+                            type='button'
+                            variant='outline'
+                            size='sm'
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setNewApiUserId(employee.id);
+                            }}
+                          >
+                            {t('settings.memberResourceNewApi')}
+                          </Button>
+                        ) : null}
+                      </div>
                     </TableCell>
                   </TableRow>
                 );
@@ -475,6 +533,27 @@ export default function PortalAgentUsersPage(): ReactElement {
           }}
         />
       ) : null}
+      <WeKnoraResourceDialog
+        open={weknoraUserId !== ''}
+        casdoorUserId={weknoraUserId}
+        displayName={
+          users.find((row) => row.id === weknoraUserId)?.displayName ?? ''
+        }
+        canChangeStatus={canChangeResourceStatus}
+        onOpenChange={(open) => {
+          if (!open) setWeknoraUserId('');
+        }}
+      />
+      <NewApiResourceDialog
+        open={newApiUserId !== ''}
+        casdoorUserId={newApiUserId}
+        displayName={
+          users.find((row) => row.id === newApiUserId)?.displayName ?? ''
+        }
+        onOpenChange={(open) => {
+          if (!open) setNewApiUserId('');
+        }}
+      />
     </PageContainer>
   );
 }

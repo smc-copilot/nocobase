@@ -4,6 +4,7 @@ import {
   asRecord,
   parseAdminUsers,
   parseAuthMe,
+  parseModelList,
   parseTenantCurrent,
   parseTenantMembers,
   readNonEmptyString,
@@ -470,6 +471,78 @@ function firstUser(
     };
   }
   return undefined;
+}
+
+export async function findDirectoryUser(
+  client: WeKnoraInitClient,
+  userId: string,
+): Promise<
+  | { state: 'ok'; user: WeKnoraDirectoryUser }
+  | { state: 'FAILED' | 'BLOCKED'; errorCode: string }
+  | { state: 'absent' }
+> {
+  const listed = await listDirectory(client);
+  if (listed.state !== 'ok') return listed;
+  const matches = listed.users.filter((user) => user.id === userId);
+  if (matches.length !== 1) return { state: 'absent' };
+  const user = matches[0];
+  if (!user) return { state: 'absent' };
+  return { state: 'ok', user };
+}
+
+/** Enables or disables one WeKnora user. Does not create users or write models. */
+export async function setDirectoryUserActive(
+  client: WeKnoraInitClient,
+  userId: string,
+  active: boolean,
+): Promise<{ ok: true } | { ok: false; errorCode: string }> {
+  const response = await client.post('/system/admin/users/status', {
+    user_id: userId,
+    is_active: active,
+  });
+  if (response.status === 403)
+    return { ok: false, errorCode: 'WK_ACCESS_DENIED' };
+  if (response.status < 200 || response.status >= 300) {
+    return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
+  }
+  const body = asRecord(response.body);
+  if (body?.success === false)
+    return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
+  return { ok: true };
+}
+
+export async function listTenantModels(
+  client: WeKnoraInitClient,
+  tenantId: string,
+): Promise<
+  | {
+      ok: true;
+      models: ReadonlyArray<{ id: string; name: string; type: string }>;
+    }
+  | { ok: false; errorCode: string }
+> {
+  const result = await client.get('/models', undefined, tenantId);
+  if (result.status === 403)
+    return { ok: false, errorCode: 'WK_ACCESS_DENIED' };
+  const parsed = parseModelList({
+    status: result.status,
+    headers: result.headers,
+    body: result.body,
+  });
+  if (!parsed.ok) return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
+  const models = parsed.value.items.flatMap((item) => {
+    const row = asRecord(item);
+    const id = readNonEmptyString(row?.id);
+    if (!id) return [];
+    return [
+      {
+        id,
+        name: readNonEmptyString(row?.name) ?? id,
+        type: readNonEmptyString(row?.type) ?? '',
+      },
+    ];
+  });
+  return { ok: true, models };
 }
 
 function isAbsent(

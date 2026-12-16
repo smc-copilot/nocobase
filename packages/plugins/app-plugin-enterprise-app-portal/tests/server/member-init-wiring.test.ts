@@ -581,8 +581,8 @@ describe('member initialization production wiring', () => {
     expect(summary[LOCATOR]?.spaceKeyState).toBe('BLOCKED');
   });
 
-  it('AC-14 does not claim a same-name NEW-API token without ownership', async () => {
-    const { harness } = await seedPortal({ existingTokenName: 'alice' });
+  it('AC-14 adopts the one same-name NEW-API token instead of creating another', async () => {
+    const { harness, trace } = await seedPortal({ existingTokenName: 'alice' });
     opened.push(harness);
     const run = await harness.services.memberInit.apply({
       actorId: 'admin-1',
@@ -591,8 +591,9 @@ describe('member initialization production wiring', () => {
       mode: 'resourcesOnly',
       idemKey: randomUUID(),
     });
-    expect(stepOf(run, 'KEY')?.errorCode).toBe('TOKEN_CONFLICT');
-    expect(stepOf(run, 'KEY')?.state).not.toBe('VERIFIED');
+    expect(stepOf(run, 'KEY')?.state).toBe('VERIFIED');
+    expect(stepOf(run, 'KEY')?.action).toBe('REUSE');
+    expect(trace.newApiTokenPosts).toBe(0);
   });
 
   it('marks KEY SECRET_UNAVAILABLE when the token secret cannot be retrieved', async () => {

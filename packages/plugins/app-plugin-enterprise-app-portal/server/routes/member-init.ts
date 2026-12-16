@@ -13,6 +13,8 @@ import { z } from 'zod';
 
 import { portalError } from '../errors.js';
 import type { EnterprisePortalServices } from '../services/composition.js';
+import { locatorOf } from '../services/member-initialization/identity.js';
+import { MEMBER_RESOURCE_ROUTES } from '../services/member-initialization/resource-view.js';
 
 const tags = ['EnterpriseAppPortal'];
 const MEMBER_RESOURCES = 'enterpriseAppPortal.memberResources';
@@ -45,6 +47,23 @@ const Intent = z.discriminatedUnion('mode', [
 
 const AppParam = z.strictObject({
   appCode: z.string().min(1).max(128),
+});
+
+const UserParam = z.strictObject({
+  owner: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[^/]+$/u),
+  name: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[^/]+$/u),
+});
+
+const StatusBody = z.strictObject({
+  active: z.boolean(),
 });
 
 export function registerMemberInitRoutes(
@@ -278,6 +297,113 @@ export function registerMemberInitRoutes(
         planId: context.req.valid('json').planId,
       });
       return context.json({ data }, 202);
+    },
+  );
+
+  router.get(
+    MEMBER_RESOURCE_ROUTES[0],
+    preview,
+    describeRoute({
+      tags,
+      summary: 'List WeKnora and NEW-API registration by employee',
+      operationId: 'enterpriseAppPortalListUserResources',
+      ...cliRoute(false),
+      description:
+        'Requires memberResources.preview. Reads local member bindings. Does not call WeKnora or NEW-API and does not take an Octop application code.',
+      responses: {
+        200: dataResponse(z.object({}).passthrough()),
+        ...apiErrorResponses,
+      },
+    }),
+    async (context) => {
+      const data = await options.services().memberInit.listUserResourceFlags();
+      return context.json({ data });
+    },
+  );
+
+  router.get(
+    MEMBER_RESOURCE_ROUTES[1],
+    preview,
+    describeRoute({
+      tags,
+      summary: 'Read one employee WeKnora space',
+      operationId: 'enterpriseAppPortalGetUserWeKnora',
+      ...cliRoute(false),
+      description:
+        'Requires memberResources.preview. Reads the personal space and its models. Does not create users or write models.',
+      responses: {
+        200: dataResponse(z.object({ spaceId: z.string().nullable() })),
+        ...apiErrorResponses,
+      },
+    }),
+    apiValidator('param', UserParam),
+    async (context) => {
+      const { owner, name } = context.req.valid('param');
+      const data = await options
+        .services()
+        .memberInit.weknoraResource(locatorOf(owner, name));
+      return context.json({ data });
+    },
+  );
+
+  router.post(
+    MEMBER_RESOURCE_ROUTES[2],
+    execute,
+    describeRoute({
+      tags,
+      summary: 'Enable or disable one employee WeKnora account',
+      operationId: 'enterpriseAppPortalSetUserWeKnoraStatus',
+      ...cliRoute(false),
+      description:
+        'Requires memberResources.execute. Changes is_active for the bound WeKnora user. Does not write models.',
+      responses: {
+        200: dataResponse(z.object({ active: z.boolean() })),
+        ...apiErrorResponses,
+      },
+    }),
+    apiValidator('param', UserParam),
+    apiValidator('json', StatusBody),
+    async (context) => {
+      const { owner, name } = context.req.valid('param');
+      const data = await options
+        .services()
+        .memberInit.setWeKnoraActive(
+          locatorOf(owner, name),
+          context.req.valid('json').active,
+        );
+      return context.json({ data });
+    },
+  );
+
+  router.get(
+    MEMBER_RESOURCE_ROUTES[3],
+    preview,
+    describeRoute({
+      tags,
+      summary: 'Read one employee NEW-API token',
+      operationId: 'enterpriseAppPortalGetUserNewApi',
+      ...cliRoute(false),
+      description:
+        'Requires memberResources.preview. Returns a masked key and the token model limits. Does not create a token.',
+      responses: {
+        200: dataResponse(
+          z.object({
+            tokenName: z.string().nullable(),
+            maskedKey: z.string().nullable(),
+            group: z.string().nullable(),
+            models: z.array(z.string()),
+          }),
+        ),
+        ...apiErrorResponses,
+      },
+    }),
+    apiValidator('param', UserParam),
+    async (context) => {
+      const { owner, name } = context.req.valid('param');
+      const data = await options
+        .services()
+        .memberInit.newApiResource(locatorOf(owner, name));
+      return context.json({ data });
     },
   );
 }

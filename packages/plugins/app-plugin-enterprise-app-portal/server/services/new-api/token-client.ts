@@ -1,5 +1,9 @@
 import type { RemoteResult } from '../member-initialization/execute.js';
-import type { TokenPolicy } from '../member-initialization/policy.js';
+import {
+  remainQuotaFromDisplayAmount,
+  type QuotaDisplayRates,
+  type TokenPolicy,
+} from '../member-initialization/policy.js';
 
 export const MEMBER_MODEL_KEY_PURPOSE = 'enterpriseAppPortal.memberModelKey';
 
@@ -94,10 +98,35 @@ export async function issueEmployeeToken(
     return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
   }
   if (existing) {
-    return { state: 'BLOCKED', errorCode: 'TOKEN_CONFLICT' };
+    return finishToken(
+      base,
+      access,
+      userId,
+      existing.id,
+      undefined,
+      fetchImpl,
+      seal,
+      true,
+      null,
+    );
+  }
+  const remainQuota = await resolveRemainQuota(
+    base,
+    access,
+    userId,
+    input.policy,
+    fetchImpl,
+  );
+  if (remainQuota === 'unavailable') {
+    return { state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
+  }
+  if (remainQuota === 'invalid') {
+    return { state: 'BLOCKED', errorCode: 'CONFIG_MISSING' };
   }
   const expired =
-    Math.floor(Date.now() / 1000) + input.policy.ttlDays * 24 * 60 * 60;
+    input.policy.ttlDays === -1
+      ? -1
+      : Math.floor(Date.now() / 1000) + input.policy.ttlDays * 24 * 60 * 60;
   const response = await fetchImpl(`${base}/api/token/`, {
     method: 'POST',
     headers: authHeaders(access, userId),
@@ -105,7 +134,7 @@ export async function issueEmployeeToken(
       name: input.name,
       group: input.policy.group,
       unlimited_quota: input.policy.unlimited,
-      remain_quota: input.policy.quota,
+      remain_quota: remainQuota,
       expired_time: expired,
       model_limits_enabled: true,
       model_limits: input.policy.allowedModels.join(','),
@@ -200,15 +229,10 @@ async function finishToken(
   reused: boolean,
   storedSealed: string | null | undefined,
 ): Promise<IssuedTokenResult> {
-  let secret = knownSecret;
+  let secret =
+    knownSecret && !knownSecret.includes('*') ? knownSecret : undefined;
   if (!secret) {
-    const keyResponse = await fetchImpl(`${base}/api/token/${id}/key`, {
-      headers: authHeaders(access, userId),
-    });
-    const keyBody = await readTokenBody(keyResponse);
-    secret =
-      secretOf(keyBody.data) ??
-      (typeof keyBody.key === 'string' ? keyBody.key : undefined);
+    secret = await readTokenKey(base, access, userId, id, fetchImpl);
   }
   if (!secret) {
     if (storedSealed) {
@@ -304,6 +328,59 @@ function tokenSearchItems(
   return items;
 }
 
+async function resolveRemainQuota(
+  base: string,
+  access: string,
+  userId: string,
+  policy: TokenPolicy,
+  fetchImpl: typeof fetch,
+): Promise<number | 'unavailable' | 'invalid'> {
+  if (policy.amountCny == null) return policy.quota;
+  const response = await fetchImpl(`${base}/api/status`, {
+    headers: authHeaders(access, userId),
+  });
+  if (!response.ok) return 'unavailable';
+  let body: { data?: Record<string, unknown> };
+  try {
+    body = (await response.json()) as { data?: Record<string, unknown> };
+  } catch {
+    return 'unavailable';
+  }
+  const data = body.data ?? {};
+  const rates: QuotaDisplayRates = {
+    quotaPerUnit: Number(data.quota_per_unit),
+    displayType:
+      typeof data.quota_display_type === 'string'
+        ? data.quota_display_type
+        : '',
+    usdExchangeRate: Number(data.usd_exchange_rate),
+    customCurrencyExchangeRate: Number(data.custom_currency_exchange_rate ?? 1),
+  };
+  return remainQuotaFromDisplayAmount(policy.amountCny, rates) ?? 'invalid';
+}
+
+async function readTokenKey(
+  base: string,
+  access: string,
+  userId: string,
+  id: string,
+  fetchImpl: typeof fetch,
+): Promise<string | undefined> {
+  for (const method of ['POST', 'GET'] as const) {
+    const response = await fetchImpl(`${base}/api/token/${id}/key`, {
+      method,
+      headers: authHeaders(access, userId),
+    });
+    if (!response.ok) continue;
+    const body = await readTokenBody(response);
+    const secret =
+      secretOf(body.data) ??
+      (typeof body.key === 'string' ? body.key : undefined);
+    if (secret && !secret.includes('*')) return secret;
+  }
+  return undefined;
+}
+
 function authHeaders(access: string, userId: string): Record<string, string> {
   return {
     accept: 'application/json',
@@ -341,6 +418,51 @@ async function readTokenBody(response: Response): Promise<TokenBody> {
   } catch {
     return {};
   }
+}
+
+/** Reads the issuer token's group and model limits. Does not return the secret. */
+export async function describeEmployeeToken(
+  env: Readonly<Record<string, string | undefined>>,
+  name: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<
+  | { ok: true; group: string | null; models: readonly string[] }
+  | { ok: false; errorCode: string }
+> {
+  const base = env.NEW_API_BASE_URL?.trim().replace(/\/$/u, '');
+  const access = env.NEW_API_ACCESS_TOKEN;
+  const userId = env.NEW_API_USER_ID?.trim();
+  if (!base || !access || !userId)
+    return { ok: false, errorCode: 'CONFIG_MISSING' };
+  const response = await fetchImpl(
+    `${base}/api/token/search?keyword=${encodeURIComponent(name)}&page=1&page_size=${String(TOKEN_SEARCH_PAGE_SIZE)}`,
+    { headers: authHeaders(access, userId) },
+  );
+  if (!response.ok) return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
+  }
+  const data = (body as { data?: { items?: unknown } }).data;
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const matches = items.filter((item) => {
+    if (!item || typeof item !== 'object') return false;
+    return (item as { name?: unknown }).name === name;
+  });
+  if (matches.length !== 1) return { ok: false, errorCode: 'TOKEN_CONFLICT' };
+  const match = matches[0] as {
+    group?: unknown;
+    model_limits?: unknown;
+  };
+  const limits =
+    typeof match.model_limits === 'string' ? match.model_limits : '';
+  return {
+    ok: true,
+    group: typeof match.group === 'string' ? match.group : null,
+    models: unique(limits.split(',')),
+  };
 }
 
 function unique(values: readonly string[]): string[] {

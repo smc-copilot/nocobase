@@ -55,7 +55,14 @@ describe('NEW-API employee token', () => {
         return 'sealed';
       },
     );
-    expect(calls.filter((call) => call.startsWith('POST'))).toHaveLength(1);
+    expect(
+      calls.filter(
+        (call) =>
+          call.startsWith('POST') &&
+          call.endsWith('/api/token/') &&
+          !call.includes('/key'),
+      ),
+    ).toHaveLength(1);
     expect(sealed).toBe('sk-secret');
     expect(result).toMatchObject({
       state: 'VERIFIED',
@@ -66,24 +73,30 @@ describe('NEW-API employee token', () => {
     expect(result.keyVersion).toBe(1);
   });
 
-  it('does not claim a same-name token without ownership evidence', async () => {
+  it('adopts the unique same-name token and reads its key', async () => {
     const result = await issueEmployeeToken(
       env,
       { name: 'p-employee', policy },
-      async (url) => {
-        if (String(url).includes('/search')) {
+      async (url, init) => {
+        const target = String(url);
+        if (target.includes('/search')) {
           return json({
             success: true,
             data: { items: [{ id: 7, name: 'p-employee' }], total: 1 },
           });
         }
-        throw new Error('must not issue a second token');
+        if (target.endsWith('/key') && init?.method === 'POST') {
+          return json({ success: true, data: { key: 'sk-adopted' } });
+        }
+        return json({ success: false });
       },
-      () => 'sealed',
+      (value) => value,
     );
     expect(result).toMatchObject({
-      state: 'BLOCKED',
-      errorCode: 'TOKEN_CONFLICT',
+      state: 'VERIFIED',
+      remoteId: '7',
+      reused: true,
+      sealed: 'sk-adopted',
     });
   });
 
@@ -151,5 +164,46 @@ describe('NEW-API employee token', () => {
     );
     expect(result.state).not.toBe('VERIFIED');
     expect(result.errorCode).toBe('SECRET_UNAVAILABLE');
+  });
+
+  it('creates a never-expiring token for the CNY display amount', async () => {
+    let posted: Record<string, unknown> | undefined;
+    const result = await issueEmployeeToken(
+      env,
+      {
+        name: 'ella.chen',
+        policy: { ...policy, quota: 0, amountCny: 300, ttlDays: -1 },
+      },
+      async (url, init) => {
+        const target = String(url);
+        if (target.endsWith('/api/status')) {
+          return json({
+            success: true,
+            data: {
+              quota_per_unit: 500000,
+              quota_display_type: 'CNY',
+              usd_exchange_rate: 7.3,
+              custom_currency_exchange_rate: 1,
+            },
+          });
+        }
+        if (target.includes('/search')) {
+          return json({ success: true, data: { items: [], total: 0 } });
+        }
+        if (target.endsWith('/api/token/')) {
+          posted = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          return json({ success: true, data: { id: 9, key: 'sk-new' } });
+        }
+        return json({ success: false });
+      },
+      () => 'sealed',
+    );
+    expect(posted).toMatchObject({
+      name: 'ella.chen',
+      unlimited_quota: false,
+      remain_quota: 20547945,
+      expired_time: -1,
+    });
+    expect(result).toMatchObject({ state: 'VERIFIED', remoteId: '9' });
   });
 });

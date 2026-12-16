@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 
-import { isUniqueConstraintViolation, type DatabaseManager } from '@nocobase/db';
+import {
+  isUniqueConstraintViolation,
+  type DatabaseManager,
+} from '@nocobase/db';
 
 import type { EnterpriseAppPortalConfig } from '../../config.js';
 import { portalError } from '../../errors.js';
@@ -29,9 +32,12 @@ import {
 import { aggregateStatus } from './aggregate.js';
 import {
   createWeKnoraAccount,
+  findDirectoryUser,
+  listTenantModels,
   managementRoleInSpace,
   readManagementIdentity,
   resolveManagementServiceRole,
+  setDirectoryUserActive,
   verifyPersonalSpace,
 } from '../weknora/member-account.js';
 import { WeKnoraInitClient } from '../weknora/init-client.js';
@@ -63,12 +69,14 @@ import {
 } from './request-hash.js';
 import {
   authenticateModelCatalog,
+  describeEmployeeToken,
   fetchIssuerGroups,
   issueEmployeeToken,
   normalizeSeal,
   type SealSecret,
   type UnsealSecret,
 } from '../new-api/token-client.js';
+import { groupModels, maskSecret } from './resource-view.js';
 import { redactUnknown } from '../weknora/redact.js';
 import { positiveIntegerId } from '../weknora/tenant-id.js';
 
@@ -535,7 +543,7 @@ export class MemberInitializationService {
     const parent = await this.getRun(runId, actorId);
     const binding = await this.resolveBinding(parent.appCode);
     const instance = binding
-      ? await this.weknora.getInstanceById(binding.weknoraInstanceId)
+      ? await this.instanceForBinding(binding.weknoraInstanceId)
       : undefined;
     const steps = [...parent.steps];
     if (instance && parent.resources) {
@@ -669,7 +677,7 @@ export class MemberInitializationService {
     }
     const binding = await this.resolveBinding(input.appCode);
     const instance = binding
-      ? await this.weknora.getInstanceById(binding.weknoraInstanceId)
+      ? await this.instanceForBinding(binding.weknoraInstanceId)
       : undefined;
     const user = await this.grants.findUser(input.casdoorUserId);
     if (!user || user.isForbidden || user.isDeleted) {
@@ -952,7 +960,11 @@ export class MemberInitializationService {
                 const sealed = issued.sealed ?? existingKey?.sealed ?? null;
                 const keyVersion =
                   issued.keyVersion ?? existingKey?.keyVersion ?? 1;
-                if (issued.state === 'VERIFIED' && sealed && this.unsealSecret) {
+                if (
+                  issued.state === 'VERIFIED' &&
+                  sealed &&
+                  this.unsealSecret
+                ) {
                   try {
                     employeeKeyPlain = this.unsealSecret(sealed);
                   } catch {
@@ -1163,8 +1175,8 @@ export class MemberInitializationService {
     const instanceId = configured?.weknoraInstanceId || envInstance;
     if (!instanceId) return null;
     const instance = await this.weknora.getInstanceById(instanceId);
-    if (!instance) return null;
     if (
+      instance &&
       configured?.revision &&
       String(instance.revision) !== String(configured.revision)
     ) {
@@ -1176,10 +1188,64 @@ export class MemberInitializationService {
         422,
       );
     }
+    if (!instance && !this.envWeKnoraPrincipal()) return null;
     return {
       gatewayId: configured?.gatewayId || envGateway || 'new-api',
-      weknoraInstanceId: instance.id,
-      revision: String(instance.revision),
+      weknoraInstanceId: instance?.id ?? instanceId,
+      revision: instance ? String(instance.revision) : 'env',
+    };
+  }
+
+  /** Catalog row when present; otherwise the operator's WEKNORA_API_* connection. */
+  private async instanceForBinding(
+    instanceId: string,
+  ): Promise<WeKnoraInstanceRecord | undefined> {
+    const stored = await this.weknora.getInstanceById(instanceId);
+    if (stored) return stored;
+    const principal = this.envWeKnoraPrincipal();
+    const apiBaseUrl = this.env().WEKNORA_API_HOST?.trim().replace(/\/$/u, '');
+    if (!principal || !apiBaseUrl) return undefined;
+    const now = new Date();
+    return {
+      id: instanceId,
+      appCode: 'member-init',
+      deploymentKey: instanceId,
+      apiBaseUrl,
+      expectedVersion: 'env',
+      managementEnabled: true,
+      platformApiKeyRef: null,
+      systemAdminCredentialRef: principal.ref,
+      tenantOperatorCredentialRefs: [],
+      sourceTenantKeyRefs: [],
+      accountControlMode: 'observe',
+      probeTenantId: null,
+      catalogAppTypeSnapshot: 'weknora',
+      casdoorAppKeySnapshot: null,
+      confirmedIdentity: null,
+      confirmedNormalizedTarget: null,
+      identityNeedsConfirmation: false,
+      writeFrozen: false,
+      freezeReason: null,
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  private envWeKnoraPrincipal(): {
+    kind: 'systemAdminSession';
+    ref: string;
+    email: string;
+    password: string;
+  } | null {
+    const email = this.env().WEKNORA_API_USERNAME?.trim() ?? '';
+    const password = this.env().WEKNORA_API_PASSWORD?.trim() ?? '';
+    if (!email.includes('@') || !password) return null;
+    return {
+      kind: 'systemAdminSession',
+      ref: 'env:WEKNORA_API_USERNAME',
+      email,
+      password,
     };
   }
 
@@ -1196,25 +1262,29 @@ export class MemberInitializationService {
     | { ok: false; errorCode: string }
   > {
     const runtime = this.weknora.runtime();
+    const envPrincipal = this.envWeKnoraPrincipal();
     const ref = instance.systemAdminCredentialRef;
-    if (!ref) return { ok: false, errorCode: 'CONFIG_MISSING' };
-    const resolved = tryResolveSystemAdmin(runtime, this.env(), ref);
-    if (!resolved.ok) return { ok: false, errorCode: 'CONFIG_MISSING' };
+    const resolved = ref
+      ? tryResolveSystemAdmin(runtime, this.env(), ref)
+      : { ok: false as const };
+    const principal = resolved.ok
+      ? resolved.principal
+      : envPrincipal &&
+          this.sameWeKnoraOrigin(
+            instance.apiBaseUrl,
+            this.env().WEKNORA_API_HOST,
+          )
+        ? envPrincipal
+        : null;
+    if (!principal) return { ok: false, errorCode: 'CONFIG_MISSING' };
     try {
-      await assertWeKnoraApiBaseUrl(
-        instance.apiBaseUrl,
-        runtime.apiHostAllowlist,
-        {
-          ...weknoraGuardOptionsFrom(this.config()),
-          lookup: this.lookup,
-        },
-      );
+      await this.assertInitApiBaseUrl(instance.apiBaseUrl);
     } catch {
       return { ok: false, errorCode: 'WK_INSTANCE_UNBOUND' };
     }
     const client = new WeKnoraInitClient(
       instance.apiBaseUrl,
-      resolved.principal,
+      principal,
       this.fetchImpl,
       runtime.remoteTimeoutMs,
       {
@@ -1225,14 +1295,29 @@ export class MemberInitializationService {
         gate: {
           beforeRequest: async (request: WeKnoraOutboundRequest) => {
             const current = await this.weknora.getInstanceById(instance.id);
-            if (!current || current.revision !== instance.revision) {
+            const baseUrl = current?.apiBaseUrl ?? instance.apiBaseUrl;
+            if (
+              current &&
+              current.revision !== instance.revision &&
+              instance.systemAdminCredentialRef !== 'env:WEKNORA_API_USERNAME'
+            ) {
               throw portalError(
                 'FAILED_PRECONDITION',
                 'WEKNORA_CHECK_CONTEXT_SUPERSEDED',
                 'The instance configuration changed during initialization.',
               );
             }
-            const expected = parseWeKnoraManagementUrl(current.apiBaseUrl);
+            if (
+              !current &&
+              instance.systemAdminCredentialRef !== 'env:WEKNORA_API_USERNAME'
+            ) {
+              throw portalError(
+                'FAILED_PRECONDITION',
+                'WEKNORA_CHECK_CONTEXT_SUPERSEDED',
+                'The instance configuration changed during initialization.',
+              );
+            }
+            const expected = parseWeKnoraManagementUrl(baseUrl);
             if (request.url.host !== expected.host) {
               throw portalError(
                 'PERMISSION_DENIED',
@@ -1251,6 +1336,46 @@ export class MemberInitializationService {
       return { ok: false, errorCode: identity.errorCode };
     }
     return { ok: true, client, identity };
+  }
+
+  private async assertInitApiBaseUrl(apiBaseUrl: string): Promise<void> {
+    const runtime = this.weknora.runtime();
+    const options = {
+      ...weknoraGuardOptionsFrom(this.config()),
+      lookup: this.lookup,
+    };
+    try {
+      await assertWeKnoraApiBaseUrl(
+        apiBaseUrl,
+        runtime.apiHostAllowlist,
+        options,
+      );
+      return;
+    } catch (error) {
+      const configured = this.env().WEKNORA_API_HOST;
+      if (!this.sameWeKnoraOrigin(apiBaseUrl, configured)) throw error;
+      const host = parseWeKnoraManagementUrl(configured ?? '').hostname;
+      await assertWeKnoraApiBaseUrl(apiBaseUrl, [host], {
+        allowHttp: true,
+        allowPrivateDns: true,
+        lookup: this.lookup,
+      });
+    }
+  }
+
+  private sameWeKnoraOrigin(
+    left: string | undefined,
+    right: string | undefined,
+  ): boolean {
+    if (!left || !right) return false;
+    try {
+      return (
+        parseWeKnoraManagementUrl(left).origin ===
+        parseWeKnoraManagementUrl(right).origin
+      );
+    } catch {
+      return false;
+    }
   }
 
   private async loadUserBinding(
@@ -1528,7 +1653,7 @@ export class MemberInitializationService {
   ): Promise<void> {
     const raw =
       error && typeof error === 'object' && 'reason' in error
-        ? (error).reason
+        ? error.reason
         : undefined;
     const reason =
       typeof raw === 'string' && raw.length > 0 ? raw : 'REMOTE_UNKNOWN';
@@ -1869,6 +1994,316 @@ export class MemberInitializationService {
         .execute();
     }
   }
+
+  public async listUserResourceFlags(): Promise<
+    Record<
+      string,
+      {
+        weknora: 'registered' | 'unregistered';
+        newApi: 'issued' | 'unregistered';
+      }
+    >
+  > {
+    const query = this.database().connection().query;
+    const members = await query
+      .selectFrom('enterprisePortalMembers')
+      .select(['id', 'locator'])
+      .execute();
+    const userBindings = await query
+      .selectFrom('enterprisePortalWeKnoraUserBindings')
+      .select(['memberId', 'state'])
+      .execute();
+    const keys = await query
+      .selectFrom('enterprisePortalMemberModelKeys')
+      .select(['memberId', 'state'])
+      .execute();
+    const weknora = new Set(
+      userBindings
+        .filter((row) => String(row.state) === 'VERIFIED')
+        .map((row) => String(row.memberId)),
+    );
+    const issued = new Set(
+      keys
+        .filter((row) => String(row.state) === 'VERIFIED')
+        .map((row) => String(row.memberId)),
+    );
+    const summary: Record<
+      string,
+      {
+        weknora: 'registered' | 'unregistered';
+        newApi: 'issued' | 'unregistered';
+      }
+    > = {};
+    for (const member of members) {
+      const locator = String(member.locator);
+      if (!locator) continue;
+      summary[locator] = {
+        weknora: weknora.has(String(member.id)) ? 'registered' : 'unregistered',
+        newApi: issued.has(String(member.id)) ? 'issued' : 'unregistered',
+      };
+    }
+    return summary;
+  }
+
+  public async weknoraResource(locator: string): Promise<{
+    spaceId: string | null;
+    email: string | null;
+    active: boolean | null;
+    models: ReturnType<typeof groupModels>;
+    errorCode?: string;
+  }> {
+    const loaded = await this.loadWeKnoraBinding(locator);
+    const empty = groupModels([]);
+    if (!loaded) {
+      throw portalError(
+        'NOT_FOUND',
+        'MEMBER_NOT_FOUND',
+        'The employee has no resource record.',
+      );
+    }
+    const email = loaded.email;
+    const spaceId = loaded.spaceId;
+    const instance = await this.instanceForBinding(loaded.instanceId);
+    if (!instance || !loaded.weknoraUserId) {
+      return {
+        spaceId,
+        email,
+        active: null,
+        models: empty,
+        errorCode: 'WK_INSTANCE_UNBOUND',
+      };
+    }
+    const session = await this.openInitClient(instance);
+    if (!session.ok) {
+      return {
+        spaceId,
+        email,
+        active: null,
+        models: empty,
+        errorCode: session.errorCode,
+      };
+    }
+    const account = await findDirectoryUser(
+      session.client,
+      loaded.weknoraUserId,
+    );
+    const active =
+      account.state === 'ok' ? account.user.disabled !== true : null;
+    if (!spaceId) {
+      return {
+        spaceId,
+        email:
+          account.state === 'ok' && account.user.email
+            ? account.user.email
+            : email,
+        active,
+        models: empty,
+        errorCode: directoryError(account),
+      };
+    }
+    const listed = await listTenantModels(session.client, spaceId);
+    return {
+      spaceId,
+      email:
+        account.state === 'ok' && account.user.email
+          ? account.user.email
+          : email,
+      active,
+      models: listed.ok ? groupModels(listed.models) : empty,
+      errorCode: listed.ok ? directoryError(account) : listed.errorCode,
+    };
+  }
+
+  public async setWeKnoraActive(
+    locator: string,
+    active: boolean,
+  ): Promise<{ active: boolean }> {
+    const loaded = await this.loadWeKnoraBinding(locator);
+    if (!loaded?.weknoraUserId) {
+      throw portalError(
+        'NOT_FOUND',
+        'MEMBER_NOT_FOUND',
+        'The employee has no WeKnora user.',
+      );
+    }
+    const instance = await this.instanceForBinding(loaded.instanceId);
+    if (!instance) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'WK_INSTANCE_UNBOUND',
+        'The WeKnora instance is not available.',
+        undefined,
+        422,
+      );
+    }
+    const session = await this.openInitClient(instance);
+    if (!session.ok) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        session.errorCode,
+        'WeKnora login failed.',
+        undefined,
+        422,
+      );
+    }
+    const updated = await setDirectoryUserActive(
+      session.client,
+      loaded.weknoraUserId,
+      active,
+    );
+    if (!updated.ok) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        updated.errorCode,
+        'WeKnora did not change the account status.',
+        undefined,
+        422,
+      );
+    }
+    return { active };
+  }
+
+  public async newApiResource(locator: string): Promise<{
+    tokenName: string | null;
+    maskedKey: string | null;
+    group: string | null;
+    models: readonly string[];
+    errorCode?: string;
+  }> {
+    const member = await this.memberByLocator(locator);
+    if (!member) {
+      throw portalError(
+        'NOT_FOUND',
+        'MEMBER_NOT_FOUND',
+        'The employee has no resource record.',
+      );
+    }
+    const gatewayId = this.env().MEMBER_INIT_GATEWAY_ID?.trim() || 'new-api';
+    const row = await this.database()
+      .connection()
+      .query.selectFrom('enterprisePortalMemberModelKeys')
+      .select(['tokenName', 'group', 'sealed', 'state', 'catalog'])
+      .where('memberId', '=', member.id)
+      .where('gatewayId', '=', gatewayId)
+      .executeTakeFirst();
+    if (!row || String(row.state) !== 'VERIFIED') {
+      throw portalError(
+        'NOT_FOUND',
+        'MODEL_KEY_MISSING',
+        'This employee has no NEW-API token.',
+      );
+    }
+    const tokenName = String(row.tokenName);
+    let maskedKey: string | null = null;
+    if (typeof row.sealed === 'string' && row.sealed && this.unsealSecret) {
+      try {
+        maskedKey = maskSecret(this.unsealSecret(row.sealed));
+      } catch {
+        maskedKey = null;
+      }
+    }
+    const remote = await describeEmployeeToken(
+      this.env(),
+      tokenName,
+      this.fetchImpl,
+    );
+    const storedModels = parseCatalog(row.catalog);
+    return {
+      tokenName,
+      maskedKey,
+      group: remote.ok && remote.group ? remote.group : stringOrNull(row.group),
+      models: remote.ok ? remote.models : storedModels,
+      errorCode: remote.ok ? undefined : remote.errorCode,
+    };
+  }
+
+  private async memberByLocator(
+    locator: string,
+  ): Promise<{ id: string; email: string | null } | undefined> {
+    const row = await this.database()
+      .connection()
+      .query.selectFrom('enterprisePortalMembers')
+      .select(['id', 'email'])
+      .where('locator', '=', locator)
+      .executeTakeFirst();
+    if (!row) return undefined;
+    return {
+      id: String(row.id),
+      email: typeof row.email === 'string' ? row.email : null,
+    };
+  }
+
+  private async loadWeKnoraBinding(locator: string): Promise<
+    | {
+        email: string | null;
+        instanceId: string;
+        weknoraUserId: string | null;
+        spaceId: string | null;
+      }
+    | undefined
+  > {
+    const member = await this.memberByLocator(locator);
+    if (!member) return undefined;
+    const binding = await this.database()
+      .connection()
+      .query.selectFrom('enterprisePortalWeKnoraUserBindings')
+      .select(['id', 'instanceId', 'weknoraUserId', 'homeTenantId'])
+      .where('memberId', '=', member.id)
+      .orderBy('updatedAt', 'desc')
+      .executeTakeFirst();
+    if (!binding) {
+      return {
+        email: member.email,
+        instanceId: this.env().MEMBER_INIT_WEKNORA_INSTANCE_ID?.trim() || '',
+        weknoraUserId: null,
+        spaceId: null,
+      };
+    }
+    const space = await this.database()
+      .connection()
+      .query.selectFrom('enterprisePortalWeKnoraSpaceBindings')
+      .select(['targetTenantId'])
+      .where('userBindingId', '=', String(binding.id))
+      .executeTakeFirst();
+    return {
+      email: member.email,
+      instanceId: String(binding.instanceId),
+      weknoraUserId:
+        typeof binding.weknoraUserId === 'string'
+          ? binding.weknoraUserId
+          : null,
+      spaceId:
+        typeof space?.targetTenantId === 'string'
+          ? space.targetTenantId
+          : typeof binding.homeTenantId === 'string'
+            ? binding.homeTenantId
+            : null,
+    };
+  }
+}
+
+function directoryError(
+  account: Awaited<ReturnType<typeof findDirectoryUser>>,
+): string | undefined {
+  if (account.state === 'ok') return undefined;
+  if (account.state === 'absent') return 'USER_CONFLICT';
+  return account.errorCode;
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function parseCatalog(value: unknown): string[] {
+  if (typeof value !== 'string' || !value) return [];
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 function spaceKeyPolicy(
@@ -1912,11 +2347,15 @@ function reservationBusy(existing: StoredRun): boolean {
   return created + RESERVE_LEASE_MS > Date.now();
 }
 
-function spaceKeyBindingOf(row: {
-  remoteId?: unknown;
-  sealed?: unknown;
-  keyVersion?: unknown;
-} | undefined): {
+function spaceKeyBindingOf(
+  row:
+    | {
+        remoteId?: unknown;
+        sealed?: unknown;
+        keyVersion?: unknown;
+      }
+    | undefined,
+): {
   remoteId: string | null;
   sealed: string | null;
   keyVersion: number | null;
