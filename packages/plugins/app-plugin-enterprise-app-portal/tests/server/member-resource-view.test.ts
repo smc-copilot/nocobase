@@ -128,6 +128,60 @@ describe('employee resource views', () => {
     if (found.state === 'ok') expect(found.user.disabled).toBe(true);
   });
 
+  it('displays defaults per purpose including a shared model', () => {
+    const grouped = groupModels([
+      {
+        id: 's',
+        name: 'shared',
+        type: 'KnowledgeQA',
+        supportsVision: true,
+        defaultFor: ['VLLM'],
+      },
+      { id: 'e', name: 'vector', type: 'Embedding', defaultFor: ['Embedding'] },
+      { id: 'r', name: 'sort', type: 'Rerank', defaultFor: ['Rerank'] },
+    ]);
+    expect(grouped.chat[0]?.isDefault).toBeUndefined();
+    for (const slot of ['vision', 'embedding', 'rerank'] as const)
+      expect(grouped[slot][0]?.isDefault).toBe(true);
+  });
+
+  it('treats a gateway error in an HTTP 200 envelope as a failed read', async () => {
+    const result = await describeEmployeeToken(
+      {
+        NEW_API_BASE_URL: 'https://example.test',
+        NEW_API_ACCESS_TOKEN: 'fixture',
+        NEW_API_USER_ID: '1',
+      },
+      'employee',
+      async () =>
+        Response.json({
+          success: false,
+          data: { items: [{ name: 'employee', model_limits: 'ignored' }] },
+        }),
+    );
+    expect(result).toEqual({ ok: false, errorCode: 'REMOTE_UNKNOWN' });
+  });
+
+  it('does not attribute a replacement token with the same name to the stored key', async () => {
+    const result = await describeEmployeeToken(
+      {
+        NEW_API_BASE_URL: 'https://example.test',
+        NEW_API_ACCESS_TOKEN: 'fixture',
+        NEW_API_USER_ID: '1',
+      },
+      'employee',
+      async () =>
+        Response.json({
+          success: true,
+          data: {
+            items: [{ name: 'employee', id: 5, model_limits: 'foreign' }],
+          },
+        }),
+      '3',
+    );
+    expect(result).toEqual({ ok: false, errorCode: 'TOKEN_CONFLICT' });
+  });
+
   it('reads NEW-API model limits without returning the key', async () => {
     const result = await describeEmployeeToken(
       {

@@ -82,6 +82,9 @@ function weknoraFetch(): typeof fetch {
       url.pathname === '/api/v1/models' ||
       url.pathname === '/api/v1/agents'
     ) {
+      if (headers.get('X-API-Key') !== PLATFORM_KEY) {
+        return new Response('unauthorized', { status: 401 });
+      }
       tenantHeaders.push(headers.get('X-Tenant-ID') ?? '');
       return Response.json({ success: true, data: [] });
     }
@@ -142,7 +145,8 @@ describe('WeKnora D1 portal APIs', () => {
         lookup: PUBLIC_LOOKUP,
         fetchImpl,
         env: {
-          WEKNORA_PLATFORM_API_KEY: PLATFORM_KEY,
+          WEKNORA_API_PLATFORM_KEY: PLATFORM_KEY,
+          WEKNORA_PLATFORM_API_KEY: 'unused-stored-ref-key',
           WEKNORA_SYSADMIN_EMAIL: 'admin@example.com',
           WEKNORA_SYSADMIN_PASSWORD: ADMIN_PASSWORD,
         },
@@ -344,7 +348,12 @@ describe('WeKnora D1 portal APIs', () => {
     const payload = (await tested.json()) as {
       data: {
         checkId: string;
-        checks: { category: string; verdict: string; reasonCode?: string }[];
+        checks: {
+          category: string;
+          verdict: string;
+          reasonCode?: string;
+          credentialRef?: string | null;
+        }[];
         healthy?: boolean;
         ok?: boolean;
         overallHealthy?: boolean;
@@ -400,6 +409,11 @@ describe('WeKnora D1 portal APIs', () => {
       (check) => check.category === 'version',
     );
     expect(version?.verdict).toBe('passed');
+    const platformCredential = payload.data.checks.find(
+      (check) => check.category === 'platformCredential',
+    );
+    expect(platformCredential?.verdict).toBe('passed');
+    expect(platformCredential?.credentialRef).toBe('WEKNORA_API_PLATFORM_KEY');
     const models = payload.data.checks.find(
       (check) => check.category === 'modelsAgents',
     );
@@ -739,14 +753,29 @@ describe('WeKnora D1 portal APIs', () => {
         checks: {
           category: string;
           verdict: string;
+          credentialRef?: string | null;
           probeTenantId?: string | null;
         }[];
       };
     };
     expect(
+      payload.data.checks.find(
+        (check) => check.category === 'platformCredential',
+      )?.verdict,
+    ).toBe('passed');
+    expect(
+      payload.data.checks.find(
+        (check) => check.category === 'platformCredential',
+      )?.credentialRef,
+    ).toBe('WEKNORA_API_PLATFORM_KEY');
+    expect(
       payload.data.checks.find((check) => check.category === 'modelsAgents')
         ?.verdict,
     ).toBe('passed');
+    expect(
+      payload.data.checks.find((check) => check.category === 'modelsAgents')
+        ?.credentialRef,
+    ).toBe('WEKNORA_API_PLATFORM_KEY');
     expect(
       (fetchImpl as typeof fetch & { tenantHeaders: string[] }).tenantHeaders,
     ).toContain('42');

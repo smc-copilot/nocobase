@@ -62,6 +62,14 @@ const UserParam = z.strictObject({
     .regex(/^[^/]+$/u),
 });
 
+const DisplayModels = z.array(
+  z.object({
+    id: z.string(),
+    name: z.string(),
+    isDefault: z.boolean().optional(),
+  }),
+);
+
 const StatusBody = z.strictObject({
   active: z.boolean(),
 });
@@ -332,7 +340,20 @@ export function registerMemberInitRoutes(
       description:
         'Requires memberResources.preview. Reads the personal space and its models. Does not create users or write models.',
       responses: {
-        200: dataResponse(z.object({ spaceId: z.string().nullable() })),
+        200: dataResponse(
+          z.object({
+            spaceId: z.string().nullable(),
+            email: z.string().nullable(),
+            active: z.boolean().nullable(),
+            models: z.object({
+              chat: DisplayModels,
+              vision: DisplayModels,
+              embedding: DisplayModels,
+              rerank: DisplayModels,
+            }),
+            errorCode: z.string().optional(),
+          }),
+        ),
         ...apiErrorResponses,
       },
     }),
@@ -392,6 +413,7 @@ export function registerMemberInitRoutes(
             maskedKey: z.string().nullable(),
             group: z.string().nullable(),
             models: z.array(z.string()),
+            errorCode: z.string().optional(),
           }),
         ),
         ...apiErrorResponses,

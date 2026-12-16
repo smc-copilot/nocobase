@@ -210,7 +210,7 @@ const enterpriseAppPortal: AppConfigFactory<EnterpriseAppPortalConfig> =
         {
           required: false,
           description:
-            'Comma-separated approved platform API key environment variable names. The UI only offers these names; it is not an unrestricted env-var dropdown.',
+            'Comma-separated names the instance settings dropdown may save as platformApiKeyRef. Saving a name here does not change which env supplies the platform key.',
         },
       ),
       PORTAL_ROUTING_ENABLED: envBoolean('routing.enabled', {

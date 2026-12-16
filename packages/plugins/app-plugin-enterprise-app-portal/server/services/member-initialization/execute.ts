@@ -37,6 +37,7 @@ export interface RemoteResult {
 }
 
 export interface PurposeResult {
+  readonly updated?: boolean;
   readonly verified: boolean;
   readonly configured: boolean;
   readonly reused: boolean;
@@ -96,13 +97,14 @@ export interface ExecuteInitInput {
   readonly identity: MemberIdentity;
   readonly appAuthorized: boolean;
   readonly bindingPresent: boolean;
-  readonly probeEnabled: boolean;
-  readonly hasProbeEvidence: boolean;
+  /** Legacy request flags never authorize or require inference. */
+  readonly probeEnabled?: boolean;
+  readonly hasProbeEvidence?: boolean;
   readonly tokenPolicy: TokenPolicy | null;
   readonly issuerGroups: readonly string[];
   readonly keyPolicy: KeyPolicy | null;
   readonly ownerConfirmed: boolean;
-  readonly serviceRole: 'admin' | 'owner' | 'none';
+  readonly serviceRole?: 'admin' | 'owner' | 'none';
   readonly modelNames: ModelNames | null;
   readonly existingProvenKey: boolean;
   readonly boundUserName: string | null;
@@ -154,18 +156,20 @@ function emptyEffects(): InitEffects {
 }
 
 function purposeStep(key: string, result: PurposeResult): StepView {
-  const state = result.verified
-    ? 'VERIFIED'
-    : result.errorCode
-      ? result.errorCode === 'PROBE_FAILED'
-        ? 'FAILED'
-        : 'BLOCKED'
-      : 'BLOCKED';
+  if (!result.verified) {
+    const code = result.errorCode ?? 'REMOTE_UNKNOWN';
+    return step(
+      key,
+      'BLOCK',
+      code === 'REMOTE_UNKNOWN' ? 'UNKNOWN' : 'BLOCKED',
+      code,
+      'FIX_CONFIG',
+    );
+  }
   return step(
     key,
-    result.reused ? 'REUSE' : 'CREATE',
-    state,
-    result.verified ? undefined : (result.errorCode ?? 'PROBE_FAILED'),
+    result.updated ? 'UPDATE' : result.reused ? 'REUSE' : 'CREATE',
+    'VERIFIED',
   );
 }
 
@@ -214,7 +218,6 @@ export async function executeInitialization(
     !input.identity.employeeNo ||
     !input.identity.email ||
     input.duplicateEmployeeNo;
-  let spaceManagementRole = input.serviceRole;
 
   if (weknoraBlocked) {
     const code = !input.bindingPresent
@@ -311,7 +314,6 @@ export async function executeInitialization(
         } else {
           effects.spaceWrites += 0;
           steps.push(step('WK_SPACE', 'REUSE', 'VERIFIED'));
-          if (space.managementRole) spaceManagementRole = space.managementRole;
           const scope = keyPolicyBlock(input.keyPolicy);
           const managementOwns =
             space.managementIsOwner ?? input.ownerConfirmed;
@@ -394,23 +396,17 @@ export async function executeInitialization(
   const keyReady = steps.some(
     (item) => item.stepKey === 'KEY' && item.state === 'VERIFIED',
   );
-  const probeReady = input.probeEnabled || input.hasProbeEvidence;
-  const roleReady =
-    spaceManagementRole === 'admin' || spaceManagementRole === 'owner';
+  // The employee key is model configuration data. No inference or model
+  // discovery is required to store it in the verified employee workspace.
+  steps.push(step('CATALOG', 'SKIP', 'SKIPPED'));
   const modelCode = !keyReady
     ? 'NEW_API_REQUIRED'
-    : !probeReady
-      ? 'PROBE_DISABLED'
-      : !spaceReady
-        ? 'WAIT_SPACE'
-        : !roleReady
-          ? 'MODEL_ROLE_DENIED'
-          : !input.modelNames
-            ? 'MODEL_MISSING'
-            : null;
-
+    : !spaceReady
+      ? 'WAIT_SPACE'
+      : !input.modelNames
+        ? 'MODEL_MISSING'
+        : null;
   const modelKeys = [
-    'CATALOG',
     'MODEL_CHAT',
     'MODEL_VISION',
     'MODEL_EMBEDDING',
@@ -436,82 +432,29 @@ export async function executeInitialization(
     }
   } else {
     const models = await ports.configureModels();
-    effects.probeCalls += models.probeCalls ?? 0;
     effects.modelWrites += models.modelWrites ?? models.createdModels;
-    const names = input.modelNames!;
-    const share = names.chat === names.vision && models.visionVerified;
-    const chat = models.chat ?? {
-      verified: models.chatVerified,
-      configured: models.chatVerified,
-      reused: false,
-      errorCode: models.chatVerified ? undefined : 'PROBE_FAILED',
-    };
-    const vision = models.vision ?? {
-      verified: models.visionVerified,
-      configured: models.visionVerified,
-      reused: share,
-      errorCode: models.visionVerified ? undefined : 'PROBE_FAILED',
-    };
-    const embedding = models.embedding ?? {
-      verified: models.embeddingVerified,
-      configured: models.embeddingVerified,
-      reused: false,
-      errorCode: models.embeddingVerified ? undefined : 'PROBE_FAILED',
-    };
-    const rerank = models.rerank ?? {
-      verified: models.rerankVerified,
-      configured: models.rerankVerified,
-      reused: false,
-      errorCode: models.rerankVerified ? undefined : 'PROBE_FAILED',
-    };
-    const allVerified =
-      chat.verified && vision.verified && embedding.verified && rerank.verified;
-    const catalog = models.catalog ?? {
-      state: allVerified ? 'VERIFIED' : 'BLOCKED',
-      reused: true,
-      errorCode: allVerified ? undefined : 'MODEL_MISSING',
-    };
-    const defaults = models.defaults ?? {
-      state: allVerified ? 'VERIFIED' : 'BLOCKED',
-      errorCode: allVerified ? undefined : 'PROBE_FAILED',
-      matches: {
-        chat: chat.verified,
-        vision: vision.verified,
-        embedding: embedding.verified,
-        rerank: rerank.verified,
-      },
-      configuredCount: [chat, vision, embedding, rerank].filter(
-        (item) => item.configured,
-      ).length,
-      verifiedCount: [chat, vision, embedding, rerank].filter(
-        (item) => item.verified,
-      ).length,
-      defaultWrites: 0,
-    };
-    effects.defaultWrites += defaults.defaultWrites;
-    steps.push(
-      step(
-        'CATALOG',
-        catalog.reused ? 'REUSE' : 'CREATE',
-        catalog.state,
-        catalog.errorCode,
-      ),
-    );
-    steps.push(purposeStep('MODEL_CHAT', chat));
-    steps.push(
-      purposeStep('MODEL_VISION', {
-        ...vision,
-        reused: share || vision.reused,
-      }),
-    );
-    steps.push(purposeStep('MODEL_EMBEDDING', embedding));
-    steps.push(purposeStep('MODEL_RERANK', rerank));
+    for (const purpose of ['chat', 'vision', 'embedding', 'rerank'] as const) {
+      const result = models[purpose];
+      const key = 'MODEL_' + purpose.toUpperCase();
+      steps.push(
+        result
+          ? purposeStep(key, result)
+          : step(key, 'BLOCK', 'UNKNOWN', 'REMOTE_UNKNOWN'),
+      );
+    }
+    const defaults = models.defaults;
+    effects.defaultWrites += defaults?.defaultWrites ?? 0;
     steps.push(
       step(
         'DEFAULTS',
-        defaults.state === 'VERIFIED' ? 'UPDATE' : 'BLOCK',
-        defaults.state,
-        defaults.errorCode,
+        defaults?.defaultWrites
+          ? 'UPDATE'
+          : defaults?.state === 'VERIFIED'
+            ? 'REUSE'
+            : 'BLOCK',
+        defaults?.state ?? 'UNKNOWN',
+        defaults ? defaults.errorCode : 'REMOTE_UNKNOWN',
+        defaults?.state === 'BLOCKED' ? 'FIX_CONFIG' : 'NONE',
       ),
     );
   }

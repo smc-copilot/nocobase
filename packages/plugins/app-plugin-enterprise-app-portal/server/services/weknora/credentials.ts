@@ -1,3 +1,4 @@
+import { WEKNORA_API_PLATFORM_KEY_ENV } from '../../config.js';
 import { portalError } from '../../errors.js';
 import type { ResolvedWeKnoraRuntime } from './runtime-config.js';
 
@@ -119,19 +120,14 @@ export function assertApprovedSourceTenantKeyRefs(
   return names;
 }
 
+/**
+ * Every WeKnora platform-key read uses WEKNORA_API_PLATFORM_KEY. Stored
+ * platformApiKeyRef and WEKNORA_PLATFORM_API_KEY_REFS do not choose the value.
+ */
 export function resolvePlatformKey(
-  runtime: ResolvedWeKnoraRuntime,
   env: Readonly<Record<string, string | undefined>>,
-  ref: string,
 ): WeKnoraResolvedPrincipal {
-  if (!runtime.platformApiKeyRefs.includes(ref)) {
-    throw portalError(
-      'FAILED_PRECONDITION',
-      'WEKNORA_CREDENTIAL_UNAVAILABLE',
-      'The platform API key reference is not approved.',
-    );
-  }
-  const token = env[ref]?.trim();
+  const token = env[WEKNORA_API_PLATFORM_KEY_ENV]?.trim();
   if (!token) {
     throw portalError(
       'FAILED_PRECONDITION',
@@ -139,7 +135,11 @@ export function resolvePlatformKey(
       'The platform API key environment variable is empty.',
     );
   }
-  return { kind: 'platformKey', ref, token };
+  return {
+    kind: 'platformKey',
+    ref: WEKNORA_API_PLATFORM_KEY_ENV,
+    token,
+  };
 }
 
 export function resolveSystemAdmin(
@@ -215,11 +215,9 @@ export type CredentialResolveResult =
     };
 
 export function tryResolvePlatformKey(
-  runtime: ResolvedWeKnoraRuntime,
   env: Readonly<Record<string, string | undefined>>,
-  ref: string,
 ): CredentialResolveResult {
-  return wrapResolve(() => resolvePlatformKey(runtime, env, ref));
+  return wrapResolve(() => resolvePlatformKey(env));
 }
 
 export function tryResolveSystemAdmin(

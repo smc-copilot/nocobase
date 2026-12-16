@@ -4,7 +4,7 @@ import {
   authorizationClientToken,
 } from '@nocobase/app-plugin-authorization/client';
 import { answerApi, renderWithApp } from '@nocobase/app-testing/client';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
@@ -118,6 +118,14 @@ describe('agent user management page', () => {
         calls.push({ method, path, json });
         if (path === 'authorization/permissions') {
           return { data: { unrestricted: true, permissions: [] } };
+        }
+        if (path === 'enterpriseAppPortal/memberResources/users') {
+          return {
+            data: {
+              [alice.id]: { weknora: 'registered', newApi: 'unregistered' },
+              [bob.id]: { weknora: 'unregistered', newApi: 'issued' },
+            },
+          };
         }
         if (path === agentGrantUsersPath()) {
           return {
@@ -268,11 +276,14 @@ describe('agent user management page', () => {
     expect(screen.getByText('octop-b')).toBeInTheDocument();
     expect(screen.queryByText('Octop Off')).not.toBeInTheDocument();
     expect(screen.getByText('Employees 2')).toBeInTheDocument();
-    for (const button of screen.getAllByRole('button', {
-      name: copy.portalAgentUsersManage,
-    })) {
-      expect(button).toBeDisabled();
-    }
+    const aliceRow = within(screen.getByRole('row', { name: /Alice/ }));
+    const bobRow = within(screen.getByRole('row', { name: /Bob/ }));
+    const knowledge = { name: copy.memberResourceKnowledge };
+    const token = { name: copy.memberResourceNewApi };
+    expect(await aliceRow.findByRole('button', knowledge)).toBeEnabled();
+    expect(aliceRow.queryByRole('button', token)).toBeNull();
+    expect(await bobRow.findByRole('button', token)).toBeEnabled();
+    expect(bobRow.queryByRole('button', knowledge)).toBeNull();
 
     const initialize = screen.getByRole('button', {
       name: copy.portalAgentUsersInitialize,

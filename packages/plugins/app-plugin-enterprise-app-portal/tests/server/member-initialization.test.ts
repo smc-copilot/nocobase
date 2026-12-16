@@ -62,6 +62,38 @@ function input(overrides: Partial<ExecuteInitInput> = {}): ExecuteInitInput {
   };
 }
 
+function configured(shared = true) {
+  const model = {
+    modelId: 'chat-id',
+    verified: true,
+    configured: true,
+    reused: false,
+  };
+  return {
+    chat: model,
+    vision: {
+      ...model,
+      modelId: shared ? model.modelId : 'vlm-id',
+      reused: shared,
+    },
+    embedding: { ...model, modelId: 'embed-id' },
+    rerank: { ...model, modelId: 'rank-id' },
+    defaults: {
+      state: 'VERIFIED' as const,
+      matches: { chat: true, vision: true, embedding: true, rerank: true },
+      configuredCount: 4,
+      verifiedCount: 4,
+      defaultWrites: 1,
+    },
+    chatVerified: true,
+    visionVerified: true,
+    embeddingVerified: true,
+    rerankVerified: true,
+    createdModels: shared ? 3 : 4,
+    sharedChatVision: shared,
+  };
+}
+
 describe('member initialization', () => {
   it('TEST-A-SYN-004 keeps owner/name unverified and issues nothing', async () => {
     const identity = resolveMemberIdentity({
@@ -160,9 +192,9 @@ describe('member initialization', () => {
     expect(result.effects.octopWrites).toBe(0);
   });
 
-  it('TEST-A-CAT-004 issues the NEW-API key while probe is off and does not call models', async () => {
+  it('TEST-A-CAT-004 configures models while inference is off', async () => {
     let issued = 0;
-    let probes = 0;
+    let configurations = 0;
     const result = await executeInitialization(input({ probeEnabled: false }), {
       createWeKnoraUser: async () => ({ state: 'VERIFIED' }),
       readSpace: async () => ({ state: 'VERIFIED', employeeIsOwner: true }),
@@ -171,19 +203,12 @@ describe('member initialization', () => {
         return { state: 'VERIFIED', remoteId: 'tok-1' };
       },
       configureModels: async () => {
-        probes += 1;
-        return {
-          chatVerified: true,
-          visionVerified: true,
-          embeddingVerified: true,
-          rerankVerified: true,
-          sharedChatVision: true,
-          createdModels: 1,
-        };
+        configurations++;
+        return configured();
       },
     });
     expect(issued).toBe(1);
-    expect(probes).toBe(0);
+    expect(configurations).toBe(1);
     expect(result.effects.issuedTokens).toBe(1);
     expect(result.effects.probeCalls).toBe(0);
     expect(result.steps.find((step) => step.stepKey === 'KEY')?.state).toBe(
@@ -191,7 +216,10 @@ describe('member initialization', () => {
     );
     expect(
       result.steps.some((step) => step.errorCode === 'PROBE_DISABLED'),
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      result.steps.find((step) => step.stepKey === 'DEFAULTS')?.state,
+    ).toBe('VERIFIED');
   });
 
   it('TEST-A-KEY-002 refuses a group that the issuer does not have', () => {
@@ -283,14 +311,7 @@ describe('member initialization', () => {
         }),
         issueSpaceKey: async () => ({ state: 'VERIFIED', remoteId: 'k1' }),
         issueModelKey: async () => ({ state: 'VERIFIED', remoteId: '9' }),
-        configureModels: async () => ({
-          chatVerified: true,
-          visionVerified: true,
-          embeddingVerified: true,
-          rerankVerified: true,
-          sharedChatVision: true,
-          createdModels: 1,
-        }),
+        configureModels: async () => configured(true),
       },
     );
     expect(result.steps.find((step) => step.stepKey === 'WK_KEY')?.state).toBe(
@@ -305,14 +326,7 @@ describe('member initialization', () => {
         createWeKnoraUser: async () => ({ state: 'VERIFIED' }),
         readSpace: async () => ({ state: 'VERIFIED', employeeIsOwner: true }),
         issueModelKey: async () => ({ state: 'VERIFIED', remoteId: '9' }),
-        configureModels: async () => ({
-          chatVerified: true,
-          visionVerified: true,
-          embeddingVerified: true,
-          rerankVerified: true,
-          sharedChatVision: true,
-          createdModels: 3,
-        }),
+        configureModels: async () => configured(true),
       },
     );
     expect(
@@ -325,7 +339,7 @@ describe('member initialization', () => {
     expect(result.status).toBe('PARTIAL');
   });
 
-  it('blocks model steps when probe is on but configureModels is not wired', async () => {
+  it('blocks model steps when configureModels is not wired', async () => {
     const result = await executeInitialization(input({ probeEnabled: true }), {
       createWeKnoraUser: async () => ({ state: 'VERIFIED' }),
       readSpace: async () => ({ state: 'VERIFIED', employeeIsOwner: true }),
@@ -359,14 +373,7 @@ describe('member initialization', () => {
         readSpace: async () => ({ state: 'VERIFIED', employeeIsOwner: true }),
         issueSpaceKey: async () => ({ state: 'VERIFIED' }),
         issueModelKey: async () => ({ state: 'VERIFIED' }),
-        configureModels: async () => ({
-          chatVerified: true,
-          visionVerified: true,
-          embeddingVerified: true,
-          rerankVerified: true,
-          sharedChatVision: false,
-          createdModels: 4,
-        }),
+        configureModels: async () => configured(false),
       },
     );
     expect(

@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
+import { WEKNORA_API_PLATFORM_KEY_ENV } from '../../server/config.js';
 import { resolveWeKnoraRuntime } from '../../server/services/weknora/runtime-config.js';
-import { assertApprovedPlatformKeyRef } from '../../server/services/weknora/credentials.js';
+import {
+  assertApprovedPlatformKeyRef,
+  resolvePlatformKey,
+} from '../../server/services/weknora/credentials.js';
 
 describe('WeKnora independent runtime config', () => {
   it('defaults to a 15s remote timeout, HTTPS, empty allowlist, and max 3 writes', () => {
@@ -42,5 +46,27 @@ describe('WeKnora independent runtime config', () => {
     expect(() =>
       assertApprovedPlatformKeyRef(runtime, 'UNRESTRICTED_ENV'),
     ).toThrowError(/not in the approved runtime list/i);
+  });
+
+  it('reads WEKNORA_API_PLATFORM_KEY and ignores other env names', () => {
+    expect(
+      resolvePlatformKey({
+        [WEKNORA_API_PLATFORM_KEY_ENV]: 'platform-fixture',
+        WEKNORA_PLATFORM_API_KEY: 'stored-ref-fixture',
+        WEKNORA_PORTAL_MODEL_KEY: 'legacy-fixture',
+        WK_PLATFORM: 'stored-ref-fixture',
+      }),
+    ).toEqual({
+      kind: 'platformKey',
+      ref: WEKNORA_API_PLATFORM_KEY_ENV,
+      token: 'platform-fixture',
+    });
+    expect(() =>
+      resolvePlatformKey({
+        WEKNORA_PLATFORM_API_KEY: 'stored-ref-fixture',
+        WK_PLATFORM: 'stored-ref-fixture',
+        WEKNORA_PORTAL_MODEL_KEY: 'legacy-fixture',
+      }),
+    ).toThrowError(/empty/i);
   });
 });

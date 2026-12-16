@@ -83,6 +83,7 @@ async function seedPortal(
 }> {
   const trace = emptyTrace();
   const vault = new Map<string, string>();
+  vault.set('sealed-space-key', 'space-key-plaintext');
   let sealCount = 0;
   const homeTenantId =
     options.homeTenantId === undefined ? HOME_TENANT : options.homeTenantId;
@@ -92,11 +93,12 @@ async function seedPortal(
     options.tokenKey === undefined ? 'sk-employee-key' : options.tokenKey;
   const canAccessAllTenants = options.canAccessAllTenants !== false;
   const listedSpaceKeys = options.spaceKeys ?? [];
-  const createdModels = new Map<
-    string,
-    { id: string; supportsVision: boolean }
-  >();
+  const createdModels = new Map<string, Record<string, unknown>>();
   let defaults: Record<string, unknown> = {
+    chat_model_id: '',
+    vlm_model_id: '',
+    embedding_model_id: '',
+    rerank_model_id: '',
     utility_model_id: 'utility-keep',
     asr_model_id: 'asr-keep',
   };
@@ -187,7 +189,20 @@ async function seedPortal(
         return json({ success: true, token: 'wk-admin-session' });
       }
       const headers = new Headers(init?.headers);
-      if (headers.get('authorization') !== 'Bearer wk-admin-session') {
+      const models =
+        url.pathname.startsWith('/api/v1/models') ||
+        url.pathname === '/api/v1/tenants/kv/default-settings';
+      if (models) {
+        if (
+          headers.get('x-api-key') !== 'platform-fixture' ||
+          headers.has('authorization') ||
+          headers.get('x-tenant-id') !== homeTenantId
+        )
+          return json({ success: false }, 403);
+      } else if (
+        headers.get('authorization') !== 'Bearer wk-admin-session' ||
+        headers.has('x-api-key')
+      ) {
         return json({ success: false }, 401);
       }
       if (url.pathname === '/api/v1/auth/me') {
@@ -232,6 +247,7 @@ async function seedPortal(
         );
       }
       if (url.pathname === '/api/v1/tenants/current') {
+        if (!canAccessAllTenants) return json({ success: false }, 403);
         if (!homeTenantId) return json({ success: false }, 404);
         return json({ success: true, data: { id: Number(homeTenantId) } });
       }
@@ -254,27 +270,30 @@ async function seedPortal(
         });
       }
       if (url.pathname === '/api/v1/models' && method === 'GET') {
-        return json({
-          success: true,
-          data: [...createdModels.entries()].map(([name, row]) => ({
-            id: row.id,
-            name,
-            type: 'KnowledgeQA',
-          })),
-        });
+        return json({ success: true, data: [...createdModels.values()] });
       }
       if (url.pathname === '/api/v1/models' && method === 'POST') {
-        const body = JSON.parse(String(init?.body ?? '{}')) as {
-          name?: string;
+        const body = JSON.parse(String(init?.body)) as {
+          parameters: Record<string, unknown>;
         };
+        if (body.parameters.api_key !== tokenKey) return json({}, 422);
+        delete body.parameters.api_key;
         const id = `model-${createdModels.size + 1}`;
-        createdModels.set(body.name ?? id, { id, supportsVision: false });
-        return json({ success: true, data: { id } }, 201);
+        createdModels.set(id, {
+          ...body,
+          id,
+          tenant_id: Number(homeTenantId),
+          is_builtin: false,
+          status: 'active',
+          description: '',
+          credentials: { api_key: { configured: true } },
+        });
+        return json({ success: true, data: createdModels.get(id) }, 201);
       }
-      if (url.pathname.startsWith('/api/v1/models/') && method === 'PUT') {
+      if (url.pathname.startsWith('/api/v1/models/') && method === 'GET') {
         return json({
           success: true,
-          data: { id: url.pathname.split('/').at(-1) },
+          data: createdModels.get(url.pathname.split('/').at(-1) ?? ''),
         });
       }
       if (url.pathname.endsWith('/default-settings') && method === 'GET') {
@@ -320,37 +339,11 @@ async function seedPortal(
           data: tokenKey ? { key: tokenKey } : {},
         });
       }
-      if (url.pathname === '/v1/models') {
-        return json({
-          data: Object.values(MODELS).map((id) => ({ id })),
-        });
-      }
-      if (url.pathname === '/v1/chat/completions') {
+      if (url.pathname.startsWith('/v1/')) {
         trace.modelProbes += 1;
-        const body = JSON.parse(String(init?.body ?? '{}')) as {
-          messages?: unknown[];
-        };
-        const first = body.messages?.[0] as { content?: unknown } | undefined;
-        const vision = Array.isArray(first?.content);
-        return json({
-          choices: [
-            {
-              message: {
-                content: vision ? 'I see an image' : 'PORTAL_OK',
-              },
-            },
-          ],
-        });
-      }
-      if (url.pathname === '/v1/embeddings') {
-        trace.modelProbes += 1;
-        return json({
-          data: [{ embedding: [0.1, 0.2] }, { embedding: [0.3, 0.4] }],
-        });
-      }
-      if (url.pathname === '/v1/rerank') {
-        trace.modelProbes += 1;
-        return json({ results: [{ index: 0, relevance_score: 0.9 }] });
+        throw new Error(
+          'Initialization must not call model inference or discovery',
+        );
       }
       return json({ success: false }, 404);
     }
@@ -371,6 +364,7 @@ async function seedPortal(
       },
       weknora: {
         apiHostAllowlist: ['wk.example.com'],
+        platformApiKeyRefs: ['WK_MODEL_PLATFORM'],
         systemAdminCredentialRefs: [
           {
             name: 'weknora-sysadmin',
@@ -406,6 +400,8 @@ async function seedPortal(
         OCTOP_ADMIN_TOKEN: 'octop-test-token',
         WEKNORA_SYSADMIN_EMAIL: 'admin@example.com',
         WEKNORA_SYSADMIN_PASSWORD: ADMIN_PASSWORD,
+        WEKNORA_API_PLATFORM_KEY: 'platform-fixture',
+        WK_MODEL_PLATFORM: 'stored-ref-fixture',
         NEW_API_BASE_URL: 'https://gateway.example.com',
         NEW_API_ACCESS_TOKEN: 'admin-token',
         NEW_API_USER_ID: '1',
@@ -463,6 +459,7 @@ async function seedPortal(
       apiBaseUrl: 'https://wk.example.com',
       managementEnabled: true,
       systemAdminCredentialRef: 'weknora-sysadmin',
+      platformApiKeyRef: 'WK_MODEL_PLATFORM',
     },
     'admin-1',
   );
@@ -531,14 +528,15 @@ describe('member initialization production wiring', () => {
     expect(run.resources?.weknoraSpace.targetTenantId).toBe(HOME_TENANT);
     expect(stepOf(run, 'KEY')?.state).toBe('VERIFIED');
     expect(stepOf(run, 'WK_KEY')?.errorCode).toBe('WAIT_OWNER');
-    expect(stepOf(run, 'CATALOG')?.errorCode).toBe('PROBE_DISABLED');
-    expect(stepOf(run, 'DEFAULTS')?.errorCode).toBe('PROBE_DISABLED');
+    expect(stepOf(run, 'CATALOG')?.state).toBe('SKIPPED');
+    expect(stepOf(run, 'DEFAULTS')?.state).toBe('VERIFIED');
     expect(trace.modelProbes).toBe(0);
     expect(run.status).toBe('PARTIAL');
     const serialized = JSON.stringify(run);
     expect(serialized).not.toContain(ADMIN_PASSWORD);
     expect(serialized).not.toContain('sk-employee-key');
     expect(serialized).not.toContain('portal-secret');
+    expect(serialized).not.toContain('platform-fixture');
     expect([...vault.values()]).toContain('sk-employee-key');
 
     const again = await harness.services.memberInit.apply({
@@ -647,7 +645,8 @@ describe('member initialization production wiring', () => {
     expect(
       run.steps.some((step) => step.errorCode === 'MODEL_EXECUTOR_UNAVAILABLE'),
     ).toBe(false);
-    expect(trace.modelProbes).toBeGreaterThan(0);
+    expect(trace.modelProbes).toBe(0);
+    expect(run.effects.probeCalls).toBe(0);
     expect(stepOf(run, 'MODEL_CHAT')?.state).toBe('VERIFIED');
     expect(stepOf(run, 'DEFAULTS')?.state).toBe('VERIFIED');
     expect(run.resources?.defaults.matches.chat).toBe(true);
@@ -711,6 +710,7 @@ describe('member initialization production wiring', () => {
     });
     const postsBefore = trace.newApiTokenPosts;
     const probesBefore = trace.modelProbes;
+    const defaultsBefore = trace.putDefaults;
     const createsBefore = trace.weknoraCreateUser;
     const reconciled = await harness.services.memberInit.reconcile(
       run.runId,
@@ -721,11 +721,12 @@ describe('member initialization production wiring', () => {
     expect(trace.newApiTokenPosts).toBe(postsBefore);
     expect(trace.modelProbes).toBe(probesBefore);
     expect(trace.weknoraCreateUser).toBe(createsBefore);
-    expect(trace.putDefaults).toBe(0);
+    expect(trace.putDefaults).toBe(defaultsBefore);
+    expect(stepOf(reconciled, 'DEFAULTS')?.state).toBe('VERIFIED');
     expect(stepOf(reconciled, 'WK_SPACE')?.state).toBe('VERIFIED');
   });
 
-  it('does not grant model management from system-admin without cross-tenant access', async () => {
+  it('blocks model writes when admin cannot confirm the target space', async () => {
     const { harness } = await seedPortal({
       allowModelProbe: true,
       canAccessAllTenants: false,
@@ -738,7 +739,8 @@ describe('member initialization production wiring', () => {
       mode: 'resourcesOnly',
       idemKey: randomUUID(),
     });
-    expect(stepOf(run, 'MODEL_CHAT')?.errorCode).toBe('MODEL_ROLE_DENIED');
+    expect(stepOf(run, 'WK_SPACE')?.errorCode).toBe('WK_ACCESS_DENIED');
+    expect(stepOf(run, 'MODEL_CHAT')?.errorCode).toBe('WAIT_SPACE');
     expect(stepOf(run, 'WK_USER')?.state).toBe('VERIFIED');
   });
 

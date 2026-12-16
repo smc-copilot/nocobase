@@ -511,17 +511,24 @@ export async function setDirectoryUserActive(
   return { ok: true };
 }
 
+interface TenantModelSummary {
+  id: string;
+  name: string;
+  type: string;
+  supportsVision?: boolean;
+  defaultFor?: readonly string[];
+}
+
 export async function listTenantModels(
   client: WeKnoraInitClient,
   tenantId: string,
 ): Promise<
-  | {
-      ok: true;
-      models: ReadonlyArray<{ id: string; name: string; type: string }>;
-    }
+  | { ok: true; models: readonly TenantModelSummary[] }
   | { ok: false; errorCode: string }
 > {
   const result = await client.get('/models', undefined, tenantId);
+  if (result.status === 401)
+    return { ok: false, errorCode: 'WK_PLATFORM_KEY_INVALID' };
   if (result.status === 403)
     return { ok: false, errorCode: 'WK_ACCESS_DENIED' };
   const parsed = parseModelList({
@@ -530,18 +537,35 @@ export async function listTenantModels(
     body: result.body,
   });
   if (!parsed.ok) return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
-  const models = parsed.value.items.flatMap((item) => {
+  const models: TenantModelSummary[] = [];
+  for (const item of parsed.value.items) {
     const row = asRecord(item);
     const id = readNonEmptyString(row?.id);
-    if (!id) return [];
-    return [
-      {
-        id,
-        name: readNonEmptyString(row?.name) ?? id,
-        type: readNonEmptyString(row?.type) ?? '',
-      },
-    ];
-  });
+    const type = readNonEmptyString(row?.type);
+    if (!row || !id?.trim() || !type?.trim())
+      return { ok: false, errorCode: 'REMOTE_UNKNOWN' };
+    if (
+      row.tenant_id !== undefined &&
+      row.is_builtin !== true &&
+      positiveIntegerId(row.tenant_id) !== tenantId
+    )
+      return { ok: false, errorCode: 'TARGET_MISMATCH' };
+    models.push({
+      id,
+      name: readNonEmptyString(row.name) ?? id,
+      type,
+      ...(Array.isArray(row.default_for)
+        ? {
+            defaultFor: row.default_for.filter(
+              (value): value is string => typeof value === 'string',
+            ),
+          }
+        : {}),
+      ...(asRecord(row.parameters)?.supports_vision === true
+        ? { supportsVision: true }
+        : {}),
+    });
+  }
   return { ok: true, models };
 }
 
