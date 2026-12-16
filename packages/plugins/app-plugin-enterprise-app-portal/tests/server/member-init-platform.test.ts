@@ -108,14 +108,15 @@ function fixture(options: Options = {}) {
     WEKNORA_API_HOST: 'https://wk.example.com',
     WEKNORA_API_USERNAME: 'admin@example.com',
     WEKNORA_API_PASSWORD: 'password-fixture',
-    WEKNORA_API_PLATFORM_KEY: options.missingApiPlatformKey
-      ? ''
-      : 'platform-fixture',
-    WEKNORA_PORTAL_MODEL_KEY: '',
+    WEKNORA_API_PLATFORM_KEY:
+      options.missingApiPlatformKey || options.platform === 'empty'
+        ? ''
+        : 'platform-fixture',
+    WEKNORA_PORTAL_MODEL_KEY: 'legacy-fixture',
     WEKNORA_DECOY_PLATFORM_KEY: 'decoy-fixture',
     WK_MAIL: 'admin@example.com',
     WK_PASSWORD: 'password-fixture',
-    WK_PLATFORM: options.platform === 'empty' ? '' : 'platform-fixture',
+    WK_PLATFORM: 'stored-ref-fixture',
     WEKNORA_SPACE_KEY_TTL_DAYS: '30',
     NEW_API_MODEL_BASE_URL: 'https://gateway.example.com/v1',
     NEW_API_MODEL_CHAT: 'chat-1',
@@ -340,7 +341,7 @@ describe('Portal admin and platform credential separation', () => {
       });
       expect(run.status).toBe('PARTIAL');
       expect(JSON.stringify(f.runs)).not.toMatch(
-        /platform-fixture|admin-fixture|employee-fixture|password-fixture/u,
+        /platform-fixture|stored-ref-fixture|legacy-fixture|admin-fixture|employee-fixture|password-fixture/u,
       );
       for (const req of f.requests) {
         if (req.host === 'gateway.example.com') {
@@ -367,7 +368,7 @@ describe('Portal admin and platform credential separation', () => {
       expect(f.requests.some((r) => r.path.includes('/debug'))).toBe(false);
     },
   );
-  it.each(['empty', 'unapproved', 'invalid', 'denied', 'timeout'] as const)(
+  it.each(['empty', 'invalid', 'denied', 'timeout'] as const)(
     'does not fall back to JWT on %s platform access',
     async (platform) => {
       const f = fixture({ platform });
@@ -384,14 +385,20 @@ describe('Portal admin and platform credential separation', () => {
       );
       expect(run.effects.modelWrites).toBe(0);
       const requests = f.requests.filter((r) => isConfig(r.path));
-      expect(requests.length).toBe(
-        ['empty', 'unapproved'].includes(platform) ? 0 : 1,
-      );
+      expect(requests.length).toBe(platform === 'empty' ? 0 : 1);
       expect(
         requests.every(
           (r) => r.platform === 'platform-fixture' && !r.authorization,
         ),
       ).toBe(true);
+      expect(
+        f.requests.some(
+          (r) =>
+            r.platform === 'stored-ref-fixture' ||
+            r.platform === 'legacy-fixture' ||
+            r.platform === 'decoy-fixture',
+        ),
+      ).toBe(false);
     },
   );
   it('keeps env-only onboarding and reads WEKNORA_API_PLATFORM_KEY', async () => {
@@ -418,6 +425,39 @@ describe('Portal admin and platform credential separation', () => {
       'platform-fixture',
     );
     expect(f.requests.some((r) => r.platform === 'decoy-fixture')).toBe(false);
+  });
+  it('reads WEKNORA_API_PLATFORM_KEY when WEKNORA_PLATFORM_API_KEY_REFS is empty', async () => {
+    const f = fixture({ platform: 'unapproved' });
+    const run = await f.run();
+    expect(run.resources?.defaults.state).toBe('VERIFIED');
+    expect(f.requests.find((r) => r.path.endsWith('/models'))?.platform).toBe(
+      'platform-fixture',
+    );
+  });
+  it('reads WEKNORA_API_PLATFORM_KEY even when the stored ref names another approved variable', async () => {
+    const f = fixture();
+    const run = await f.run();
+    expect(run.resources?.defaults.state).toBe('VERIFIED');
+    const config = f.requests.filter((r) => isConfig(r.path));
+    expect(config.length).toBeGreaterThan(0);
+    expect(config.every((r) => r.platform === 'platform-fixture')).toBe(true);
+    expect(
+      f.requests.some(
+        (r) =>
+          r.platform === 'stored-ref-fixture' ||
+          r.platform === 'legacy-fixture' ||
+          r.platform === 'decoy-fixture',
+      ),
+    ).toBe(false);
+  });
+  it('does not fall back to a stored ref env when WEKNORA_API_PLATFORM_KEY is empty', async () => {
+    const f = fixture({ missingApiPlatformKey: true });
+    const run = await f.run();
+    expect(run.resources?.weknoraSpace.state).toBe('VERIFIED');
+    expect(step(run, 'MODEL_CHAT')?.errorCode).toBe(
+      'WK_PLATFORM_KEY_UNAVAILABLE',
+    );
+    expect(f.requests.filter((r) => r.platform)).toHaveLength(0);
   });
   it('does not guess another env var when WEKNORA_API_PLATFORM_KEY is empty', async () => {
     const f = fixture({ envOnly: true, missingApiPlatformKey: true });

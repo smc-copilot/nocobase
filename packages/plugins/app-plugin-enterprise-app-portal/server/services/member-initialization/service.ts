@@ -45,7 +45,6 @@ import {
 import { WeKnoraInitClient } from '../weknora/init-client.js';
 import { readNonEmptyString } from '../weknora/native-contracts.js';
 import {
-  effectiveMemberInitPlatformApiKeyRef,
   tryResolveSystemAdmin,
   tryResolvePlatformKey,
   type WeKnoraResolvedPrincipal,
@@ -1267,9 +1266,8 @@ export class MemberInitializationService {
       apiBaseUrl,
       expectedVersion: 'env',
       managementEnabled: true,
-      // Env-only connections have no stored selector. Read the Portal platform
-      // key from WEKNORA_API_PLATFORM_KEY without requiring a copy under
-      // WEKNORA_PORTAL_MODEL_KEY or an extra refs-list entry.
+      // Env-only connections have no stored selector. Model APIs still read
+      // WEKNORA_API_PLATFORM_KEY directly and ignore this field.
       platformApiKeyRef: WEKNORA_API_PLATFORM_KEY_ENV,
       systemAdminCredentialRef: principal.ref,
       tenantOperatorCredentialRefs: [],
@@ -1350,15 +1348,8 @@ export class MemberInitializationService {
   }
 
   private modelClient(instance: WeKnoraInstanceRecord, tenantId: string) {
-    const ref = effectiveMemberInitPlatformApiKeyRef(
-      instance.platformApiKeyRef,
-    );
     if (positiveIntegerId(tenantId) !== tenantId) return undefined;
-    const resolved = tryResolvePlatformKey(
-      this.weknora.runtime(),
-      this.env(),
-      ref,
-    );
+    const resolved = tryResolvePlatformKey(this.env());
     if (!resolved.ok || resolved.principal.kind !== 'platformKey')
       return undefined;
     return this.initClient(instance, resolved.principal, tenantId);
@@ -1404,9 +1395,7 @@ export class MemberInitializationService {
               principal.kind === 'platformKey' &&
               (!targetTenantId ||
                 request.tenantId !== targetTenantId ||
-                effectiveMemberInitPlatformApiKeyRef(
-                  (current ?? instance).platformApiKeyRef,
-                ) !== principal.ref ||
+                principal.ref !== WEKNORA_API_PLATFORM_KEY_ENV ||
                 !isModelRequest(request))
             ) {
               throw portalError(

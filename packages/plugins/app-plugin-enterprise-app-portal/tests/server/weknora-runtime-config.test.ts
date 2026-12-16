@@ -1,13 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  LEGACY_WEKNORA_PORTAL_MODEL_KEY_ENV,
-  WEKNORA_API_PLATFORM_KEY_ENV,
-} from '../../server/config.js';
+import { WEKNORA_API_PLATFORM_KEY_ENV } from '../../server/config.js';
 import { resolveWeKnoraRuntime } from '../../server/services/weknora/runtime-config.js';
 import {
   assertApprovedPlatformKeyRef,
-  effectiveMemberInitPlatformApiKeyRef,
   resolvePlatformKey,
 } from '../../server/services/weknora/credentials.js';
 
@@ -52,45 +48,25 @@ describe('WeKnora independent runtime config', () => {
     ).toThrowError(/not in the approved runtime list/i);
   });
 
-  it('maps empty and legacy member-init refs to WEKNORA_API_PLATFORM_KEY', () => {
-    expect(effectiveMemberInitPlatformApiKeyRef(null)).toBe(
-      WEKNORA_API_PLATFORM_KEY_ENV,
-    );
-    expect(effectiveMemberInitPlatformApiKeyRef('')).toBe(
-      WEKNORA_API_PLATFORM_KEY_ENV,
-    );
+  it('reads WEKNORA_API_PLATFORM_KEY and ignores other env names', () => {
     expect(
-      effectiveMemberInitPlatformApiKeyRef(LEGACY_WEKNORA_PORTAL_MODEL_KEY_ENV),
-    ).toBe(WEKNORA_API_PLATFORM_KEY_ENV);
-    expect(effectiveMemberInitPlatformApiKeyRef('WK_PLATFORM')).toBe(
-      'WK_PLATFORM',
-    );
-  });
-
-  it('reads WEKNORA_API_PLATFORM_KEY even when the approved refs list is empty', () => {
-    const runtime = resolveWeKnoraRuntime({
-      weknora: { platformApiKeyRefs: [] },
-    });
-    expect(
-      resolvePlatformKey(
-        runtime,
-        {
-          [WEKNORA_API_PLATFORM_KEY_ENV]: 'platform-fixture',
-          WEKNORA_PORTAL_MODEL_KEY: 'legacy-fixture',
-        },
-        WEKNORA_API_PLATFORM_KEY_ENV,
-      ),
+      resolvePlatformKey({
+        [WEKNORA_API_PLATFORM_KEY_ENV]: 'platform-fixture',
+        WEKNORA_PLATFORM_API_KEY: 'stored-ref-fixture',
+        WEKNORA_PORTAL_MODEL_KEY: 'legacy-fixture',
+        WK_PLATFORM: 'stored-ref-fixture',
+      }),
     ).toEqual({
       kind: 'platformKey',
       ref: WEKNORA_API_PLATFORM_KEY_ENV,
       token: 'platform-fixture',
     });
     expect(() =>
-      resolvePlatformKey(
-        runtime,
-        { WK_PLATFORM: 'other-fixture' },
-        'WK_PLATFORM',
-      ),
-    ).toThrowError(/not approved/i);
+      resolvePlatformKey({
+        WEKNORA_PLATFORM_API_KEY: 'stored-ref-fixture',
+        WK_PLATFORM: 'stored-ref-fixture',
+        WEKNORA_PORTAL_MODEL_KEY: 'legacy-fixture',
+      }),
+    ).toThrowError(/empty/i);
   });
 });

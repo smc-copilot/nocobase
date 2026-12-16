@@ -69,13 +69,11 @@ export const WEKNORA_REMOTE_TIMEOUT_MS_ENV = 'WEKNORA_REMOTE_TIMEOUT_MS';
 /** Max concurrent remote write tasks per instance (clamped 1–3). */
 export const WEKNORA_MAX_WRITE_TASKS_ENV =
   'WEKNORA_MAX_WRITE_TASKS_PER_INSTANCE';
-/** Comma-separated approved platform API key environment variable names. */
+/** Comma-separated names the instance settings dropdown may save as platformApiKeyRef. Saving a name here does not change which env supplies the platform key. */
 export const WEKNORA_PLATFORM_API_KEY_REFS_ENV =
   'WEKNORA_PLATFORM_API_KEY_REFS';
-/** Portal server env that holds the WeKnora platform API key for employee model configuration. */
+/** Portal server env that holds the WeKnora platform API key. Lookup never uses another name. */
 export const WEKNORA_API_PLATFORM_KEY_ENV = 'WEKNORA_API_PLATFORM_KEY';
-/** Former env-only alias. Member-init still maps this stored ref to WEKNORA_API_PLATFORM_KEY. */
-export const LEGACY_WEKNORA_PORTAL_MODEL_KEY_ENV = 'WEKNORA_PORTAL_MODEL_KEY';
 
 export const DEFAULT_WEKNORA_REMOTE_TIMEOUT_MS = 15_000;
 export const MIN_WEKNORA_REMOTE_TIMEOUT_MS = 3_000;

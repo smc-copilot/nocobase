@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 
-import { WEKNORA_EXPECTED_VERSION } from '../../config.js';
+import {
+  WEKNORA_API_PLATFORM_KEY_ENV,
+  WEKNORA_EXPECTED_VERSION,
+} from '../../config.js';
 import type { EnterpriseAppPortalConfig } from '../../config.js';
 import { portalError } from '../../errors.js';
 import type { AccessAuditLog } from '../access-audit.js';
@@ -797,8 +800,8 @@ export class WeKnoraInstanceService {
       timeout,
       clientOptions,
     );
-    const platform = resolveAvailability(instance.platformApiKeyRef, (ref) =>
-      tryResolvePlatformKey(runtime, env, ref),
+    const platform = resolveAvailability(WEKNORA_API_PLATFORM_KEY_ENV, () =>
+      tryResolvePlatformKey(env),
     );
     const systemAdmin = resolveAvailability(
       instance.systemAdminCredentialRef,
@@ -913,17 +916,28 @@ export class WeKnoraInstanceService {
       );
     }
     if (request.credentialRef && request.credentialRef !== 'anonymous') {
-      const refs = [
-        current.platformApiKeyRef,
-        current.systemAdminCredentialRef,
-        ...current.tenantOperatorCredentialRefs,
-      ];
-      if (!refs.includes(request.credentialRef)) {
-        throw portalError(
-          'FAILED_PRECONDITION',
-          'WEKNORA_CREDENTIAL_REF_NOT_ALLOWED',
-          'The credential reference is no longer approved for this instance.',
-        );
+      if (request.principalKind === 'platformKey') {
+        // Stored platformApiKeyRef is a settings dropdown name only; it
+        // does not choose which env supplies the platform key.
+        if (request.credentialRef !== WEKNORA_API_PLATFORM_KEY_ENV) {
+          throw portalError(
+            'FAILED_PRECONDITION',
+            'WEKNORA_CREDENTIAL_REF_NOT_ALLOWED',
+            'The platform API key is read only from WEKNORA_API_PLATFORM_KEY.',
+          );
+        }
+      } else {
+        const refs = [
+          current.systemAdminCredentialRef,
+          ...current.tenantOperatorCredentialRefs,
+        ];
+        if (!refs.includes(request.credentialRef)) {
+          throw portalError(
+            'FAILED_PRECONDITION',
+            'WEKNORA_CREDENTIAL_REF_NOT_ALLOWED',
+            'The credential reference is no longer approved for this instance.',
+          );
+        }
       }
     }
     if (request.tenantId && request.principalKind === 'tenantOperator') {
@@ -1295,14 +1309,8 @@ export class WeKnoraInstanceService {
     const env = this.env();
     const runtime = this.runtime();
     try {
-      if (instance.platformApiKeyRef) {
-        const resolved = tryResolvePlatformKey(
-          runtime,
-          env,
-          instance.platformApiKeyRef,
-        );
-        if (resolved.ok) secrets.push(...secretValuesOf(resolved.principal));
-      }
+      const platform = tryResolvePlatformKey(env);
+      if (platform.ok) secrets.push(...secretValuesOf(platform.principal));
       if (instance.systemAdminCredentialRef) {
         const resolved = tryResolveSystemAdmin(
           runtime,
@@ -1329,14 +1337,8 @@ export class WeKnoraInstanceService {
     const env = this.env();
     const runtime = this.runtime();
     try {
-      if (instance.platformApiKeyRef) {
-        const resolved = tryResolvePlatformKey(
-          runtime,
-          env,
-          instance.platformApiKeyRef,
-        );
-        if (resolved.ok) secrets.push(...secretValuesOf(resolved.principal));
-      }
+      const platform = tryResolvePlatformKey(env);
+      if (platform.ok) secrets.push(...secretValuesOf(platform.principal));
       if (instance.systemAdminCredentialRef) {
         const resolved = tryResolveSystemAdmin(
           runtime,
