@@ -234,7 +234,8 @@ export async function executeInitialization(
     steps.push(step('WK_KEY', 'BLOCK', 'BLOCKED', code, 'RESOLVE_IDENTITY'));
   } else if (
     input.boundUserName &&
-    input.boundUserName !== input.identity.employeeNo
+    input.boundUserName.trim().toLowerCase() !==
+      input.identity.employeeNo.trim().toLowerCase()
   ) {
     steps.push(
       step('WK_USER', 'BLOCK', 'BLOCKED', 'USER_CONFLICT', 'RESOLVE_IDENTITY'),

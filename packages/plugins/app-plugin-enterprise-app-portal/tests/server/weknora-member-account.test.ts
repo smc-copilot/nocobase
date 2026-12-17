@@ -41,16 +41,20 @@ async function loggedIn(fetchImpl: typeof fetch): Promise<WeKnoraInitClient> {
 }
 
 describe('WeKnora account adoption', () => {
-  it('logs in, finds the existing employee, and does not create', async () => {
+  it('creates first, then adopts the existing user by email', async () => {
     const calls: string[] = [];
     const fetchImpl = (async (url, init) => {
       const target = String(url);
-      calls.push(target);
+      calls.push(`${init?.method ?? 'GET'} ${target}`);
       if (target.includes('/auth/login')) {
         return json(200, { success: true, token: 'wk-token' });
       }
-      const headers = init?.headers as Record<string, string> | undefined;
-      expect(headers?.authorization).toBe('Bearer wk-token');
+      if (target.includes('/users/create')) {
+        expect((init?.headers as Record<string, string>).authorization).toBe(
+          'Bearer wk-token',
+        );
+        return json(409, { success: false, message: 'email exists' });
+      }
       return json(200, {
         success: true,
         data: {
@@ -67,15 +71,51 @@ describe('WeKnora account adoption', () => {
       });
     }) as typeof fetch;
     const result = await createWeKnoraAccount(await loggedIn(fetchImpl), {
-      employeeNo: 'SMC-SZ-HR21007',
+      employeeNo: 'smc-sz-hr21007',
       email: 'wangdonghui@smartcore-cloud.com',
     });
-    expect(calls.some((call) => call.includes('/users/create'))).toBe(false);
+    expect(calls.some((call) => call.includes('/users/create'))).toBe(true);
     expect(result).toEqual({
       state: 'VERIFIED',
       reused: true,
+      posted: true,
       remoteId: 'u1',
       homeTenantId: '9',
+    });
+  });
+
+  it('adopts by email when the WeKnora username is not the Casdoor login name', async () => {
+    const fetchImpl = (async (url) => {
+      if (String(url).includes('/auth/login')) {
+        return json(200, { success: true, token: 'wk-token' });
+      }
+      if (String(url).includes('/users/create')) {
+        return json(200, { success: false, message: 'user already exists' });
+      }
+      return json(200, {
+        success: true,
+        data: {
+          items: [
+            {
+              id: 'u-hr21079',
+              username: 'legacy-login',
+              email: 'employee@smartcore-cloud.com',
+              tenant_id: '10020',
+            },
+          ],
+          has_more: false,
+        },
+      });
+    }) as typeof fetch;
+    const result = await createWeKnoraAccount(await loggedIn(fetchImpl), {
+      employeeNo: 'smc-sz-hr21079',
+      email: 'employee@smartcore-cloud.com',
+    });
+    expect(result).toMatchObject({
+      state: 'VERIFIED',
+      reused: true,
+      remoteId: 'u-hr21079',
+      homeTenantId: '10020',
     });
   });
 

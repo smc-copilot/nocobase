@@ -57,8 +57,10 @@ export async function readManagementIdentity(
 }
 
 /**
- * Creates or reuses the employee WeKnora account and returns native user.id
- * and tenant_id. Never invents a user id from the employee number.
+ * Creates the WeKnora user when Portal has no binding. Email is the unique
+ * key: if create reports that the user already exists, look the account up
+ * by email and persist that native id locally. The employee number is only
+ * the username sent on create.
  */
 export async function createWeKnoraAccount(
   client: WeKnoraInitClient,
@@ -73,54 +75,57 @@ export async function createWeKnoraAccount(
   if (input.boundUserId) {
     const bound = await findUserById(client, input.boundUserId);
     if (bound.state === 'VERIFIED') {
-      if (bound.username !== username || bound.email !== email) {
+      if (bound.email !== email) {
         return { state: 'BLOCKED', errorCode: 'USER_CONFLICT' };
       }
-      return {
-        state: 'VERIFIED',
-        reused: true,
-        remoteId: bound.id,
-        ...(bound.homeTenantId ? { homeTenantId: bound.homeTenantId } : {}),
-      };
+      return verifiedUser(bound, true);
     }
     if (bound.state !== 'absent') return bound;
   }
-  const existing = await findUserByEmployeeNo(client, username, email);
-  if (!isAbsent(existing)) return existing;
   const created = await client.post('/system/admin/users/create', {
     username,
     email,
   });
-  if (created.status === 409) {
+  const body = asRecord(created.body);
+  const alreadyThere = created.status === 409 || body?.success === false;
+  if (!alreadyThere && (created.status === 201 || created.status === 200)) {
+    const createdUser = firstUser([created.body, body?.data]);
+    if (createdUser?.id && createdUser.email === email) {
+      return verifiedUser(createdUser, false, true);
+    }
+  }
+  if (created.status === 403) {
+    return { posted: true, state: 'BLOCKED', errorCode: 'WK_CREATE_DENIED' };
+  }
+  if (created.status === 0 || created.status >= 500) {
+    return { posted: true, state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
+  }
+  const lookup = await findUserByEmail(client, email);
+  if (!isAbsent(lookup)) {
+    return { ...lookup, posted: true, reused: alreadyThere || lookup.reused };
+  }
+  if (alreadyThere) {
     return { posted: true, state: 'BLOCKED', errorCode: 'USER_CONFLICT' };
   }
   if (created.status !== 201 && created.status !== 200) {
-    if (created.status === 403) {
-      return { posted: true, state: 'BLOCKED', errorCode: 'WK_CREATE_DENIED' };
-    }
-    if (created.status === 0 || created.status >= 500) {
-      return { posted: true, state: 'UNKNOWN', errorCode: 'REMOTE_UNKNOWN' };
-    }
     return { posted: true, state: 'FAILED', errorCode: 'WK_CREATE_DENIED' };
   }
-  const user = firstUser([created.body, asRecord(created.body)?.data]);
-  if (!user?.id) {
-    const lookup = await findUserByEmployeeNo(client, username, email);
-    if (!isAbsent(lookup)) {
-      return { ...lookup, posted: true, reused: false };
-    }
-    return {
-      posted: true,
-      state: 'BLOCKED',
-      errorCode: 'IDENTITY_UNVERIFIED',
-    };
-  }
-  if (user.username !== username || user.email !== email) {
-    return { posted: true, state: 'BLOCKED', errorCode: 'USER_CONFLICT' };
-  }
+  return {
+    posted: true,
+    state: 'BLOCKED',
+    errorCode: 'IDENTITY_UNVERIFIED',
+  };
+}
+
+function verifiedUser(
+  user: WeKnoraDirectoryUser,
+  reused: boolean,
+  posted = false,
+): RemoteResult {
   if (user.disabled) {
     return {
-      posted: true,
+      posted,
+      reused,
       state: 'BLOCKED',
       errorCode: 'USER_DISABLED',
       remoteId: user.id,
@@ -128,8 +133,8 @@ export async function createWeKnoraAccount(
   }
   return {
     state: 'VERIFIED',
-    reused: false,
-    posted: true,
+    reused,
+    posted,
     remoteId: user.id,
     ...(user.homeTenantId ? { homeTenantId: user.homeTenantId } : {}),
   };
@@ -288,40 +293,18 @@ async function findUserById(
   return { ...match, state: 'VERIFIED' };
 }
 
-async function findUserByEmployeeNo(
+async function findUserByEmail(
   client: WeKnoraInitClient,
-  employeeNo: string,
   email: string,
 ): Promise<RemoteResult | { status: 'absent' }> {
   const listed = await listDirectory(client);
   if (listed.state !== 'ok') return listed;
-  const matches = listed.users.filter((user) => user.username === employeeNo);
+  const matches = listed.users.filter((user) => user.email === email);
   if (matches.length > 1)
     return { state: 'BLOCKED', errorCode: 'USER_CONFLICT' };
   const match = matches[0];
-  if (!match) {
-    const emailMatches = listed.users.filter((user) => user.email === email);
-    if (emailMatches.length > 0) {
-      return { state: 'BLOCKED', errorCode: 'USER_CONFLICT' };
-    }
-    return { status: 'absent' };
-  }
-  if (match.email !== email) {
-    return { state: 'BLOCKED', errorCode: 'USER_CONFLICT' };
-  }
-  if (match.disabled) {
-    return {
-      state: 'BLOCKED',
-      errorCode: 'USER_DISABLED',
-      remoteId: match.id,
-    };
-  }
-  return {
-    state: 'VERIFIED',
-    reused: true,
-    remoteId: match.id,
-    ...(match.homeTenantId ? { homeTenantId: match.homeTenantId } : {}),
-  };
+  if (!match) return { status: 'absent' };
+  return verifiedUser(match, true);
 }
 
 async function listDirectory(

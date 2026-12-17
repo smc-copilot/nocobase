@@ -233,6 +233,9 @@ async function seedPortal(
       }
       if (url.pathname.endsWith('/users/create')) {
         trace.weknoraCreateUser += 1;
+        if (weknoraUserPresent) {
+          return json({ success: false, message: 'email exists' }, 409);
+        }
         return json(
           {
             success: true,
@@ -515,7 +518,7 @@ describe('member initialization production wiring', () => {
     expect(trace.octopWrites).toBe(0);
     expect(trace.weknoraSearch).toBe(0);
     expect(trace.weknoraCreateTenant).toBe(0);
-    expect(trace.weknoraCreateUser).toBe(0);
+    expect(trace.weknoraCreateUser).toBe(1);
     expect(run.effects.octopWrites).toBe(0);
     expect(run.memberId).toMatch(/^[0-9a-f-]{36}$/u);
     expect(run.memberId).not.toBe('casdoor-uid-alice');
