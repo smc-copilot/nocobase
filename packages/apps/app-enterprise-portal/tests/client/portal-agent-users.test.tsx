@@ -238,6 +238,15 @@ describe('agent user management page', () => {
             },
           };
         }
+        if (method === 'POST' && path.endsWith('/newApi/issue')) {
+          return {
+            data: {
+              runId: 'run-1',
+              status: 'PARTIAL',
+              steps: [{ stepKey: 'KEY', state: 'VERIFIED' }],
+            },
+          };
+        }
         if (method === 'POST' && path.endsWith('/grants')) {
           return {
             data: {
@@ -280,10 +289,30 @@ describe('agent user management page', () => {
     const bobRow = within(screen.getByRole('row', { name: /Bob/ }));
     const knowledge = { name: copy.memberResourceKnowledge };
     const token = { name: copy.memberResourceNewApi };
+    const createModel = { name: copy.memberResourceCreateNewApi };
     expect(await aliceRow.findByRole('button', knowledge)).toBeEnabled();
     expect(aliceRow.queryByRole('button', token)).toBeNull();
+    expect(await aliceRow.findByRole('button', createModel)).toBeEnabled();
     expect(await bobRow.findByRole('button', token)).toBeEnabled();
     expect(bobRow.queryByRole('button', knowledge)).toBeNull();
+    expect(bobRow.queryByRole('button', createModel)).toBeNull();
+
+    await user.click(await aliceRow.findByRole('button', createModel));
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (call) =>
+            call.method === 'POST' &&
+            call.path ===
+              'enterpriseAppPortal/memberResources/users/org/alice/newApi/issue',
+        ),
+      ).toBe(true),
+    );
+    expect(
+      calls.find(
+        (call) => call.method === 'POST' && call.path.endsWith('/newApi/issue'),
+      )?.json,
+    ).toEqual({ appCode: 'octop-a' });
 
     const initialize = screen.getByRole('button', {
       name: copy.portalAgentUsersInitialize,

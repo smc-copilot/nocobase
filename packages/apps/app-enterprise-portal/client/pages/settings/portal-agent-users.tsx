@@ -1,7 +1,7 @@
-import { useApiClient, useToaster } from '@nocobase/app-client';
+import { createUuid, useApiClient, useToaster } from '@nocobase/app-client';
 import { useCan } from '@nocobase/app-plugin-authorization/client';
 import { useTranslation } from '@nocobase/i18n/client';
-import { useMemo, useState, type ReactElement } from 'react';
+import { useMemo, useRef, useState, type ReactElement } from 'react';
 
 import { PageContainer } from '#components/page-container';
 import { PageHeader } from '#components/page-header';
@@ -33,6 +33,7 @@ import {
   TableHeader,
   TableRow,
 } from '#components/ui/table';
+import { announceDataChange } from '#hooks/use-data-changes';
 import { ChevronDownIcon } from 'lucide-react';
 import { SettingsError, SettingsLoading } from './shared.js';
 import { useSettingsData } from './hooks.js';
@@ -64,10 +65,19 @@ import {
   formatGroupLabel,
   readAgentGrantUsers,
   uniqueDepartments,
+  type AgentGrantUser,
 } from './portal-agent-users-model.js';
+import {
+  newApiKeyVerified,
+  onlySpaceKeyPending,
+  type ResourceRunResult,
+} from './member-resources/feedback.js';
 import { ResourceReadNotice } from './member-resources/read-notice.js';
 import { NewApiResourceDialog } from './member-resources/new-api-dialog.js';
-import { memberUsersPath } from './member-resources/paths.js';
+import {
+  memberNewApiIssuePath,
+  memberUsersPath,
+} from './member-resources/paths.js';
 import { WeKnoraResourceDialog } from './member-resources/weknora-dialog.js';
 
 const MEMBER_RESOURCES = {
@@ -113,6 +123,9 @@ export default function PortalAgentUsersPage(): ReactElement {
     ...MEMBER_RESOURCES,
     action: 'execute',
   }).can;
+  const canIssueNewApi = canChangeResourceStatus;
+  const issueLocksRef = useRef(new Set<string>());
+  const [issuingUserId, setIssuingUserId] = useState('');
 
   const [syncFilter, setSyncFilter] = useState<EmployeeSyncFilter>('all');
   const [appFilter, setAppFilter] = useState(AGENT_GRANT_FILTER_ALL);
@@ -167,6 +180,50 @@ export default function PortalAgentUsersPage(): ReactElement {
   );
 
   usePolledAgentGrantOperation(operation, setOperation);
+
+  const resourceFlagsReady =
+    canPreviewResources &&
+    !flags.loading &&
+    !flags.error &&
+    flags.data?.data !== undefined;
+
+  async function issueNewApi(employee: AgentGrantUser): Promise<void> {
+    if (!canIssueNewApi || employee.disabled) return;
+    if (issueLocksRef.current.has(employee.id)) return;
+    issueLocksRef.current.add(employee.id);
+    setIssuingUserId(employee.id);
+    try {
+      const response = await api.request<{ data?: ResourceRunResult }>({
+        method: 'POST',
+        path: memberNewApiIssuePath(employee.id),
+        headers: { 'idempotency-key': createUuid() },
+        json: { appCode: employee.appCode },
+      });
+      announceDataChange({ scopes: ['memberResources/users'] });
+      flags.reload();
+      const status = response.data?.status;
+      const succeeded =
+        status === 'SUCCEEDED' || newApiKeyVerified(response.data);
+      toaster.show({
+        type: succeeded ? 'success' : 'warning',
+        title: succeeded
+          ? `${t('settings.portalAgentGrantsFillDone')} (${status ?? 'VERIFIED'})`
+          : onlySpaceKeyPending(response.data)
+            ? t('settings.portalAgentGrantsOwnerPending')
+            : status
+              ? `${t('settings.portalAgentGrantsFillIncomplete')} (${status})`
+              : t('settings.portalAgentGrantsFillIncomplete'),
+      });
+    } catch (error) {
+      toaster.show({
+        type: 'error',
+        title: errorMessage(error, t('settings.portalAgentGrantsFillFailed')),
+      });
+    } finally {
+      issueLocksRef.current.delete(employee.id);
+      setIssuingUserId((current) => (current === employee.id ? '' : current));
+    }
+  }
 
   const instanceItems = useMemo(
     () => [
@@ -414,7 +471,7 @@ export default function PortalAgentUsersPage(): ReactElement {
                 <TableHead>
                   {t('settings.portalAgentUsersColumnExperts')}
                 </TableHead>
-                <TableHead className='w-24'>
+                <TableHead className='w-40'>
                   {t('settings.portalAgentUsersColumnActions')}
                 </TableHead>
               </TableRow>
@@ -472,7 +529,7 @@ export default function PortalAgentUsersPage(): ReactElement {
                     </TableCell>
                     <TableCell>
                       <div className='flex flex-wrap gap-1'>
-                        {canPreviewResources &&
+                        {resourceFlagsReady &&
                         resourceFlags[employee.id]?.weknora === 'registered' ? (
                           <Button
                             type='button'
@@ -486,7 +543,7 @@ export default function PortalAgentUsersPage(): ReactElement {
                             {t('settings.memberResourceKnowledge')}
                           </Button>
                         ) : null}
-                        {canPreviewResources &&
+                        {resourceFlagsReady &&
                         resourceFlags[employee.id]?.newApi === 'issued' ? (
                           <Button
                             type='button'
@@ -498,6 +555,23 @@ export default function PortalAgentUsersPage(): ReactElement {
                             }}
                           >
                             {t('settings.memberResourceNewApi')}
+                          </Button>
+                        ) : null}
+                        {resourceFlagsReady &&
+                        canIssueNewApi &&
+                        !employee.disabled &&
+                        resourceFlags[employee.id]?.newApi !== 'issued' ? (
+                          <Button
+                            type='button'
+                            variant='outline'
+                            size='sm'
+                            disabled={issuingUserId === employee.id}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void issueNewApi(employee);
+                            }}
+                          >
+                            {t('settings.memberResourceCreateNewApi')}
                           </Button>
                         ) : null}
                       </div>

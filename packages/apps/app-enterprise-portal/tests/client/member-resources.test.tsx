@@ -8,7 +8,10 @@ import packageMetadata from '../../package.json' with { type: 'json' };
 import enUS from '../../client/locales/en-US.js';
 import { WeKnoraResourceDialog } from '../../client/pages/settings/member-resources/weknora-dialog.js';
 import { NewApiResourceDialog } from '../../client/pages/settings/member-resources/new-api-dialog.js';
-import { onlySpaceKeyPending } from '../../client/pages/settings/member-resources/feedback.js';
+import {
+  newApiKeyVerified,
+  onlySpaceKeyPending,
+} from '../../client/pages/settings/member-resources/feedback.js';
 
 const copy = enUS.settings;
 const app = {
@@ -233,5 +236,20 @@ describe('employee resource dialogs', () => {
       }),
     ).toBe(false);
     expect(onlySpaceKeyPending({ status: 'PARTIAL' })).toBe(false);
+  });
+
+  it('treats KEY VERIFIED as a successful NEW-API issue even when the run is PARTIAL', () => {
+    expect(
+      newApiKeyVerified({
+        status: 'PARTIAL',
+        steps: [{ stepKey: 'KEY', state: 'VERIFIED' }],
+      }),
+    ).toBe(true);
+    expect(
+      newApiKeyVerified({
+        status: 'BLOCKED',
+        steps: [{ stepKey: 'KEY', state: 'BLOCKED' }],
+      }),
+    ).toBe(false);
   });
 });

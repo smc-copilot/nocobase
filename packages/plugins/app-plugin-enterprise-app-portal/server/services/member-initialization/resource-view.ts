@@ -3,6 +3,7 @@ export const MEMBER_RESOURCE_ROUTES = [
   '/memberResources/users/:owner/:name/weknora',
   '/memberResources/users/:owner/:name/weknora/status',
   '/memberResources/users/:owner/:name/newApi',
+  '/memberResources/users/:owner/:name/newApi/issue',
 ] as const;
 
 export type ModelSlot = 'chat' | 'vision' | 'embedding' | 'rerank';

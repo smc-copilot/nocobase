@@ -348,6 +348,7 @@ const enUS = {
     portalAgentUsersManage: 'Manage',
     memberResourceKnowledge: 'Knowledge base',
     memberResourceNewApi: 'Model settings',
+    memberResourceCreateNewApi: 'Create model',
     memberResourceWeKnoraTitle: 'WeKnora knowledge base',
     memberResourceNewApiTitle: 'NEW-API model settings',
     memberResourceSpaceId: 'Space ID',

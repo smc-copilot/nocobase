@@ -20,6 +20,9 @@ describe('employee resource views', () => {
       expect(route.includes('appCode')).toBe(false);
       expect(route.includes('applications')).toBe(false);
     }
+    expect(MEMBER_RESOURCE_ROUTES).toContain(
+      '/memberResources/users/:owner/:name/newApi/issue',
+    );
   });
 
   it('masks a token without returning the original secret', () => {

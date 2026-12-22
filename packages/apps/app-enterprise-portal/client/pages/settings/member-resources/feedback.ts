@@ -40,3 +40,11 @@ export function onlySpaceKeyPending(run?: ResourceRunResult): boolean {
   }
   return pending && expected.size === 0;
 }
+
+export function newApiKeyVerified(run?: ResourceRunResult): boolean {
+  return Boolean(
+    run?.steps?.some(
+      (step) => step.stepKey === 'KEY' && step.state === 'VERIFIED',
+    ),
+  );
+}

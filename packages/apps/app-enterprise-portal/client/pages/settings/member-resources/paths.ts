@@ -8,3 +8,7 @@ export function memberUserPath(casdoorUserId: string, suffix: string): string {
   const name = encodeURIComponent(casdoorUserId.slice(slash + 1));
   return `enterpriseAppPortal/memberResources/users/${owner}/${name}/${suffix}`;
 }
+
+export function memberNewApiIssuePath(casdoorUserId: string): string {
+  return memberUserPath(casdoorUserId, 'newApi/issue');
+}

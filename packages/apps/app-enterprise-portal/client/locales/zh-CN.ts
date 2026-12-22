@@ -328,6 +328,7 @@ const zhCN: AppResource = {
     portalAgentUsersManage: '管理',
     memberResourceKnowledge: '知识库',
     memberResourceNewApi: '模型配置',
+    memberResourceCreateNewApi: '创建模型',
     memberResourceWeKnoraTitle: 'WeKnora 知识库',
     memberResourceNewApiTitle: 'NEW-API 模型配置',
     memberResourceSpaceId: '空间 ID',

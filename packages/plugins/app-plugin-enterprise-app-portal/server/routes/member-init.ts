@@ -428,4 +428,49 @@ export function registerMemberInitRoutes(
       return context.json({ data });
     },
   );
+
+  router.post(
+    MEMBER_RESOURCE_ROUTES[4],
+    execute,
+    describeRoute({
+      tags,
+      summary: 'Issue one employee NEW-API token',
+      operationId: 'enterpriseAppPortalIssueUserNewApi',
+      ...cliRoute(false),
+      description:
+        'Requires memberResources.execute and Idempotency-Key. Reuses resourcesOnly initialization for the NEW-API KEY step. Does not write Octop.',
+      responses: {
+        202: dataResponse(z.object({ runId: z.string() })),
+        ...apiErrorResponses,
+      },
+    }),
+    apiValidator('param', UserParam),
+    apiValidator(
+      'json',
+      z.strictObject({
+        appCode: z.string().min(1).max(128),
+      }),
+    ),
+    async (context) => {
+      const idemKey = context.req.header('idempotency-key');
+      if (!idemKey || !z.string().uuid().safeParse(idemKey).success) {
+        throw portalError(
+          'INVALID_ARGUMENT',
+          'INVALID_INPUT',
+          'Idempotency-Key must be a UUID.',
+          undefined,
+          400,
+        );
+      }
+      const { owner, name } = context.req.valid('param');
+      const data = await options.services().memberInit.apply({
+        actorId: options.identityOf(context).userId,
+        appCode: context.req.valid('json').appCode,
+        casdoorUserId: locatorOf(owner, name),
+        mode: 'resourcesOnly',
+        idemKey,
+      });
+      return context.json({ data }, 202);
+    },
+  );
 }
