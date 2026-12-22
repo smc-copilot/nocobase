@@ -41,10 +41,21 @@ export function onlySpaceKeyPending(run?: ResourceRunResult): boolean {
   return pending && expected.size === 0;
 }
 
-export function newApiKeyVerified(run?: ResourceRunResult): boolean {
-  return Boolean(
-    run?.steps?.some(
-      (step) => step.stepKey === 'KEY' && step.state === 'VERIFIED',
-    ),
+export interface NewApiIssueReceipt {
+  readonly state: 'VERIFIED';
+  readonly action: 'CREATE' | 'REUSE';
+  readonly gatewayId: string;
+}
+
+export function isNewApiIssueReceipt(
+  value: unknown,
+): value is NewApiIssueReceipt {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  return (
+    record.state === 'VERIFIED' &&
+    (record.action === 'CREATE' || record.action === 'REUSE') &&
+    typeof record.gatewayId === 'string' &&
+    record.gatewayId.length > 0
   );
 }

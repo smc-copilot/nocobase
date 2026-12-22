@@ -349,6 +349,12 @@ const enUS = {
     memberResourceKnowledge: 'Knowledge base',
     memberResourceNewApi: 'Model settings',
     memberResourceCreateNewApi: 'Create model',
+    memberResourceKeyCreated: 'Model key created',
+    memberResourceKeyReused: 'Existing model key reused',
+    memberResourceKeyPending: 'Model status is unconfirmed. Refresh to check.',
+    memberResourceKeyConfigFailed:
+      'Unable to issue the model key. Check the NEW-API configuration.',
+    memberResourceKeyBusy: 'This employee model key is already being issued',
     memberResourceWeKnoraTitle: 'WeKnora knowledge base',
     memberResourceNewApiTitle: 'NEW-API model settings',
     memberResourceSpaceId: 'Space ID',

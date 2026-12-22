@@ -1,4 +1,9 @@
-import { createUuid, useApiClient, useToaster } from '@nocobase/app-client';
+import {
+  ApiClientError,
+  createUuid,
+  useApiClient,
+  useToaster,
+} from '@nocobase/app-client';
 import { useCan } from '@nocobase/app-plugin-authorization/client';
 import { useTranslation } from '@nocobase/i18n/client';
 import { useMemo, useRef, useState, type ReactElement } from 'react';
@@ -65,13 +70,8 @@ import {
   formatGroupLabel,
   readAgentGrantUsers,
   uniqueDepartments,
-  type AgentGrantUser,
 } from './portal-agent-users-model.js';
-import {
-  newApiKeyVerified,
-  onlySpaceKeyPending,
-  type ResourceRunResult,
-} from './member-resources/feedback.js';
+import { isNewApiIssueReceipt } from './member-resources/feedback.js';
 import { ResourceReadNotice } from './member-resources/read-notice.js';
 import { NewApiResourceDialog } from './member-resources/new-api-dialog.js';
 import {
@@ -125,6 +125,7 @@ export default function PortalAgentUsersPage(): ReactElement {
   }).can;
   const canIssueNewApi = canChangeResourceStatus;
   const issueLocksRef = useRef(new Set<string>());
+  const pendingIssueKeysRef = useRef(new Map<string, string>());
   const [issuingUserId, setIssuingUserId] = useState('');
 
   const [syncFilter, setSyncFilter] = useState<EmployeeSyncFilter>('all');
@@ -187,41 +188,65 @@ export default function PortalAgentUsersPage(): ReactElement {
     !flags.error &&
     flags.data?.data !== undefined;
 
-  async function issueNewApi(employee: AgentGrantUser): Promise<void> {
-    if (!canIssueNewApi || employee.disabled) return;
-    if (issueLocksRef.current.has(employee.id)) return;
-    issueLocksRef.current.add(employee.id);
-    setIssuingUserId(employee.id);
+  async function issueNewApi(casdoorUserId: string): Promise<void> {
+    if (!canIssueNewApi) return;
+    if (issueLocksRef.current.has(casdoorUserId)) return;
+    issueLocksRef.current.add(casdoorUserId);
+    setIssuingUserId(casdoorUserId);
+    const idemKey =
+      pendingIssueKeysRef.current.get(casdoorUserId) ?? createUuid();
+    pendingIssueKeysRef.current.set(casdoorUserId, idemKey);
     try {
-      const response = await api.request<{ data?: ResourceRunResult }>({
+      const response = await api.request<{ data?: unknown }>({
         method: 'POST',
-        path: memberNewApiIssuePath(employee.id),
-        headers: { 'idempotency-key': createUuid() },
-        json: { appCode: employee.appCode },
+        path: memberNewApiIssuePath(casdoorUserId),
+        headers: { 'idempotency-key': idemKey },
+        json: {},
       });
       announceDataChange({ scopes: ['memberResources/users'] });
-      flags.reload();
-      const status = response.data?.status;
-      const succeeded =
-        status === 'SUCCEEDED' || newApiKeyVerified(response.data);
+      if (!isNewApiIssueReceipt(response.data)) {
+        toaster.show({
+          type: 'warning',
+          title: t('settings.memberResourceKeyPending'),
+        });
+        return;
+      }
+      pendingIssueKeysRef.current.delete(casdoorUserId);
       toaster.show({
-        type: succeeded ? 'success' : 'warning',
-        title: succeeded
-          ? `${t('settings.portalAgentGrantsFillDone')} (${status ?? 'VERIFIED'})`
-          : onlySpaceKeyPending(response.data)
-            ? t('settings.portalAgentGrantsOwnerPending')
-            : status
-              ? `${t('settings.portalAgentGrantsFillIncomplete')} (${status})`
-              : t('settings.portalAgentGrantsFillIncomplete'),
+        type: 'success',
+        title:
+          response.data.action === 'REUSE'
+            ? t('settings.memberResourceKeyReused')
+            : t('settings.memberResourceKeyCreated'),
       });
     } catch (error) {
+      const reason = error instanceof ApiClientError ? error.reason : undefined;
+      const unknown =
+        error instanceof ApiClientError &&
+        (error.status === 503 ||
+          reason === 'REMOTE_UNKNOWN' ||
+          reason === 'SECRET_UNAVAILABLE' ||
+          reason === 'KEY_PERSIST_UNCONFIRMED');
+      if (!unknown) pendingIssueKeysRef.current.delete(casdoorUserId);
+      if (unknown) {
+        announceDataChange({ scopes: ['memberResources/users'] });
+      }
       toaster.show({
-        type: 'error',
-        title: errorMessage(error, t('settings.portalAgentGrantsFillFailed')),
+        type: unknown ? 'warning' : 'error',
+        title: unknown
+          ? t('settings.memberResourceKeyPending')
+          : reason === 'RESOURCE_BUSY' || reason === 'IDEMPOTENCY_CONFLICT'
+            ? t('settings.memberResourceKeyBusy')
+            : reason === 'CONFIG_MISSING' ||
+                reason === 'MODEL_MISSING' ||
+                reason === 'ISSUE_POLICY_BLOCKED' ||
+                reason === 'GROUP_MISSING'
+              ? t('settings.memberResourceKeyConfigFailed')
+              : errorMessage(error, t('settings.portalAgentGrantsFillFailed')),
       });
     } finally {
-      issueLocksRef.current.delete(employee.id);
-      setIssuingUserId((current) => (current === employee.id ? '' : current));
+      issueLocksRef.current.delete(casdoorUserId);
+      setIssuingUserId((current) => (current === casdoorUserId ? '' : current));
     }
   }
 
@@ -559,7 +584,6 @@ export default function PortalAgentUsersPage(): ReactElement {
                         ) : null}
                         {resourceFlagsReady &&
                         canIssueNewApi &&
-                        !employee.disabled &&
                         resourceFlags[employee.id]?.newApi !== 'issued' ? (
                           <Button
                             type='button'
@@ -568,7 +592,7 @@ export default function PortalAgentUsersPage(): ReactElement {
                             disabled={issuingUserId === employee.id}
                             onClick={(event) => {
                               event.stopPropagation();
-                              void issueNewApi(employee);
+                              void issueNewApi(employee.id);
                             }}
                           >
                             {t('settings.memberResourceCreateNewApi')}

@@ -26,6 +26,7 @@ import { RouteTicketService } from './route-ticket.js';
 import { RouteTicketStore } from './route-ticket-store.js';
 import { UserPreferenceService } from './user-preferences.js';
 import { MemberInitializationService } from './member-initialization/service.js';
+import { MemberKeyIssueService } from './new-api/member-key-issue.js';
 import type { SealSecret, UnsealSecret } from './new-api/token-client.js';
 import { WeKnoraInstanceService } from './weknora/instance-service.js';
 import { WeKnoraInstanceStore } from './weknora/instance-store.js';
@@ -46,6 +47,7 @@ export interface EnterprisePortalServices {
   readonly routeTickets: RouteTicketService;
   readonly weknora: WeKnoraInstanceService;
   readonly memberInit: MemberInitializationService;
+  readonly newApiKeys: MemberKeyIssueService;
 }
 
 export function createEnterprisePortalServices(
@@ -207,6 +209,16 @@ export function createEnterprisePortalServices(
     options.seal,
     options.unseal,
   );
+  const newApiKeys = new MemberKeyIssueService(
+    database,
+    config,
+    env,
+    (locator) => grants.findUser(locator),
+    fetchImpl,
+    options.seal,
+    options.unseal,
+    audit,
+  );
   return {
     catalog,
     access,
@@ -223,5 +235,6 @@ export function createEnterprisePortalServices(
     routeTickets,
     weknora,
     memberInit,
+    newApiKeys,
   };
 }

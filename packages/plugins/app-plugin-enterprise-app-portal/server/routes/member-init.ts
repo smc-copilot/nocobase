@@ -438,39 +438,37 @@ export function registerMemberInitRoutes(
       operationId: 'enterpriseAppPortalIssueUserNewApi',
       ...cliRoute(false),
       description:
-        'Requires memberResources.execute and Idempotency-Key. Reuses resourcesOnly initialization for the NEW-API KEY step. Does not write Octop.',
+        'Requires memberResources.execute and a UUID Idempotency-Key. Issues or reuses one NEW-API token for the path user. Does not write Octop, WeKnora, or initialization runs.',
       responses: {
-        202: dataResponse(z.object({ runId: z.string() })),
+        200: dataResponse(
+          z.object({
+            state: z.literal('VERIFIED'),
+            action: z.enum(['CREATE', 'REUSE']),
+            gatewayId: z.string(),
+          }),
+        ),
         ...apiErrorResponses,
       },
     }),
     apiValidator('param', UserParam),
     apiValidator(
-      'json',
-      z.strictObject({
-        appCode: z.string().min(1).max(128),
+      'header',
+      z.object({
+        'idempotency-key': z.string().uuid(),
       }),
     ),
+    apiValidator('json', z.strictObject({})),
     async (context) => {
-      const idemKey = context.req.header('idempotency-key');
-      if (!idemKey || !z.string().uuid().safeParse(idemKey).success) {
-        throw portalError(
-          'INVALID_ARGUMENT',
-          'INVALID_INPUT',
-          'Idempotency-Key must be a UUID.',
-          undefined,
-          400,
-        );
-      }
       const { owner, name } = context.req.valid('param');
-      const data = await options.services().memberInit.apply({
+      const outcome = await options.services().newApiKeys.issue({
         actorId: options.identityOf(context).userId,
-        appCode: context.req.valid('json').appCode,
-        casdoorUserId: locatorOf(owner, name),
-        mode: 'resourcesOnly',
-        idemKey,
+        locator: locatorOf(owner, name),
+        idemKey: context.req.valid('header')['idempotency-key'],
       });
-      return context.json({ data }, 202);
+      if (outcome.replayed) {
+        context.header('Idempotency-Replayed', 'true');
+      }
+      return context.json({ data: outcome.result });
     },
   );
 }

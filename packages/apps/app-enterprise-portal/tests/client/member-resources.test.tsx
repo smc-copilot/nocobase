@@ -9,7 +9,7 @@ import enUS from '../../client/locales/en-US.js';
 import { WeKnoraResourceDialog } from '../../client/pages/settings/member-resources/weknora-dialog.js';
 import { NewApiResourceDialog } from '../../client/pages/settings/member-resources/new-api-dialog.js';
 import {
-  newApiKeyVerified,
+  isNewApiIssueReceipt,
   onlySpaceKeyPending,
 } from '../../client/pages/settings/member-resources/feedback.js';
 
@@ -238,17 +238,18 @@ describe('employee resource dialogs', () => {
     expect(onlySpaceKeyPending({ status: 'PARTIAL' })).toBe(false);
   });
 
-  it('treats KEY VERIFIED as a successful NEW-API issue even when the run is PARTIAL', () => {
+  it('accepts only the independent NEW-API issue receipt', () => {
     expect(
-      newApiKeyVerified({
-        status: 'PARTIAL',
-        steps: [{ stepKey: 'KEY', state: 'VERIFIED' }],
+      isNewApiIssueReceipt({
+        state: 'VERIFIED',
+        action: 'CREATE',
+        gatewayId: 'new-api',
       }),
     ).toBe(true);
     expect(
-      newApiKeyVerified({
-        status: 'BLOCKED',
-        steps: [{ stepKey: 'KEY', state: 'BLOCKED' }],
+      isNewApiIssueReceipt({
+        status: 'PARTIAL',
+        steps: [{ stepKey: 'KEY', state: 'VERIFIED' }],
       }),
     ).toBe(false);
   });

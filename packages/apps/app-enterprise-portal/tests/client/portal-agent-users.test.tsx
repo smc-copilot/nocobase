@@ -111,6 +111,7 @@ describe('agent user management page', () => {
   it('lists aggregated rows, filters them, and submits the shared install body', async () => {
     const user = userEvent.setup();
     const calls: { method: string; path: string; json?: unknown }[] = [];
+    let aliceIssued = false;
     await renderWithApp(<PortalAgentUsersPage />, {
       namespace: packageMetadata.name,
       namespaces: { [packageMetadata.name]: enUS },
@@ -122,7 +123,10 @@ describe('agent user management page', () => {
         if (path === 'enterpriseAppPortal/memberResources/users') {
           return {
             data: {
-              [alice.id]: { weknora: 'registered', newApi: 'unregistered' },
+              [alice.id]: {
+                weknora: 'registered',
+                newApi: aliceIssued ? 'issued' : 'unregistered',
+              },
               [bob.id]: { weknora: 'unregistered', newApi: 'issued' },
             },
           };
@@ -239,11 +243,12 @@ describe('agent user management page', () => {
           };
         }
         if (method === 'POST' && path.endsWith('/newApi/issue')) {
+          aliceIssued = true;
           return {
             data: {
-              runId: 'run-1',
-              status: 'PARTIAL',
-              steps: [{ stepKey: 'KEY', state: 'VERIFIED' }],
+              state: 'VERIFIED',
+              action: 'CREATE',
+              gatewayId: 'new-api',
             },
           };
         }
@@ -312,7 +317,11 @@ describe('agent user management page', () => {
       calls.find(
         (call) => call.method === 'POST' && call.path.endsWith('/newApi/issue'),
       )?.json,
-    ).toEqual({ appCode: 'octop-a' });
+    ).toEqual({});
+    await waitFor(() =>
+      expect(aliceRow.getByRole('button', token)).toBeEnabled(),
+    );
+    expect(aliceRow.queryByRole('button', createModel)).toBeNull();
 
     const initialize = screen.getByRole('button', {
       name: copy.portalAgentUsersInitialize,
