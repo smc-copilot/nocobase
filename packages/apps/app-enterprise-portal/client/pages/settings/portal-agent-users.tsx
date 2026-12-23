@@ -79,6 +79,11 @@ import {
   memberUsersPath,
 } from './member-resources/paths.js';
 import { WeKnoraResourceDialog } from './member-resources/weknora-dialog.js';
+import { WeKnoraGatewayDialog } from './member-resources/weknora-gateway-dialog.js';
+import {
+  weknoraGatewayEntryLabel,
+  type WeKnoraGatewaySummary,
+} from './member-resources/gateway-identity.js';
 
 const MEMBER_RESOURCES = {
   resource: { type: 'settings', id: 'enterpriseAppPortal.memberResources' },
@@ -136,7 +141,15 @@ export default function PortalAgentUsersPage(): ReactElement {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [operation, setOperation] = useState<AgentGrantOperation>();
   const flags = useSettingsData<{
-    data?: Record<string, { weknora?: string; newApi?: string }>;
+    data?: Record<
+      string,
+      {
+        weknora?: string;
+        newApi?: string;
+        weknoraGateway?: WeKnoraGatewaySummary;
+      }
+    >;
+    meta?: { gatewayConfigured?: boolean };
   }>(memberUsersPath(), {
     active: canPreviewResources,
     scopes: ['memberResources/users'],
@@ -144,6 +157,7 @@ export default function PortalAgentUsersPage(): ReactElement {
   const resourceFlags =
     flags.loading || flags.error ? {} : (flags.data?.data ?? {});
   const [weknoraUserId, setWeknoraUserId] = useState('');
+  const [gatewayUserId, setGatewayUserId] = useState('');
   const [newApiUserId, setNewApiUserId] = useState('');
 
   const usersQuery = useSettingsData<{ data: readonly unknown[] }>(
@@ -554,6 +568,22 @@ export default function PortalAgentUsersPage(): ReactElement {
                     </TableCell>
                     <TableCell>
                       <div className='flex flex-wrap gap-1'>
+                        {resourceFlagsReady ? (
+                          <Button
+                            type='button'
+                            variant='outline'
+                            size='sm'
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setGatewayUserId(employee.id);
+                            }}
+                          >
+                            {weknoraGatewayEntryLabel(
+                              resourceFlags[employee.id]?.weknoraGateway,
+                              t,
+                            )}
+                          </Button>
+                        ) : null}
                         {resourceFlagsReady &&
                         resourceFlags[employee.id]?.weknora === 'registered' ? (
                           <Button
@@ -565,7 +595,7 @@ export default function PortalAgentUsersPage(): ReactElement {
                               setWeknoraUserId(employee.id);
                             }}
                           >
-                            {t('settings.memberResourceKnowledge')}
+                            {t('settings.memberResourceNativeKnowledge')}
                           </Button>
                         ) : null}
                         {resourceFlagsReady &&
@@ -628,6 +658,20 @@ export default function PortalAgentUsersPage(): ReactElement {
           }}
         />
       ) : null}
+      <WeKnoraGatewayDialog
+        open={canPreviewResources && gatewayUserId !== ''}
+        casdoorUserId={gatewayUserId}
+        displayName={
+          users.find((row) => row.id === gatewayUserId)?.displayName ?? ''
+        }
+        summary={resourceFlags[gatewayUserId]?.weknoraGateway}
+        hasToken={resourceFlags[gatewayUserId]?.newApi === 'issued'}
+        configured={flags.data?.meta?.gatewayConfigured === true}
+        canExecute={canChangeResourceStatus}
+        onOpenChange={(open) => {
+          if (!open) setGatewayUserId('');
+        }}
+      />
       <WeKnoraResourceDialog
         open={canPreviewResources && weknoraUserId !== ''}
         casdoorUserId={weknoraUserId}

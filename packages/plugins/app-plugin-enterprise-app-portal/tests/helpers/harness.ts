@@ -45,6 +45,10 @@ export async function createPortalHarness(
       plaintext: string,
     ) => string | { sealed: string; keyVersion: number };
     readonly unseal?: (sealed: string) => string;
+    readonly sealBusinessKey?: (
+      plaintext: string,
+    ) => string | { sealed: string; keyVersion: number };
+    readonly unsealBusinessKey?: (sealed: string) => string;
   } = {},
 ): Promise<PortalHarness> {
   const testDatabase = await createTestDatabase();
@@ -67,6 +71,8 @@ export async function createPortalHarness(
       env: options.env ?? {},
       seal: options.seal,
       unseal: options.unseal,
+      sealBusinessKey: options.sealBusinessKey,
+      unsealBusinessKey: options.unsealBusinessKey,
     },
   );
   return {

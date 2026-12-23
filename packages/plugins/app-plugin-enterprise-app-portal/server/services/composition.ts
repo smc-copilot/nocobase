@@ -27,6 +27,7 @@ import { RouteTicketStore } from './route-ticket-store.js';
 import { UserPreferenceService } from './user-preferences.js';
 import { MemberInitializationService } from './member-initialization/service.js';
 import { MemberKeyIssueService } from './new-api/member-key-issue.js';
+import { WeKnoraGatewayMemberService } from './weknora-gateway/member-service.js';
 import type { SealSecret, UnsealSecret } from './new-api/token-client.js';
 import { WeKnoraInstanceService } from './weknora/instance-service.js';
 import { WeKnoraInstanceStore } from './weknora/instance-store.js';
@@ -48,6 +49,7 @@ export interface EnterprisePortalServices {
   readonly weknora: WeKnoraInstanceService;
   readonly memberInit: MemberInitializationService;
   readonly newApiKeys: MemberKeyIssueService;
+  readonly weknoraGateway: WeKnoraGatewayMemberService;
 }
 
 export function createEnterprisePortalServices(
@@ -60,6 +62,8 @@ export function createEnterprisePortalServices(
     readonly env?: Readonly<Record<string, string | undefined>>;
     readonly seal?: SealSecret;
     readonly unseal?: UnsealSecret;
+    readonly sealBusinessKey?: SealSecret;
+    readonly unsealBusinessKey?: UnsealSecret;
   } = {},
 ): EnterprisePortalServices {
   const audit = new AccessAuditLog(database);
@@ -219,6 +223,17 @@ export function createEnterprisePortalServices(
     options.unseal,
     audit,
   );
+  const weknoraGateway = new WeKnoraGatewayMemberService(
+    database,
+    config,
+    env,
+    (locator) => grants.findUser(locator),
+    fetchImpl,
+    options.sealBusinessKey ?? options.seal,
+    options.unsealBusinessKey ?? options.unseal,
+    audit,
+    options.unseal,
+  );
   return {
     catalog,
     access,
@@ -236,5 +251,6 @@ export function createEnterprisePortalServices(
     weknora,
     memberInit,
     newApiKeys,
+    weknoraGateway,
   };
 }

@@ -325,7 +325,20 @@ export function registerMemberInitRoutes(
     }),
     async (context) => {
       const data = await options.services().memberInit.listUserResourceFlags();
-      return context.json({ data });
+      const gateway = options.services().weknoraGateway;
+      const summaries = await gateway.listSummaries();
+      const merged: Record<string, unknown> = { ...data };
+      for (const [locator, summary] of Object.entries(summaries)) {
+        const current =
+          merged[locator] && typeof merged[locator] === 'object'
+            ? (merged[locator] as Record<string, unknown>)
+            : { weknora: 'unregistered', newApi: 'unregistered' };
+        merged[locator] = { ...current, weknoraGateway: summary };
+      }
+      return context.json({
+        data: merged,
+        meta: { gatewayConfigured: gateway.configured() },
+      });
     },
   );
 
@@ -468,6 +481,82 @@ export function registerMemberInitRoutes(
       if (outcome.replayed) {
         context.header('Idempotency-Replayed', 'true');
       }
+      return context.json({ data: outcome.result });
+    },
+  );
+
+  router.post(
+    MEMBER_RESOURCE_ROUTES[5],
+    execute,
+    describeRoute({
+      tags,
+      summary: 'Ensure one employee WeKnora gateway user',
+      operationId: 'enterpriseAppPortalEnsureUserWeKnoraGateway',
+      ...cliRoute(false),
+      description:
+        'Requires memberResources.execute and a UUID Idempotency-Key. Creates or reuses the gateway user and stores the business key. Does not configure models.',
+      responses: {
+        200: dataResponse(z.object({}).passthrough()),
+        ...apiErrorResponses,
+      },
+    }),
+    apiValidator('param', UserParam),
+    apiValidator(
+      'header',
+      z.object({
+        'idempotency-key': z.string().uuid(),
+      }),
+    ),
+    apiValidator('json', z.strictObject({})),
+    async (context) => {
+      const { owner, name } = context.req.valid('param');
+      const outcome = await options.services().weknoraGateway.ensure({
+        actorId: options.identityOf(context).userId,
+        locator: locatorOf(owner, name),
+        idemKey: context.req.valid('header')['idempotency-key'],
+      });
+      if (outcome.replayed) {
+        context.header('Idempotency-Replayed', 'true');
+      }
+      context.header('Cache-Control', 'no-store');
+      return context.json({ data: outcome.result });
+    },
+  );
+
+  router.post(
+    MEMBER_RESOURCE_ROUTES[6],
+    execute,
+    describeRoute({
+      tags,
+      summary: 'Configure one employee WeKnora gateway models',
+      operationId: 'enterpriseAppPortalConfigureUserWeKnoraGatewayModels',
+      ...cliRoute(false),
+      description:
+        'Requires memberResources.execute and a UUID Idempotency-Key. Sends the employee NEW-API token to the gateway. Does not issue a token.',
+      responses: {
+        200: dataResponse(z.object({}).passthrough()),
+        ...apiErrorResponses,
+      },
+    }),
+    apiValidator('param', UserParam),
+    apiValidator(
+      'header',
+      z.object({
+        'idempotency-key': z.string().uuid(),
+      }),
+    ),
+    apiValidator('json', z.strictObject({})),
+    async (context) => {
+      const { owner, name } = context.req.valid('param');
+      const outcome = await options.services().weknoraGateway.models({
+        actorId: options.identityOf(context).userId,
+        locator: locatorOf(owner, name),
+        idemKey: context.req.valid('header')['idempotency-key'],
+      });
+      if (outcome.replayed) {
+        context.header('Idempotency-Replayed', 'true');
+      }
+      context.header('Cache-Control', 'no-store');
       return context.json({ data: outcome.result });
     },
   );

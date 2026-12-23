@@ -12,6 +12,7 @@ import {
   isNewApiIssueReceipt,
   onlySpaceKeyPending,
 } from '../../client/pages/settings/member-resources/feedback.js';
+import { normalizeGatewayEmployeeNo } from '../../client/pages/settings/member-resources/gateway-identity.js';
 
 const copy = enUS.settings;
 const app = {
@@ -252,5 +253,11 @@ describe('employee resource dialogs', () => {
         steps: [{ stepKey: 'KEY', state: 'VERIFIED' }],
       }),
     ).toBe(false);
+  });
+
+  it('trims gateway employee numbers and keeps the original case', () => {
+    expect(normalizeGatewayEmployeeNo('  SMC-SZ-HR21079  ')).toBe(
+      'SMC-SZ-HR21079',
+    );
   });
 });

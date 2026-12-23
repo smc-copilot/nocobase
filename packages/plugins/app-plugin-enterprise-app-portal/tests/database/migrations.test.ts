@@ -389,3 +389,32 @@ describeMigration('enterprise_app_portal_202612150001_member_initialization', {
     await expectCollection('enterprisePortalMemberInitSteps').not.toExist();
   },
 });
+
+describeMigration(
+  'enterprise_app_portal_202612230001_weknora_gateway_bindings',
+  {
+    sources: [
+      source(
+        '@superice/app-plugin-enterprise-app-portal',
+        '../../database/migrations',
+      ),
+    ],
+    up: async ({ expectCollection }) => {
+      await expectCollection(
+        'enterprisePortalWeKnoraGatewayBindings',
+      ).toHaveField('sealedBusinessKey');
+      await expectCollection(
+        'enterprisePortalWeKnoraGatewayBindings',
+      ).toHaveField('employeeNoAtBind', {
+        type: 'string',
+        nullable: false,
+        length: 64,
+      });
+    },
+    down: async ({ expectCollection }) => {
+      await expectCollection(
+        'enterprisePortalWeKnoraGatewayBindings',
+      ).not.toExist();
+    },
+  },
+);

@@ -23,6 +23,12 @@ describe('employee resource views', () => {
     expect(MEMBER_RESOURCE_ROUTES).toContain(
       '/memberResources/users/:owner/:name/newApi/issue',
     );
+    expect(MEMBER_RESOURCE_ROUTES).toContain(
+      '/memberResources/users/:owner/:name/weknora/ensure',
+    );
+    expect(MEMBER_RESOURCE_ROUTES).toContain(
+      '/memberResources/users/:owner/:name/weknora/models',
+    );
   });
 
   it('masks a token without returning the original secret', () => {

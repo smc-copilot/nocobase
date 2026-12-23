@@ -129,6 +129,7 @@ describe('agent user management page', () => {
               },
               [bob.id]: { weknora: 'unregistered', newApi: 'issued' },
             },
+            meta: { gatewayConfigured: false },
           };
         }
         if (path === agentGrantUsersPath()) {
@@ -292,15 +293,27 @@ describe('agent user management page', () => {
     expect(screen.getByText('Employees 2')).toBeInTheDocument();
     const aliceRow = within(screen.getByRole('row', { name: /Alice/ }));
     const bobRow = within(screen.getByRole('row', { name: /Bob/ }));
-    const knowledge = { name: copy.memberResourceKnowledge };
+    const gatewayOpen = { name: copy.memberResourceGatewayOpen };
+    const knowledge = { name: copy.memberResourceNativeKnowledge };
     const token = { name: copy.memberResourceNewApi };
     const createModel = { name: copy.memberResourceCreateNewApi };
+    expect(await aliceRow.findByRole('button', gatewayOpen)).toBeEnabled();
     expect(await aliceRow.findByRole('button', knowledge)).toBeEnabled();
     expect(aliceRow.queryByRole('button', token)).toBeNull();
     expect(await aliceRow.findByRole('button', createModel)).toBeEnabled();
+    expect(await bobRow.findByRole('button', gatewayOpen)).toBeEnabled();
     expect(await bobRow.findByRole('button', token)).toBeEnabled();
     expect(bobRow.queryByRole('button', knowledge)).toBeNull();
     expect(bobRow.queryByRole('button', createModel)).toBeNull();
+
+    await user.click(await aliceRow.findByRole('button', gatewayOpen));
+    expect(
+      await screen.findByText(copy.memberResourceGatewayUnconfigured),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: copy.memberResourceGatewayEnsure }),
+    ).toBeDisabled();
+    await user.keyboard('{Escape}');
 
     await user.click(await aliceRow.findByRole('button', createModel));
     await waitFor(() =>

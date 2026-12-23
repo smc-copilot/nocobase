@@ -58,6 +58,27 @@ export class EnterprisePortalProvider extends ServiceProvider<AppPluginApplicati
               purpose: 'enterpriseAppPortal.memberModelKey',
             });
           },
+          sealBusinessKey: (plaintext) => {
+            if (!container.has(secretsServiceToken)) {
+              throw new Error('SECRET_UNAVAILABLE');
+            }
+            const secrets = container.resolve(secretsServiceToken);
+            const sealed = secrets.seal(plaintext, {
+              purpose: 'enterpriseAppPortal.weknoraBusinessKey',
+            });
+            return {
+              sealed,
+              keyVersion: secrets.inspect(sealed).version,
+            };
+          },
+          unsealBusinessKey: (sealed) => {
+            if (!container.has(secretsServiceToken)) {
+              throw new Error('SECRET_UNAVAILABLE');
+            }
+            return container.resolve(secretsServiceToken).open(sealed, {
+              purpose: 'enterpriseAppPortal.weknoraBusinessKey',
+            });
+          },
         },
       ),
     );
