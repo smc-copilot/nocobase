@@ -24,6 +24,8 @@ import {
   AgentGrantCreateInput,
   AgentGrantCreateOptionsSchema,
   AgentGrantEmployeeParam,
+  ConfigureWeKnoraMcpInput,
+  ConfigureWeKnoraMcpResultSchema,
   AgentGrantExpertItemSchema,
   AgentGrantOperationParam,
   AgentGrantOperationSchema,
@@ -291,6 +293,36 @@ export function registerAgentGrantRoutes(
           actor.userId,
         ),
       });
+    },
+  );
+
+  router.post(
+    '/agentGrants/applications/:appCode/employees/:owner/:name/configureWeKnoraMcp',
+    configure,
+    describeRoute({
+      tags,
+      summary: 'Push one employee WeKnora MCP connection to Octop',
+      operationId: 'enterpriseAppPortalConfigureWeKnoraMcp',
+      ...cliRoute(false),
+      description: `Requires \`${SETTINGS_AGENT_GRANTS}\` configure. Writes only the weknora custom MCP server for the clicked instance employee. Does not list knowledge bases or return secrets.`,
+      responses: {
+        200: dataResponse(ConfigureWeKnoraMcpResultSchema),
+        ...apiErrorResponses,
+      },
+    }),
+    apiValidator('param', AgentGrantEmployeeParam),
+    apiValidator('json', ConfigureWeKnoraMcpInput),
+    async (context) => {
+      const { appCode, owner, name } = context.req.valid('param');
+      const body = context.req.valid('json');
+      const data = await services().octopWeKnoraMcp.configure({
+        actorId: options.identityOf(context).userId,
+        appCode,
+        locator: `${owner}/${name}`,
+        expectedOctopUserId: body.expectedOctopUserId,
+      });
+      context.header('Cache-Control', 'no-store');
+      return context.json({ data });
     },
   );
 

@@ -22,6 +22,21 @@ export interface WeKnoraGatewaySummary {
   readonly confirmedAt?: string | null;
 }
 
+export function weknoraGatewayReadyToRead(input: {
+  readonly canPreview: boolean;
+  readonly resourceFlagsReady: boolean;
+  readonly configured: boolean;
+  readonly summary: WeKnoraGatewaySummary | undefined;
+}): boolean {
+  return (
+    input.canPreview &&
+    input.resourceFlagsReady &&
+    input.configured &&
+    input.summary?.businessKeyStored === true &&
+    input.summary.modelState === 'MODELS_READY'
+  );
+}
+
 export function weknoraGatewayEntryLabel(
   summary: WeKnoraGatewaySummary | undefined,
   t: (key: string) => string,

@@ -397,6 +397,34 @@ export const AgentGrantEmployeeParam: z.ZodType<{
     .regex(/^[^/]+$/u),
 });
 
+export const ConfigureWeKnoraMcpInput: z.ZodType<{
+  expectedOctopUserId?: string | null;
+}> = z.strictObject({
+  expectedOctopUserId: z.string().min(1).max(64).nullable().optional(),
+});
+
+export const ConfigureWeKnoraMcpResultSchema: z.ZodType<{
+  appCode: string;
+  appName: string;
+  locator: string;
+  octopUserId: string;
+  username: string;
+  url: string;
+  displayName: string;
+  enabled: true;
+}> = z
+  .object({
+    appCode: z.string(),
+    appName: z.string(),
+    locator: z.string(),
+    octopUserId: z.string(),
+    username: z.string(),
+    url: z.string(),
+    displayName: z.string(),
+    enabled: z.literal(true),
+  })
+  .meta({ ref: 'EnterpriseAppPortalConfigureWeKnoraMcpResult' });
+
 export const AgentGrantOperationParam: z.ZodType<{ operationId: string }> =
   z.object({
     operationId: z.string().uuid(),

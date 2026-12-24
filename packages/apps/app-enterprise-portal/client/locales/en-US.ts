@@ -348,6 +348,19 @@ const enUS = {
     portalAgentUsersManage: 'Manage',
     memberResourceKnowledge: 'Knowledge base',
     memberResourceNativeKnowledge: 'Native knowledge base',
+    memberResourceOctopMcp: 'octop-mcp',
+    memberResourceOctopMcpUnsynced:
+      'The account on this instance is not synced',
+    memberResourceOctopMcpNeedGateway:
+      'Finish WeKnora gateway setup for this employee first',
+    memberResourceOctopMcpDisabled: 'The account on this instance is disabled',
+    memberResourceOctopMcpPushing: 'Pushing…',
+    memberResourceOctopMcpPushed:
+      'Pushed to {{instance}}. The employee can select Knowledge Base in chat.',
+    memberResourceOctopMcpUnknown:
+      'The push result is unconfirmed. Check the connection on this instance first.',
+    memberResourceOctopMcpFailed:
+      'Unable to push the Octop knowledge-base connection',
     memberResourceGatewayOpen: 'Open WeKnora',
     memberResourceGatewayNeedModels: 'Knowledge · needs models',
     memberResourceGatewayNeedKey: 'Knowledge · retrieve key',

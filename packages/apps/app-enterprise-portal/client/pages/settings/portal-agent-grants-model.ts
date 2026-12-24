@@ -433,6 +433,13 @@ export function agentGrantOctopStatePath(
   return `${agentGrantEmployeePath(appCode, casdoorUserId)}/octopState`;
 }
 
+export function agentGrantConfigureWeKnoraMcpPath(
+  appCode: string,
+  casdoorUserId: string,
+): string {
+  return `${agentGrantEmployeePath(appCode, casdoorUserId)}/configureWeKnoraMcp`;
+}
+
 /** DELETE path to revoke the direct Casdoor grant for an unsynced employee. */
 export function agentGrantEmployeeRevokePath(
   appCode: string,

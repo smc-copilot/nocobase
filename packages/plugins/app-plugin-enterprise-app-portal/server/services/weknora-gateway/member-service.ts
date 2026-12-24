@@ -108,6 +108,189 @@ export class WeKnoraGatewayMemberService {
     return this.run(input, 'models');
   }
 
+  public async resolveOwnMcpConnection(locator: string): Promise<{
+    readonly url: string;
+    readonly businessKey: string;
+    readonly memberId: string;
+    readonly scope: string;
+    readonly bindingRev: number;
+    readonly bindingFence: number;
+    readonly sealedBusinessKey: string;
+  }> {
+    const settings = this.config().memberInitialization;
+    const env = this.env();
+    if (settings?.enabled !== true && env.MEMBER_INIT_ENABLED !== 'true') {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'MEMBER_INIT_DISABLED',
+        'Member initialization is disabled.',
+      );
+    }
+    const endpoint = this.mcp.endpoint();
+    if (!endpoint) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'GATEWAY_UNCONFIGURED',
+        'The WeKnora gateway MCP endpoint is not configured.',
+      );
+    }
+    const user = await this.findUser(locator);
+    if (
+      !user ||
+      user.isForbidden ||
+      user.isDeleted ||
+      `${user.owner}/${user.name}` !== locator
+    ) {
+      throw portalError(
+        'PERMISSION_DENIED',
+        'CASDOOR_USER_NOT_AUTHORIZED',
+        'The Casdoor user is missing, forbidden, or deleted.',
+      );
+    }
+    const identity = resolveMemberIdentity(user);
+    if (identity.identity !== 'VERIFIED' || !identity.subjectId) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'IDENTITY_UNVERIFIED',
+        'The directory user does not have a stable identity.',
+      );
+    }
+    const employeeNo = gatewayEmployeeNoOf(user);
+    const email = gatewayEmailOf(user.email);
+    if (!employeeNo || !email) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'IDENTITY_UNVERIFIED',
+        'The directory user is missing a usable employee number or email.',
+      );
+    }
+    const scope = this.scope();
+    if (!scope) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'GATEWAY_UNCONFIGURED',
+        'The WeKnora gateway is not configured.',
+      );
+    }
+    const member = await this.readMember(user.owner, locator);
+    if (!member) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'MEMBER_MISSING',
+        'This employee has no stored gateway member.',
+      );
+    }
+    if (member.subjectId && member.subjectId !== identity.subjectId) {
+      throw portalError(
+        'ABORTED',
+        'USER_CONFLICT',
+        'The stored member identity does not match the directory user.',
+      );
+    }
+    const binding = await this.store.load(member.id, scope);
+    if (!binding) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'BINDING_MISSING',
+        'This employee has no WeKnora gateway binding.',
+      );
+    }
+    if (
+      binding.subjectIdAtBind !== identity.subjectId ||
+      binding.employeeNoAtBind !== employeeNo ||
+      binding.emailAtBind !== email
+    ) {
+      throw portalError(
+        'ABORTED',
+        'BINDING_MISMATCH',
+        'The stored gateway binding does not match the directory user.',
+      );
+    }
+    if (binding.modelState !== 'MODELS_READY') {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'MODELS_NOT_READY',
+        'Space models are not confirmed for this employee.',
+      );
+    }
+    if (!binding.sealedBusinessKey) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'BUSINESS_KEY_MISSING',
+        'This employee has no stored business key.',
+      );
+    }
+    if (!this.unsealBusinessKey) {
+      throw portalError(
+        'UNAVAILABLE',
+        'SECRET_UNAVAILABLE',
+        'The business key could not be opened.',
+      );
+    }
+    let businessKey: string;
+    try {
+      businessKey = this.unsealBusinessKey(binding.sealedBusinessKey);
+    } catch {
+      throw portalError(
+        'UNAVAILABLE',
+        'SECRET_UNAVAILABLE',
+        'The business key could not be opened.',
+      );
+    }
+    if (!BUSINESS_KEY.test(businessKey)) {
+      throw portalError(
+        'FAILED_PRECONDITION',
+        'SECRET_UNAVAILABLE',
+        'The stored business key is not usable.',
+      );
+    }
+    return {
+      url: endpoint.toString(),
+      businessKey,
+      memberId: member.id,
+      scope,
+      bindingRev: binding.rev,
+      bindingFence: binding.fence,
+      sealedBusinessKey: binding.sealedBusinessKey,
+    };
+  }
+
+  public async assertOwnMcpBindingUnchanged(input: {
+    readonly locator: string;
+    readonly memberId: string;
+    readonly scope: string;
+    readonly bindingRev: number;
+    readonly bindingFence: number;
+    readonly sealedBusinessKey: string;
+  }): Promise<void> {
+    const user = await this.findUser(input.locator);
+    if (!user) {
+      throw portalError(
+        'ABORTED',
+        'BINDING_CHANGED',
+        'The employee gateway binding changed during the push.',
+      );
+    }
+    const latestMember = await this.readMember(user.owner, input.locator);
+    const latest = latestMember
+      ? await this.store.load(latestMember.id, input.scope)
+      : null;
+    if (
+      !latestMember ||
+      latestMember.id !== input.memberId ||
+      !latest ||
+      latest.rev !== input.bindingRev ||
+      latest.fence !== input.bindingFence ||
+      latest.sealedBusinessKey !== input.sealedBusinessKey
+    ) {
+      throw portalError(
+        'ABORTED',
+        'BINDING_CHANGED',
+        'The employee gateway binding changed during the push.',
+      );
+    }
+  }
+
   public async listOwnKnowledgeBases(input: {
     readonly actorId: string;
     readonly locator: string;

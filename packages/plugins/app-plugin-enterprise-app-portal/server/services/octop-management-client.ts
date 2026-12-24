@@ -113,7 +113,7 @@ export interface OctopExpertInstallResult {
 }
 
 interface RequestHints {
-  readonly method: 'GET' | 'POST';
+  readonly method: 'GET' | 'POST' | 'PUT';
   readonly path: string;
   readonly query?: Readonly<Record<string, string | undefined>>;
   readonly json?: unknown;
@@ -335,6 +335,56 @@ export class OctopManagementClient {
     };
   }
 
+  public async upsertWeKnoraMcp(input: {
+    readonly asUsername: string;
+    readonly url: string;
+    readonly token: string;
+  }): Promise<{
+    readonly url: string;
+    readonly displayName: string;
+    readonly enabled: boolean;
+  }> {
+    const asUsername = input.asUsername.trim();
+    if (!asUsername) {
+      throw octopError(
+        'INVALID_ARGUMENT',
+        'OCTOP_WEKNORA_MCP_REJECTED',
+        'as_username requires a non-empty Octop username.',
+      );
+    }
+    const payload = await this.request({
+      method: 'PUT',
+      path: '/api/connectors/custom-mcp/servers/weknora',
+      query: { as_username: asUsername },
+      json: {
+        url: input.url,
+        token: input.token,
+        display_name: '知识库',
+        enabled: true,
+      },
+      mutation: true,
+      failureReason: 'OCTOP_WEKNORA_MCP_REJECTED',
+    });
+    const servers = asRecord(asRecord(payload)?.servers);
+    const spec = asRecord(servers?.weknora);
+    const url = typeof spec?.url === 'string' ? spec.url : '';
+    const displayName =
+      typeof spec?.display_name === 'string' ? spec.display_name : '';
+    if (
+      !spec ||
+      url !== input.url ||
+      displayName !== '知识库' ||
+      spec.enabled !== true
+    ) {
+      throw octopError(
+        'UNAVAILABLE',
+        'OCTOP_WEKNORA_MCP_OUTCOME_UNKNOWN',
+        'Octop did not confirm the WeKnora MCP connection. The outcome is unknown and was not retried.',
+      );
+    }
+    return { url, displayName, enabled: true };
+  }
+
   public async login(username: string, password: string): Promise<string> {
     const payload = await this.request({
       method: 'POST',
@@ -416,32 +466,16 @@ export class OctopManagementClient {
   }
 
   private transportError(hints: RequestHints, error: unknown): Error {
-    const expertMutation = hints.mutation && isExpertInstallPath(hints.path);
+    const unknown = mutationUnknown(hints);
     if (isTimeout(error)) {
       return octopError(
         'UNAVAILABLE',
-        hints.mutation
-          ? expertMutation
-            ? 'OCTOP_EXPERT_INSTALL_OUTCOME_UNKNOWN'
-            : 'OCTOP_USER_CREATE_OUTCOME_UNKNOWN'
-          : 'OCTOP_API_TIMEOUT',
-        hints.mutation
-          ? expertMutation
-            ? 'The Octop expert install timed out. The outcome is unknown and was not retried.'
-            : 'The Octop create request timed out. The outcome is unknown and was not retried.'
-          : 'The Octop API request timed out.',
+        hints.mutation ? unknown.reason : 'OCTOP_API_TIMEOUT',
+        hints.mutation ? unknown.timeout : 'The Octop API request timed out.',
       );
     }
     if (hints.mutation) {
-      return octopError(
-        'UNAVAILABLE',
-        expertMutation
-          ? 'OCTOP_EXPERT_INSTALL_OUTCOME_UNKNOWN'
-          : 'OCTOP_USER_CREATE_OUTCOME_UNKNOWN',
-        expertMutation
-          ? 'The Octop expert install failed before a response. The outcome is unknown and was not retried.'
-          : 'The Octop create request failed before a response. The outcome is unknown and was not retried.',
-      );
+      return octopError('UNAVAILABLE', unknown.reason, unknown.failed);
     }
     return octopError(
       'UNAVAILABLE',
@@ -457,16 +491,8 @@ export class OctopManagementClient {
   ): Error {
     const code = readOctopCode(payload);
     if (hints.mutation && (status === 408 || status === 504)) {
-      const expertMutation = isExpertInstallPath(hints.path);
-      return octopError(
-        'UNAVAILABLE',
-        expertMutation
-          ? 'OCTOP_EXPERT_INSTALL_OUTCOME_UNKNOWN'
-          : 'OCTOP_USER_CREATE_OUTCOME_UNKNOWN',
-        expertMutation
-          ? 'The Octop expert install timed out. The outcome is unknown and was not retried.'
-          : 'The Octop create request timed out. The outcome is unknown and was not retried.',
-      );
+      const unknown = mutationUnknown(hints);
+      return octopError('UNAVAILABLE', unknown.reason, unknown.timeout);
     }
     if (status === 408 || status === 504) {
       return octopError(
@@ -508,17 +534,10 @@ export class OctopManagementClient {
       );
     }
     if (hints.mutation && status >= 500) {
-      const expertMutation = isExpertInstallPath(hints.path);
-      return octopError(
-        'UNAVAILABLE',
-        expertMutation
-          ? 'OCTOP_EXPERT_INSTALL_OUTCOME_UNKNOWN'
-          : 'OCTOP_USER_CREATE_OUTCOME_UNKNOWN',
-        expertMutation
-          ? 'The Octop expert install failed without a confirmed result. It was not retried.'
-          : 'The Octop create request failed without a confirmed result. It was not retried.',
-        { httpStatus: status },
-      );
+      const unknown = mutationUnknown(hints);
+      return octopError('UNAVAILABLE', unknown.reason, unknown.unconfirmed, {
+        httpStatus: status,
+      });
     }
     if (status === 401) {
       return octopError(
@@ -567,6 +586,49 @@ export class OctopManagementClient {
 
 function isExpertInstallPath(path: string): boolean {
   return path.includes('/experts/published/') && path.endsWith('/install');
+}
+
+function isCustomMcpUpsertPath(path: string): boolean {
+  return path.includes('/connectors/custom-mcp/servers/');
+}
+
+function mutationUnknown(hints: RequestHints): {
+  readonly reason: string;
+  readonly timeout: string;
+  readonly failed: string;
+  readonly unconfirmed: string;
+} {
+  if (isCustomMcpUpsertPath(hints.path)) {
+    return {
+      reason: 'OCTOP_WEKNORA_MCP_OUTCOME_UNKNOWN',
+      timeout:
+        'The Octop WeKnora MCP push timed out. The outcome is unknown and was not retried.',
+      failed:
+        'The Octop WeKnora MCP push failed before a response. The outcome is unknown and was not retried.',
+      unconfirmed:
+        'The Octop WeKnora MCP push failed without a confirmed result. It was not retried.',
+    };
+  }
+  if (isExpertInstallPath(hints.path)) {
+    return {
+      reason: 'OCTOP_EXPERT_INSTALL_OUTCOME_UNKNOWN',
+      timeout:
+        'The Octop expert install timed out. The outcome is unknown and was not retried.',
+      failed:
+        'The Octop expert install failed before a response. The outcome is unknown and was not retried.',
+      unconfirmed:
+        'The Octop expert install failed without a confirmed result. It was not retried.',
+    };
+  }
+  return {
+    reason: 'OCTOP_USER_CREATE_OUTCOME_UNKNOWN',
+    timeout:
+      'The Octop create request timed out. The outcome is unknown and was not retried.',
+    failed:
+      'The Octop create request failed before a response. The outcome is unknown and was not retried.',
+    unconfirmed:
+      'The Octop create request failed without a confirmed result. It was not retried.',
+  };
 }
 
 function octopError(

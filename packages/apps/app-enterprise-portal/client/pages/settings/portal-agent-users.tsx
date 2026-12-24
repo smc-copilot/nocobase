@@ -47,6 +47,7 @@ import { usePolledAgentGrantOperation } from './portal-agent-grant-polling.js';
 import { AgentGrantResultAlert } from './portal-agent-grant-result.js';
 import {
   agentGrantApplicationsPath,
+  agentGrantConfigureWeKnoraMcpPath,
   agentGrantOperationPath,
   agentGrantReconcilePath,
   agentGrantResultKind,
@@ -78,10 +79,10 @@ import {
   memberNewApiIssuePath,
   memberUsersPath,
 } from './member-resources/paths.js';
-import { WeKnoraResourceDialog } from './member-resources/weknora-dialog.js';
 import { WeKnoraGatewayDialog } from './member-resources/weknora-gateway-dialog.js';
 import {
   weknoraGatewayEntryLabel,
+  weknoraGatewayReadyToRead,
   type WeKnoraGatewaySummary,
 } from './member-resources/gateway-identity.js';
 
@@ -156,9 +157,10 @@ export default function PortalAgentUsersPage(): ReactElement {
   });
   const resourceFlags =
     flags.loading || flags.error ? {} : (flags.data?.data ?? {});
-  const [weknoraUserId, setWeknoraUserId] = useState('');
   const [gatewayUserId, setGatewayUserId] = useState('');
   const [newApiUserId, setNewApiUserId] = useState('');
+  const mcpLocksRef = useRef(new Set<string>());
+  const [pushingMcpKey, setPushingMcpKey] = useState('');
 
   const usersQuery = useSettingsData<{ data: readonly unknown[] }>(
     agentGrantUsersPath(),
@@ -201,6 +203,44 @@ export default function PortalAgentUsersPage(): ReactElement {
     !flags.loading &&
     !flags.error &&
     flags.data?.data !== undefined;
+
+  async function pushOctopMcp(employee: {
+    readonly appCode: string;
+    readonly appName: string;
+    readonly id: string;
+    readonly octopUserId: string | null;
+  }): Promise<void> {
+    const key = agentGrantUserKey(employee);
+    if (!canConfigure || mcpLocksRef.current.has(key)) return;
+    mcpLocksRef.current.add(key);
+    setPushingMcpKey(key);
+    try {
+      await api.request({
+        method: 'POST',
+        path: agentGrantConfigureWeKnoraMcpPath(employee.appCode, employee.id),
+        json: { expectedOctopUserId: employee.octopUserId },
+      });
+      toaster.show({
+        type: 'success',
+        title: t('settings.memberResourceOctopMcpPushed', {
+          instance: employee.appName,
+        }),
+      });
+    } catch (error) {
+      const unknown =
+        error instanceof ApiClientError &&
+        error.reason === 'OCTOP_WEKNORA_MCP_OUTCOME_UNKNOWN';
+      toaster.show({
+        type: 'error',
+        title: unknown
+          ? t('settings.memberResourceOctopMcpUnknown')
+          : errorMessage(error, t('settings.memberResourceOctopMcpFailed')),
+      });
+    } finally {
+      mcpLocksRef.current.delete(key);
+      setPushingMcpKey((current) => (current === key ? '' : current));
+    }
+  }
 
   async function issueNewApi(casdoorUserId: string): Promise<void> {
     if (!canIssueNewApi) return;
@@ -584,18 +624,54 @@ export default function PortalAgentUsersPage(): ReactElement {
                             )}
                           </Button>
                         ) : null}
-                        {resourceFlagsReady &&
-                        resourceFlags[employee.id]?.weknora === 'registered' ? (
+                        {resourceFlagsReady ? (
                           <Button
                             type='button'
                             variant='outline'
                             size='sm'
+                            disabled={
+                              !canConfigure ||
+                              pushingMcpKey === key ||
+                              !employee.accountExists ||
+                              employee.disabled ||
+                              !employee.octopUserId ||
+                              !weknoraGatewayReadyToRead({
+                                canPreview: canPreviewResources,
+                                resourceFlagsReady,
+                                configured:
+                                  flags.data?.meta?.gatewayConfigured === true,
+                                summary:
+                                  resourceFlags[employee.id]?.weknoraGateway,
+                              })
+                            }
+                            title={
+                              !employee.accountExists || !employee.octopUserId
+                                ? t('settings.memberResourceOctopMcpUnsynced')
+                                : employee.disabled
+                                  ? t('settings.memberResourceOctopMcpDisabled')
+                                  : !weknoraGatewayReadyToRead({
+                                        canPreview: canPreviewResources,
+                                        resourceFlagsReady,
+                                        configured:
+                                          flags.data?.meta
+                                            ?.gatewayConfigured === true,
+                                        summary:
+                                          resourceFlags[employee.id]
+                                            ?.weknoraGateway,
+                                      })
+                                    ? t(
+                                        'settings.memberResourceOctopMcpNeedGateway',
+                                      )
+                                    : undefined
+                            }
                             onClick={(event) => {
                               event.stopPropagation();
-                              setWeknoraUserId(employee.id);
+                              void pushOctopMcp(employee);
                             }}
                           >
-                            {t('settings.memberResourceNativeKnowledge')}
+                            {pushingMcpKey === key
+                              ? t('settings.memberResourceOctopMcpPushing')
+                              : t('settings.memberResourceOctopMcp')}
                           </Button>
                         ) : null}
                         {resourceFlagsReady &&
@@ -672,17 +748,6 @@ export default function PortalAgentUsersPage(): ReactElement {
         resourceFlagsReady={resourceFlagsReady}
         onOpenChange={(open) => {
           if (!open) setGatewayUserId('');
-        }}
-      />
-      <WeKnoraResourceDialog
-        open={canPreviewResources && weknoraUserId !== ''}
-        casdoorUserId={weknoraUserId}
-        displayName={
-          users.find((row) => row.id === weknoraUserId)?.displayName ?? ''
-        }
-        canChangeStatus={canChangeResourceStatus}
-        onOpenChange={(open) => {
-          if (!open) setWeknoraUserId('');
         }}
       />
       <NewApiResourceDialog

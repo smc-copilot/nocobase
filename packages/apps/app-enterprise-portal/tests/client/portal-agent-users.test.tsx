@@ -294,16 +294,26 @@ describe('agent user management page', () => {
     const aliceRow = within(screen.getByRole('row', { name: /Alice/ }));
     const bobRow = within(screen.getByRole('row', { name: /Bob/ }));
     const gatewayOpen = { name: copy.memberResourceGatewayOpen };
-    const knowledge = { name: copy.memberResourceNativeKnowledge };
+    const octopMcp = { name: copy.memberResourceOctopMcp };
     const token = { name: copy.memberResourceNewApi };
     const createModel = { name: copy.memberResourceCreateNewApi };
     expect(await aliceRow.findByRole('button', gatewayOpen)).toBeEnabled();
-    expect(await aliceRow.findByRole('button', knowledge)).toBeEnabled();
+    expect(await aliceRow.findByRole('button', octopMcp)).toBeDisabled();
+    expect(
+      aliceRow.queryByRole('button', {
+        name: copy.memberResourceNativeKnowledge,
+      }),
+    ).toBeNull();
     expect(aliceRow.queryByRole('button', token)).toBeNull();
     expect(await aliceRow.findByRole('button', createModel)).toBeEnabled();
     expect(await bobRow.findByRole('button', gatewayOpen)).toBeEnabled();
+    expect(await bobRow.findByRole('button', octopMcp)).toBeDisabled();
     expect(await bobRow.findByRole('button', token)).toBeEnabled();
-    expect(bobRow.queryByRole('button', knowledge)).toBeNull();
+    expect(
+      bobRow.queryByRole('button', {
+        name: copy.memberResourceNativeKnowledge,
+      }),
+    ).toBeNull();
     expect(bobRow.queryByRole('button', createModel)).toBeNull();
 
     await user.click(await aliceRow.findByRole('button', gatewayOpen));
@@ -484,5 +494,141 @@ describe('agent user management page', () => {
         name: copy.portalAgentGrantsReconcile,
       }),
     ).toBeVisible();
+  });
+
+  it('pushes octop-mcp only for the clicked instance row', async () => {
+    const user = userEvent.setup();
+    const calls: { method: string; path: string; json?: unknown }[] = [];
+    const rowA = {
+      ...bob,
+      id: 'org/carol',
+      name: 'carol',
+      displayName: 'Carol',
+      appCode: 'octop-a',
+      appName: 'Octop A',
+      octopUserId: '99170',
+    };
+    const rowB = {
+      ...rowA,
+      appCode: 'octop-b',
+      appName: 'Octop B',
+      octopUserId: '99171',
+    };
+    await renderWithApp(<PortalAgentUsersPage />, {
+      namespace: packageMetadata.name,
+      namespaces: { [packageMetadata.name]: enUS },
+      fetch: answerApi(async ({ method, path, json }) => {
+        calls.push({ method, path, json });
+        if (path === 'authorization/permissions') {
+          return { data: { unrestricted: true, permissions: [] } };
+        }
+        if (path === 'enterpriseAppPortal/memberResources/users') {
+          return {
+            data: {
+              [rowA.id]: {
+                weknora: 'unregistered',
+                newApi: 'issued',
+                weknoraGateway: {
+                  businessKeyStored: true,
+                  modelState: 'MODELS_READY',
+                },
+              },
+            },
+            meta: { gatewayConfigured: true },
+          };
+        }
+        if (path === agentGrantUsersPath()) {
+          return {
+            data: [rowA, rowB].map((row) => ({
+              appCode: row.appCode,
+              appName: row.appName,
+              casdoorUserId: row.id,
+              username: row.name,
+              displayName: row.displayName,
+              email: row.email,
+              groups: row.groups,
+              accountExists: row.accountExists,
+              octopUserId: row.octopUserId,
+              disabled: row.disabled,
+              syncedAt: row.syncedAt,
+              experts: row.experts,
+            })),
+          };
+        }
+        if (path === 'enterpriseAppPortal/agentGrants/applications') {
+          return {
+            data: [
+              {
+                appCode: 'octop-a',
+                name: 'Octop A',
+                appType: 'octop',
+                casdoorAppKey: 'OctopA',
+                agentGrantsEnabled: true,
+                apiBaseUrlConfigured: true,
+                apiAuthMode: 'bearer_env',
+              },
+              {
+                appCode: 'octop-b',
+                name: 'Octop B',
+                appType: 'octop',
+                casdoorAppKey: 'OctopB',
+                agentGrantsEnabled: true,
+                apiBaseUrlConfigured: true,
+                apiAuthMode: 'bearer_env',
+              },
+            ],
+          };
+        }
+        if (method === 'POST' && path.endsWith('/configureWeKnoraMcp')) {
+          return {
+            data: {
+              appCode: 'octop-b',
+              appName: 'Octop B',
+              locator: rowB.id,
+              octopUserId: '99171',
+              username: 'carol',
+              url: 'https://gateway.test/mcp',
+              displayName: '知识库',
+              enabled: true,
+            },
+          };
+        }
+        return new Response(null, { status: 404 });
+      }),
+      services: (app) => {
+        app.container.singleton(
+          authorizationClientToken,
+          (resolver) =>
+            new AuthorizationClient(resolver.resolve(apiClientToken)),
+        );
+      },
+    });
+
+    const rows = await screen.findAllByRole('row', { name: /Carol/ });
+    expect(rows).toHaveLength(2);
+    const second = within(rows[1]!);
+    await user.click(await second.findByRole('button', { name: 'octop-mcp' }));
+    await waitFor(() =>
+      expect(
+        calls.filter(
+          (call) =>
+            call.method === 'POST' &&
+            call.path.endsWith('/configureWeKnoraMcp'),
+        ),
+      ).toHaveLength(1),
+    );
+    const pushed = calls.find(
+      (call) =>
+        call.method === 'POST' && call.path.endsWith('/configureWeKnoraMcp'),
+    );
+    expect(pushed?.path).toBe(
+      'enterpriseAppPortal/agentGrants/applications/octop-b/employees/org/carol/configureWeKnoraMcp',
+    );
+    expect(pushed?.json).toEqual({ expectedOctopUserId: '99171' });
+    expect(
+      calls.some(
+        (call) => call.path.includes('/octop-a/') && call.method === 'POST',
+      ),
+    ).toBe(false);
   });
 });

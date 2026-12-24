@@ -30,7 +30,10 @@ import {
   TableRow,
 } from '#components/ui/table';
 import { announceDataChange } from '#hooks/use-data-changes';
-import type { WeKnoraGatewaySummary } from './gateway-identity.js';
+import {
+  weknoraGatewayReadyToRead,
+  type WeKnoraGatewaySummary,
+} from './gateway-identity.js';
 import { memberUserPath } from './paths.js';
 
 interface OwnKnowledgeBase {
@@ -144,12 +147,12 @@ function EmployeeWeKnoraGatewayDialog({
   const requestSeqRef = useRef(0);
   const autoListedRef = useRef(false);
 
-  const readyToRead =
-    canPreview &&
-    resourceFlagsReady &&
-    configured &&
-    summary?.businessKeyStored === true &&
-    summary.modelState === 'MODELS_READY';
+  const readyToRead = weknoraGatewayReadyToRead({
+    canPreview,
+    resourceFlagsReady,
+    configured,
+    summary,
+  });
   const showEnsure = resourceFlagsReady && summary?.businessKeyStored !== true;
   const retrieveKey = showEnsure && summary?.modelState === 'MODELS_READY';
   const listing = readyToRead && bases === null && listError === '';

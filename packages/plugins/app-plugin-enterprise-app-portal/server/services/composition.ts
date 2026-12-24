@@ -28,6 +28,7 @@ import { UserPreferenceService } from './user-preferences.js';
 import { MemberInitializationService } from './member-initialization/service.js';
 import { MemberKeyIssueService } from './new-api/member-key-issue.js';
 import { WeKnoraGatewayMemberService } from './weknora-gateway/member-service.js';
+import { OctopWeKnoraMcpService } from './octop-weknora-mcp.js';
 import type { SealSecret, UnsealSecret } from './new-api/token-client.js';
 import { WeKnoraInstanceService } from './weknora/instance-service.js';
 import { WeKnoraInstanceStore } from './weknora/instance-store.js';
@@ -50,6 +51,7 @@ export interface EnterprisePortalServices {
   readonly memberInit: MemberInitializationService;
   readonly newApiKeys: MemberKeyIssueService;
   readonly weknoraGateway: WeKnoraGatewayMemberService;
+  readonly octopWeKnoraMcp: OctopWeKnoraMcpService;
 }
 
 export function createEnterprisePortalServices(
@@ -234,6 +236,12 @@ export function createEnterprisePortalServices(
     audit,
     options.unseal,
   );
+  const octopWeKnoraMcp = new OctopWeKnoraMcpService(
+    agentGrantsRead,
+    weknoraGateway,
+    openOctop,
+    audit,
+  );
   return {
     catalog,
     access,
@@ -252,5 +260,6 @@ export function createEnterprisePortalServices(
     memberInit,
     newApiKeys,
     weknoraGateway,
+    octopWeKnoraMcp,
   };
 }
