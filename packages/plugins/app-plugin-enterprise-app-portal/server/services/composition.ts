@@ -230,7 +230,7 @@ export function createEnterprisePortalServices(
     (locator) => grants.findUser(locator),
     fetchImpl,
     options.sealBusinessKey ?? options.seal,
-    options.unsealBusinessKey ?? options.unseal,
+    options.unsealBusinessKey,
     audit,
     options.unseal,
   );

@@ -668,6 +668,8 @@ export default function PortalAgentUsersPage(): ReactElement {
         hasToken={resourceFlags[gatewayUserId]?.newApi === 'issued'}
         configured={flags.data?.meta?.gatewayConfigured === true}
         canExecute={canChangeResourceStatus}
+        canPreview={canPreviewResources}
+        resourceFlagsReady={resourceFlagsReady}
         onOpenChange={(open) => {
           if (!open) setGatewayUserId('');
         }}

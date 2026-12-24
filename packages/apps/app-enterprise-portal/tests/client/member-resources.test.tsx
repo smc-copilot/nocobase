@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import packageMetadata from '../../package.json' with { type: 'json' };
 import enUS from '../../client/locales/en-US.js';
+import { WeKnoraGatewayDialog } from '../../client/pages/settings/member-resources/weknora-gateway-dialog.js';
 import { WeKnoraResourceDialog } from '../../client/pages/settings/member-resources/weknora-dialog.js';
 import { NewApiResourceDialog } from '../../client/pages/settings/member-resources/new-api-dialog.js';
 import {
@@ -259,5 +260,328 @@ describe('employee resource dialogs', () => {
     expect(normalizeGatewayEmployeeNo('  SMC-SZ-HR21079  ')).toBe(
       'SMC-SZ-HR21079',
     );
+  });
+});
+
+const readySummary = {
+  userState: 'USER_READY',
+  businessKeyStored: true,
+  modelState: 'MODELS_READY',
+  confirmedDefaults: 4,
+  libraryReady: true,
+  needsReconfigure: false,
+  lastAction: 'models',
+  lastResult: 'CONFIRMED',
+  requestId: 'admin-req-1',
+  confirmedAt: '2026-12-24T03:00:00.000Z',
+};
+const ownBase = {
+  id: 'kb-example-01',
+  name: 'Personal docs',
+  type: 'document',
+  source: 'own' as const,
+  writable: true,
+};
+const gatewayDialog = {
+  open: true,
+  casdoorUserId: 'org/alice',
+  displayName: 'Alice',
+  summary: readySummary,
+  hasToken: false,
+  configured: true,
+  canExecute: false,
+  canPreview: true,
+  resourceFlagsReady: true,
+  onOpenChange: () => undefined,
+};
+
+describe('weknora gateway dialog', () => {
+  it('hides create when the business key is stored and lists own bases on open', async () => {
+    const calls: { method: string; path: string; query?: unknown }[] = [];
+    await renderWithApp(<WeKnoraGatewayDialog {...gatewayDialog} />, {
+      ...app,
+      fetch: answerApi(async ({ method, path, query }) => {
+        calls.push({ method, path, query });
+        return {
+          data: {
+            requestId: 'demo-list-01',
+            code: 'OK',
+            complete: true,
+            scope: 'own',
+            bases: [ownBase],
+          },
+        };
+      }),
+    });
+    expect(
+      screen.queryByRole('button', { name: copy.memberResourceGatewayEnsure }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('button', {
+        name: copy.memberResourceGatewayRetrieveKey,
+      }),
+    ).toBeNull();
+    expect(await screen.findByText(ownBase.name)).toBeVisible();
+    expect(
+      screen.getByText(copy.memberResourceGatewayTypeDocument),
+    ).toBeVisible();
+    expect(screen.getByText(copy.memberResourceGatewayWritable)).toBeVisible();
+    expect(screen.queryByText(copy.memberResourceGatewayMcpOk)).toBeNull();
+    expect(calls).toEqual([
+      {
+        method: 'GET',
+        path: root + 'alice/weknora/knowledgeBases',
+        query: undefined,
+      },
+    ]);
+    expect(JSON.stringify(calls)).not.toContain('wkg_');
+  });
+
+  it('verifies MCP once, keeps reconfigure on the original POST, and hides reads without preview', async () => {
+    const user = userEvent.setup();
+    const calls: {
+      method: string;
+      path: string;
+      query?: unknown;
+      json?: unknown;
+    }[] = [];
+    await renderWithApp(
+      <WeKnoraGatewayDialog {...gatewayDialog} canExecute hasToken />,
+      {
+        ...app,
+        fetch: answerApi(async ({ method, path, query, json }) => {
+          calls.push({ method, path, query, json });
+          if (method === 'POST') {
+            return { data: readySummary };
+          }
+          return {
+            data: {
+              requestId:
+                query?.verify === '1' ? 'demo-verify-01' : 'demo-list-01',
+              code: 'OK',
+              complete: true,
+              scope: 'own',
+              bases: [ownBase],
+              ...(query?.verify === '1'
+                ? {
+                    verification: {
+                      status: 'PASSED',
+                      stage: 'LIST_BASES',
+                      protocolVersion: '2025-11-25',
+                      checkedAt: '2026-12-24T03:20:18.000Z',
+                      durationMs: 286,
+                    },
+                  }
+                : {}),
+            },
+          };
+        }),
+      },
+    );
+    expect(await screen.findByText(ownBase.name)).toBeVisible();
+    await user.click(
+      screen.getByRole('button', { name: copy.memberResourceGatewayVerify }),
+    );
+    expect(
+      await screen.findByText(copy.memberResourceGatewayMcpOk),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        copy.memberResourceGatewayOwnCount.replace('{{count}}', '1'),
+      ),
+    ).toBeVisible();
+    expect(
+      calls.filter((call) => call.path.endsWith('/knowledgeBases')),
+    ).toHaveLength(2);
+    expect(
+      calls.filter(
+        (call) =>
+          call.path.endsWith('/knowledgeBases') && call.query?.verify === '1',
+      ),
+    ).toHaveLength(1);
+    await user.click(
+      screen.getByRole('button', { name: copy.memberResourceGatewayRemodel }),
+    );
+    await screen.findByRole('button', {
+      name: copy.memberResourceGatewayRemodel,
+    });
+    const remodel = calls.find((call) => call.path.endsWith('/weknora/models'));
+    expect(remodel).toMatchObject({ method: 'POST', json: {} });
+    expect(screen.queryByText(copy.memberResourceGatewayMcpOk)).toBeNull();
+  });
+
+  it('shows retrieve-key and need-model hints without calling MCP', async () => {
+    const calls: string[] = [];
+    await renderWithApp(
+      <WeKnoraGatewayDialog
+        {...gatewayDialog}
+        summary={{
+          ...readySummary,
+          businessKeyStored: false,
+          modelState: 'MODELS_READY',
+        }}
+        canExecute
+      />,
+      {
+        ...app,
+        fetch: answerApi(async ({ path }) => {
+          calls.push(path);
+          return { data: {} };
+        }),
+      },
+    );
+    expect(
+      screen.getByRole('button', {
+        name: copy.memberResourceGatewayRetrieveKey,
+      }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: copy.memberResourceGatewayVerify }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText(copy.memberResourceGatewayVerifyNeedKey),
+    ).toBeVisible();
+    expect(calls).toEqual([]);
+  });
+
+  it('does not treat an auth failure as an empty library or a session expiry', async () => {
+    const user = userEvent.setup();
+    await renderWithApp(<WeKnoraGatewayDialog {...gatewayDialog} />, {
+      ...app,
+      fetch: answerApi(async ({ query }) => ({
+        data:
+          query?.verify === '1'
+            ? {
+                requestId: 'demo-init-02',
+                code: 'MCP_AUTH_REJECTED',
+                complete: false,
+                verification: {
+                  status: 'FAILED',
+                  stage: 'INITIALIZE',
+                  checkedAt: '2026-12-24T03:20:18.000Z',
+                  durationMs: 91,
+                },
+              }
+            : {
+                requestId: 'demo-list-01',
+                code: 'OK',
+                complete: true,
+                scope: 'own',
+                bases: [ownBase],
+              },
+      })),
+    });
+    expect(await screen.findByText(ownBase.name)).toBeVisible();
+    await user.click(
+      screen.getByRole('button', { name: copy.memberResourceGatewayVerify }),
+    );
+    expect(
+      await screen.findByText(copy.memberResourceGatewayMcpAuthFailed),
+    ).toBeVisible();
+    expect(
+      screen.getAllByText(copy.memberResourceGatewayMcpAuthFailed),
+    ).toHaveLength(1);
+    expect(screen.getByText(copy.memberResourceGatewayAuthHint)).toBeVisible();
+    expect(screen.queryByText(ownBase.name)).toBeNull();
+    expect(screen.queryByText(copy.memberResourceGatewayOwnEmpty)).toBeNull();
+  });
+
+  it('keeps verify disabled until models are ready and hides create while flags load', async () => {
+    const calls: string[] = [];
+    const { rerender } = await renderWithApp(
+      <WeKnoraGatewayDialog
+        {...gatewayDialog}
+        resourceFlagsReady={false}
+        summary={undefined}
+      />,
+      {
+        ...app,
+        fetch: answerApi(async ({ path }) => {
+          calls.push(path);
+          return { data: {} };
+        }),
+      },
+    );
+    expect(
+      screen.queryByRole('button', { name: copy.memberResourceGatewayEnsure }),
+    ).toBeNull();
+    expect(calls).toEqual([]);
+    rerender(
+      <WeKnoraGatewayDialog
+        {...gatewayDialog}
+        summary={{
+          ...readySummary,
+          modelState: 'USER_READY',
+        }}
+      />,
+    );
+    expect(
+      screen.getByRole('button', { name: copy.memberResourceGatewayVerify }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText(copy.memberResourceGatewayVerifyNeedModels),
+    ).toBeVisible();
+    expect(calls).toEqual([]);
+  });
+
+  it('shows a partial verification without a green passed badge', async () => {
+    const user = userEvent.setup();
+    await renderWithApp(<WeKnoraGatewayDialog {...gatewayDialog} />, {
+      ...app,
+      fetch: answerApi(async ({ query }) => ({
+        data:
+          query?.verify === '1'
+            ? {
+                requestId: 'partial-01',
+                code: 'SCOPE_INCOMPLETE',
+                complete: false,
+                scope: 'own',
+                bases: [ownBase],
+                verification: {
+                  status: 'PARTIAL',
+                  stage: 'LIST_BASES',
+                  protocolVersion: '2025-11-25',
+                  checkedAt: '2026-12-24T03:20:18.000Z',
+                  durationMs: 120,
+                },
+              }
+            : {
+                requestId: 'demo-list-01',
+                code: 'OK',
+                complete: true,
+                scope: 'own',
+                bases: [ownBase],
+              },
+      })),
+    });
+    expect(await screen.findByText(ownBase.name)).toBeVisible();
+    await user.click(
+      screen.getByRole('button', { name: copy.memberResourceGatewayVerify }),
+    );
+    expect(
+      await screen.findByText(copy.memberResourceGatewayMcpPartial),
+    ).toBeVisible();
+    expect(screen.getByText(copy.memberResourceGatewayReverify)).toBeVisible();
+    expect(screen.queryByText(copy.memberResourceGatewayMcpOk)).toBeNull();
+    expect(screen.getByText(ownBase.name)).toBeVisible();
+  });
+
+  it('hides verify and the table when preview is missing', async () => {
+    const calls: string[] = [];
+    await renderWithApp(
+      <WeKnoraGatewayDialog {...gatewayDialog} canPreview={false} />,
+      {
+        ...app,
+        fetch: answerApi(async ({ path }) => {
+          calls.push(path);
+          return { data: {} };
+        }),
+      },
+    );
+    expect(
+      screen.queryByRole('button', { name: copy.memberResourceGatewayVerify }),
+    ).toBeNull();
+    expect(screen.queryByText(copy.memberResourceGatewayOwnBases)).toBeNull();
+    expect(calls).toEqual([]);
   });
 });

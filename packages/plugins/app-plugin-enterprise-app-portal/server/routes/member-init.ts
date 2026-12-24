@@ -560,4 +560,79 @@ export function registerMemberInitRoutes(
       return context.json({ data: outcome.result });
     },
   );
+
+  const KnowledgeBase = z.object({
+    id: z.string(),
+    name: z.string(),
+    type: z.string(),
+    source: z.literal('own'),
+    writable: z.boolean(),
+  });
+  const KnowledgeBasesQuery = z.strictObject({
+    verify: z.literal('1').optional(),
+  });
+
+  router.get(
+    MEMBER_RESOURCE_ROUTES[7],
+    preview,
+    describeRoute({
+      tags,
+      summary: 'List one employee own WeKnora knowledge bases',
+      operationId: 'enterpriseAppPortalListUserWeKnoraKnowledgeBases',
+      ...cliRoute(false),
+      description:
+        'Requires memberResources.preview. Reads own knowledge bases through the employee business key. verify=1 also discovers MCP tools. Does not create users, write models, or return secrets.',
+      responses: {
+        200: dataResponse(
+          z.object({
+            requestId: z.string(),
+            code: z.string(),
+            complete: z.boolean(),
+            scope: z.literal('own').optional(),
+            bases: z.array(KnowledgeBase).optional(),
+            verification: z
+              .object({
+                status: z.enum(['PASSED', 'FAILED', 'PARTIAL']),
+                stage: z.enum([
+                  'PRECHECK',
+                  'INITIALIZE',
+                  'INITIALIZED',
+                  'TOOLS_LIST',
+                  'LIST_BASES',
+                ]),
+                protocolVersion: z.string().optional(),
+                checkedAt: z.string(),
+                durationMs: z.number(),
+              })
+              .optional(),
+          }),
+        ),
+        ...apiErrorResponses,
+      },
+    }),
+    apiValidator('param', UserParam),
+    apiValidator('query', KnowledgeBasesQuery),
+    async (context) => {
+      const verifyValues = context.req.queries('verify') ?? [];
+      if (verifyValues.length > 1) {
+        throw portalError(
+          'INVALID_ARGUMENT',
+          'INVALID_INPUT',
+          'verify may appear only once.',
+          undefined,
+          400,
+        );
+      }
+      const { owner, name } = context.req.valid('param');
+      const data = await options
+        .services()
+        .weknoraGateway.listOwnKnowledgeBases({
+          actorId: options.identityOf(context).userId,
+          locator: locatorOf(owner, name),
+          verify: context.req.valid('query').verify === '1',
+        });
+      context.header('Cache-Control', 'no-store');
+      return context.json({ data });
+    },
+  );
 }

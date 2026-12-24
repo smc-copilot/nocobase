@@ -370,6 +370,53 @@ const enUS = {
       'The WeKnora gateway is not configured. Set WK_GATEWAY_BASE_URL and WK_GATEWAY_API_KEY on the server.',
     memberResourceGatewayConfirmedAt: 'Last confirmed {{time}}',
     memberResourceGatewayFailed: 'WeKnora gateway action failed',
+    memberResourceGatewayRetrieveKey: 'Retrieve business key',
+    memberResourceGatewayVerify: 'Verify MCP connection',
+    memberResourceGatewayVerifying: 'Verifying…',
+    memberResourceGatewayRefresh: 'Refresh',
+    memberResourceGatewayVerifyNeedModels:
+      'Complete space model configuration before verifying',
+    memberResourceGatewayVerifyNeedKey:
+      'Open the user or retrieve the business key first',
+    memberResourceGatewayMcpOk: 'MCP connection is healthy',
+    memberResourceGatewayMcpPartial:
+      'MCP connected, knowledge-base list incomplete',
+    memberResourceGatewayMcpAuthFailed:
+      'Employee business key was rejected by the gateway',
+    memberResourceGatewayMcpListFailed:
+      'MCP connected, knowledge-base read failed',
+    memberResourceGatewayMcpFailed: 'MCP verification failed',
+    memberResourceGatewayMcpOriginRejected:
+      'The gateway rejected the request origin',
+    memberResourceGatewayMcpSessionInvalid:
+      'The MCP session is invalid. Verify again.',
+    memberResourceGatewayMcpEndpointMissing: 'Check the MCP endpoint',
+    memberResourceGatewayMcpToolMissing:
+      'The knowledge-base list tool is unavailable',
+    memberResourceGatewayMcpAccessDenied: 'Knowledge-base read was denied',
+    memberResourceGatewayMcpScopeInvalid: 'Scope validation failed',
+    memberResourceGatewayMcpResponseInvalid: 'Response validation failed',
+    memberResourceGatewayMcpTimeout:
+      'The MCP request timed out or the gateway is unavailable',
+    memberResourceGatewayMcpProtocol: 'MCP protocol validation failed',
+    memberResourceGatewayOwnCount: '{{count}} accessible own knowledge bases',
+    memberResourceGatewayOwnEmpty: 'No accessible own knowledge bases',
+    memberResourceGatewayReverify: 'Verify again',
+    memberResourceGatewayAuthHint:
+      'Check the credential and authorization status',
+    memberResourceGatewayOwnBases: 'Accessible own knowledge bases',
+    memberResourceGatewayBaseName: 'Name',
+    memberResourceGatewayBaseId: 'ID',
+    memberResourceGatewayBaseType: 'Type',
+    memberResourceGatewayBaseAccess: 'Access',
+    memberResourceGatewayTypeDocument: 'Document library',
+    memberResourceGatewayWritable: 'Read and write',
+    memberResourceGatewayReadOnly: 'Read-only',
+    memberResourceGatewayDetails: 'Details',
+    memberResourceGatewayProtocolVersion: 'Protocol version',
+    memberResourceGatewayStage: 'Stage',
+    memberResourceGatewayRequestId: 'Request ID',
+    memberResourceGatewayDuration: '{{ms}} ms',
     memberResourceNewApi: 'Model settings',
     memberResourceCreateNewApi: 'Create model',
     memberResourceKeyCreated: 'Model key created',

@@ -29,6 +29,9 @@ describe('employee resource views', () => {
     expect(MEMBER_RESOURCE_ROUTES).toContain(
       '/memberResources/users/:owner/:name/weknora/models',
     );
+    expect(MEMBER_RESOURCE_ROUTES[7]).toBe(
+      '/memberResources/users/:owner/:name/weknora/knowledgeBases',
+    );
   });
 
   it('masks a token without returning the original secret', () => {

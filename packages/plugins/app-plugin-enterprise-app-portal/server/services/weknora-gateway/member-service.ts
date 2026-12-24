@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import type { DatabaseManager } from '@nocobase/db';
 
 import type { EnterpriseAppPortalConfig } from '../../config.js';
@@ -18,6 +20,11 @@ import {
   gatewayScopeOf,
 } from './identity.js';
 import {
+  knowledgeBasesFailure,
+  WeKnoraGatewayMcpClient,
+  type KnowledgeBasesResult,
+} from './mcp-client.js';
+import {
   sourceKeyStamp,
   toSummary,
   WeKnoraGatewayStore,
@@ -36,11 +43,13 @@ export interface GatewayActionOutcome {
 }
 
 const TOKEN_PLAIN = /^[\x21-\x7e]{1,4096}$/u;
+const BUSINESS_KEY = /^wkg_[A-Za-z0-9_-]+$/u;
 
 export class WeKnoraGatewayMemberService {
   private readonly keys: MemberKeyStore;
   private readonly store: WeKnoraGatewayStore;
   private readonly client: WeKnoraGatewayClient;
+  private readonly mcp: WeKnoraGatewayMcpClient;
 
   public constructor(
     private readonly database: () => DatabaseManager,
@@ -51,13 +60,14 @@ export class WeKnoraGatewayMemberService {
     ) => Promise<CasdoorUserView | undefined>,
     fetchImpl: typeof fetch,
     private readonly sealSecret: SealSecret | undefined,
-    _unsealBusinessKey: UnsealSecret | undefined,
+    private readonly unsealBusinessKey: UnsealSecret | undefined,
     private readonly audit: AccessAuditLog,
     private readonly unsealModelKey: UnsealSecret | undefined,
   ) {
     this.keys = new MemberKeyStore(database);
     this.store = new WeKnoraGatewayStore(database);
     this.client = new WeKnoraGatewayClient(env, fetchImpl);
+    this.mcp = new WeKnoraGatewayMcpClient(env, fetchImpl);
   }
 
   public configured(): boolean {
@@ -96,6 +106,164 @@ export class WeKnoraGatewayMemberService {
     input: GatewayActionInput,
   ): Promise<GatewayActionOutcome> {
     return this.run(input, 'models');
+  }
+
+  public async listOwnKnowledgeBases(input: {
+    readonly actorId: string;
+    readonly locator: string;
+    readonly verify: boolean;
+  }): Promise<KnowledgeBasesResult> {
+    const started = performance.now();
+    const correlationId = randomUUID();
+    const fail = (
+      code: string,
+      stage: 'PRECHECK' | 'LIST_BASES' = 'PRECHECK',
+    ): KnowledgeBasesResult =>
+      knowledgeBasesFailure({
+        code,
+        stage,
+        verify: input.verify,
+        started,
+        requestId: correlationId,
+      });
+    try {
+      const settings = this.config().memberInitialization;
+      const env = this.env();
+      if (settings?.enabled !== true && env.MEMBER_INIT_ENABLED !== 'true') {
+        return await this.finishKnowledgeBases(
+          input,
+          fail('MEMBER_INIT_DISABLED'),
+        );
+      }
+      if (!this.client.configured() || !this.mcp.endpoint()) {
+        return await this.finishKnowledgeBases(
+          input,
+          fail('GATEWAY_UNCONFIGURED'),
+        );
+      }
+      const user = await this.findUser(input.locator);
+      if (
+        !user ||
+        user.isForbidden ||
+        user.isDeleted ||
+        `${user.owner}/${user.name}` !== input.locator
+      ) {
+        throw portalError(
+          'PERMISSION_DENIED',
+          'CASDOOR_USER_NOT_AUTHORIZED',
+          'The Casdoor user is missing, forbidden, or deleted.',
+        );
+      }
+      const identity = resolveMemberIdentity(user);
+      if (identity.identity !== 'VERIFIED' || !identity.subjectId) {
+        return await this.finishKnowledgeBases(
+          input,
+          fail('IDENTITY_UNVERIFIED'),
+        );
+      }
+      const employeeNo = gatewayEmployeeNoOf(user);
+      const email = gatewayEmailOf(user.email);
+      if (!employeeNo || !email) {
+        return await this.finishKnowledgeBases(
+          input,
+          fail('IDENTITY_UNVERIFIED'),
+        );
+      }
+      const scope = this.scope();
+      const baseUrl = this.client.baseUrl();
+      if (!scope || !baseUrl) {
+        return await this.finishKnowledgeBases(
+          input,
+          fail('GATEWAY_UNCONFIGURED'),
+        );
+      }
+      const member = await this.readMember(user.owner, input.locator);
+      if (!member) {
+        return await this.finishKnowledgeBases(input, fail('MEMBER_MISSING'));
+      }
+      if (member.subjectId && member.subjectId !== identity.subjectId) {
+        return await this.finishKnowledgeBases(input, fail('USER_CONFLICT'));
+      }
+      const binding = await this.store.load(member.id, scope);
+      if (!binding) {
+        return await this.finishKnowledgeBases(input, fail('BINDING_MISSING'));
+      }
+      if (
+        binding.subjectIdAtBind !== identity.subjectId ||
+        binding.employeeNoAtBind !== employeeNo ||
+        binding.emailAtBind !== email
+      ) {
+        return await this.finishKnowledgeBases(input, fail('BINDING_MISMATCH'));
+      }
+      if (binding.modelState !== 'MODELS_READY') {
+        return await this.finishKnowledgeBases(input, fail('MODELS_NOT_READY'));
+      }
+      if (!binding.sealedBusinessKey) {
+        return await this.finishKnowledgeBases(
+          input,
+          fail('BUSINESS_KEY_MISSING'),
+        );
+      }
+      if (!this.unsealBusinessKey) {
+        return await this.finishKnowledgeBases(
+          input,
+          fail('SECRET_UNAVAILABLE'),
+        );
+      }
+      let businessKey = '';
+      try {
+        businessKey = this.unsealBusinessKey(binding.sealedBusinessKey);
+      } catch {
+        return await this.finishKnowledgeBases(
+          input,
+          fail('SECRET_UNAVAILABLE'),
+        );
+      }
+      if (!BUSINESS_KEY.test(businessKey)) {
+        return await this.finishKnowledgeBases(
+          input,
+          fail('SECRET_UNAVAILABLE'),
+        );
+      }
+      const remote = await this.mcp.listOwnKnowledgeBases({
+        businessKey,
+        verify: input.verify,
+        correlationId,
+      });
+      businessKey = '';
+      const latestMember = await this.readMember(user.owner, input.locator);
+      const latest = latestMember
+        ? await this.store.load(latestMember.id, scope)
+        : null;
+      if (
+        !latestMember ||
+        latestMember.id !== member.id ||
+        !latest ||
+        latest.subjectIdAtBind !== binding.subjectIdAtBind ||
+        latest.employeeNoAtBind !== binding.employeeNoAtBind ||
+        latest.emailAtBind !== binding.emailAtBind ||
+        latest.modelState !== binding.modelState ||
+        latest.sealedBusinessKey !== binding.sealedBusinessKey ||
+        latest.rev !== binding.rev ||
+        latest.fence !== binding.fence
+      ) {
+        return await this.finishKnowledgeBases(
+          input,
+          fail('BINDING_CHANGED', 'LIST_BASES'),
+        );
+      }
+      return await this.finishKnowledgeBases(input, remote);
+    } catch (error) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'reason' in error &&
+        error.reason === 'CASDOOR_USER_NOT_AUTHORIZED'
+      ) {
+        throw error;
+      }
+      return await this.finishKnowledgeBases(input, fail('REMOTE_UNKNOWN'));
+    }
   }
 
   private async run(
@@ -393,6 +561,59 @@ export class WeKnoraGatewayMemberService {
   private scope(): string | null {
     const base = this.client.baseUrl();
     return base ? gatewayScopeOf(base) : null;
+  }
+
+  private async readMember(
+    org: string,
+    locator: string,
+  ): Promise<{ id: string; subjectId: string | null } | null> {
+    const row = await this.database()
+      .connection()
+      .query.selectFrom('enterprisePortalMembers')
+      .select(['id', 'subjectId'])
+      .where('issuer', '=', 'casdoor')
+      .where('org', '=', org)
+      .where('locator', '=', locator)
+      .executeTakeFirst();
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      subjectId: typeof row.subjectId === 'string' ? row.subjectId : null,
+    };
+  }
+
+  private async finishKnowledgeBases(
+    input: {
+      readonly actorId: string;
+      readonly locator: string;
+      readonly verify: boolean;
+    },
+    result: KnowledgeBasesResult,
+  ): Promise<KnowledgeBasesResult> {
+    const failed = result.verification
+      ? result.verification.status === 'FAILED'
+      : result.complete !== true;
+    await this.audit.record({
+      actorUserId: input.actorId,
+      appCode: null,
+      action: input.verify
+        ? 'weknoraGateway.verifyMcp'
+        : 'weknoraGateway.knowledgeBases',
+      result: failed ? 'unavailable' : 'success',
+      reason: failed ? result.code : null,
+      metadata: {
+        locator: input.locator,
+        code: result.code,
+        requestId: result.requestId,
+        ...(result.verification
+          ? {
+              status: result.verification.status,
+              stage: result.verification.stage,
+            }
+          : {}),
+      },
+    });
+    return result;
   }
 
   private async keysDatabaseMembers(): Promise<
